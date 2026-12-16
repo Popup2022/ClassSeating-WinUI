@@ -246,7 +246,10 @@ internal static class Program
             Test("剪贴板表格与CSV字段转义", ClipboardTextSanitizesTableFields),
             Test("规则预设深拷贝去重且独立", RulePresetApplicatorClonesAndDedupes),
             Test("小规模穷举对照求解语义矩阵", SmallExhaustiveSolverSemanticsMatrix),
-            Test("规则边界输入预检诊断评分一致", RuleBoundaryConsistencyMatrix)
+            Test("规则边界输入预检诊断评分一致", RuleBoundaryConsistencyMatrix),
+            Test("排座CSV导出纯函数与预览布局隔离", SeatingCsvExporterUsesPassedRoomAndSharedEscaping),
+            Test("文件对话框默认用户目录策略", DefaultDialogDirectoryResolution),
+            Test("快照惰性索引与线性查找语义一致", SnapshotLazyIndexMatchesLinearSemantics)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -1822,7 +1825,8 @@ internal static class Program
         var students = new List<Student>();
         for (int i = 0; i < count; i++) students.Add(Student("s" + i, "学生" + i));
         var history = new List<SeatingSnapshot>();
-        for (int h = 0; h < 24; h++)
+        // 快照索引优化后 24 份历史在部分机器上可于限时内完成，这里加大历史成本确保覆盖限时路径。
+        for (int h = 0; h < 160; h++)
         {
             var snap = new SeatingSnapshot { Rows = room.Rows, Columns = room.Columns,
                 HasDeskmates = true, DeskmateGroups = room.DeskmateGroups };
@@ -1838,7 +1842,11 @@ internal static class Program
         var solver = new SeatingSolver(room, students, rules) { MaxSeconds = 1, Seed = 12345 };
         solver.SetHistorySnapshots(history);
         SeatingResult result = solver.Solve();
-        Assert(result.StopReason == SolveStopReason.TimeLimit, "高成本求解未报告限时停止：" + result.StopReason);
+        bool timedOut = result.StopReason == SolveStopReason.TimeLimit;
+        Assert(timedOut || (result.StopReason == SolveStopReason.Completed
+                && result.ElapsedMilliseconds <= 1500),
+            "高成本求解既未限时停止也未在限时内完成：" + result.StopReason
+                + "（" + result.ElapsedMilliseconds + "ms）");
         Assert(result.ElapsedMilliseconds < 5000,
             "1秒限时实际耗时" + result.ElapsedMilliseconds + "ms，内部迭代未及时检查");
         Assert(result.Iterations < 60 || result.ElapsedMilliseconds < 1800,
@@ -8664,6 +8672,177 @@ internal static class Program
         Assert(ClipboardText.CsvField("含\"引号") == "\"含\"\"引号\"", "引号应双写转义");
         string multiline = ClipboardText.CsvField("a\r\nb");
         Assert(multiline.StartsWith("\"") && multiline.EndsWith("\""), "含换行字段应加引号");
+        foreach (string dangerous in new[] { "=1+1", "+cmd", "-2", "@提醒", "\t缩进", "'已有单引号" })
+        {
+            string guarded = ClipboardText.CsvField(dangerous);
+            Assert(guarded.StartsWith("'", StringComparison.Ordinal),
+                "表格公式起始字符应补单引号防护：" + dangerous);
+        }
+        Assert(ClipboardText.CsvField("'已有单引号") == "''已有单引号",
+            "已有前导单引号应再补一层，导入端只剥离一层才能还原");
+        Assert(ClipboardText.CsvField("=SUM(1,2)") == "\"'=SUM(1,2)\"",
+            "公式字段应先补单引号再按 CSV 规则包裹双引号");
+        string roundTrip = "姓名,备注\r\n公式同学," + ClipboardText.CsvField("=SUM(1,2)") + "\r\n"
+            + "引号同学," + ClipboardText.CsvField("'原文说明") + "\r\n";
+        List<StudentImportRow> parsed = StudentImportParser.ParseText(roundTrip);
+        Assert(parsed.Count == 2 && parsed[0].Student.Notes == "=SUM(1,2)"
+            && parsed[1].Student.Notes == "'原文说明",
+            "合并后的 CSV 转义应能被导入解析还原（含公式前缀和原有单引号）");
+    }
+
+    private static void SeatingCsvExporterUsesPassedRoomAndSharedEscaping()
+    {
+        Classroom previewRoom = new(2, 2);
+        Student previewStudent = new("预览甲")
+        {
+            Id = "preview-a",
+            StudentNumber = "001",
+            Gender = Gender.Female,
+            Height = 165,
+            Vision = 5.0,
+            Group = "一组",
+            IsLeader = true,
+            Grade = 95,
+            Notes = "=重点,含逗号"
+        };
+        previewRoom.Seats[0, 0].Student = previewStudent;
+
+        Student inactiveStudent = new("停用乙") { Id = "preview-b", Notes = "原备注" };
+        previewRoom.Seats[0, 1].IsActive = false;
+        previewRoom.Seats[0, 1].Student = inactiveStudent;
+
+        previewRoom.Seats[1, 1].IsActive = false;
+
+        Classroom currentRoom = new(2, 2);
+        currentRoom.Seats[0, 0].Student = new Student("当前丙") { Id = "current-c", Notes = "当前备注" };
+
+        string csv = SeatingCsvExporter.BuildCsv(previewRoom);
+        string currentCsv = SeatingCsvExporter.BuildCsv(currentRoom);
+        string[] lines = csv.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+        Assert(lines.Length == 4 && lines[0] == SeatingCsvExporter.Header,
+            "CSV 表头或行数不符合预期（停用空座应跳过）：" + lines.Length);
+        Assert(lines[1] == "1,1,预览甲,001,女,165,5.0,一组,是,95,\"'=重点,含逗号\"",
+            "预览学生行或统一转义不符合预期：" + lines[1]);
+        Assert(lines[2] == "1,2,停用乙,,,,,,否,,原备注；座位已停用",
+            "停用座位上的学生不应静默丢失：" + lines[2]);
+        Assert(lines[3] == "2,1,,,,,,,,,空座", "启用空座行格式不符合预期：" + lines[3]);
+        Assert(csv.Contains("预览甲") && !csv.Contains("当前丙")
+            && currentCsv.Contains("当前丙") && !currentCsv.Contains("预览甲"),
+            "CSV 导出应完全由传入的教室对象决定，不能混入当前排座或遗漏预览布局");
+        Assert(SeatingCsvExporter.BuildCsv(null) == SeatingCsvExporter.Header + Environment.NewLine,
+            "空输入应只输出表头而不抛异常");
+
+        List<StudentImportRow> parsed = SeatingImportRows(csv);
+        Assert(parsed.Count == 2 && parsed[0].Student.Name == "预览甲"
+            && parsed[0].Student.Notes == "=重点,含逗号"
+            && parsed[0].Student.StudentNumber == "001"
+            && parsed[1].Student.Name == "停用乙" && parsed[1].Student.Notes == "原备注；座位已停用",
+            "导出的 CSV 应能被导入器解析并还原公式样式备注与停用备注");
+    }
+
+    private static List<StudentImportRow> SeatingImportRows(string csv)
+    {
+        return StudentImportParser.ParseText(csv).FindAll(row => row.Error == null);
+    }
+
+    private static void DefaultDialogDirectoryResolution()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ClassSeating.DialogDirTest");
+        string docs = Path.Combine(root, "Docs");
+        string fallback = Path.Combine(root, "Data");
+        string currentFile = Path.Combine(docs, "高一(1)班.seat");
+
+        Assert(DefaultUserDialogDirectory.Resolve(currentFile, "ignored", fallback) == docs,
+            "已关联文件的班级应优先沿用文件所在目录");
+        Assert(DefaultUserDialogDirectory.Resolve("", "  " + docs + "  ", fallback) == docs,
+            "未保存文件应优先使用用户文档目录并去除首尾空白");
+        Assert(DefaultUserDialogDirectory.Resolve(null, "", fallback) == fallback,
+            "文档目录不可用时应回退到数据目录");
+        Assert(DefaultUserDialogDirectory.Resolve("   ", "  ", "  ") == "",
+            "全部缺失时应返回空字符串而不是程序目录");
+        Assert(DefaultUserDialogDirectory.Resolve("bad\0file.seat", docs, fallback) == docs,
+            "非法当前文件路径应安全回退到文档目录");
+        Assert(DefaultUserDialogDirectory.ResolveForCurrentUser(currentFile, fallback) == docs,
+            "ResolveForCurrentUser 应识别已保存班级目录");
+
+        string unresolved = DefaultUserDialogDirectory.ResolveForCurrentUser("", fallback);
+        Assert(!string.IsNullOrWhiteSpace(unresolved), "未保存文件默认目录不应为空");
+        Assert(Path.GetFullPath(unresolved) != Path.GetFullPath(AppContext.BaseDirectory),
+            "未保存文件默认目录不应落在程序发布目录");
+    }
+
+    private static void SnapshotLazyIndexMatchesLinearSemantics()
+    {
+        StudentSeatPair emptyId = new() { StudentId = "", Row = 0, Column = 0 };
+        StudentSeatPair nullId = new() { StudentId = null, Row = 0, Column = 1 };
+        StudentSeatPair firstA = new() { StudentId = "a", Row = 1, Column = 0 };
+        StudentSeatPair secondA = new() { StudentId = "a", Row = 1, Column = 1 };
+        SeatingSnapshot snap = new()
+        {
+            Rows = 3,
+            Columns = 3,
+            Assignments = [emptyId, nullId, firstA, secondA]
+        };
+
+        Assert(ReferenceEquals(snap.GetStudentSeat("a"), firstA),
+            "重复学生记录应返回列表中的第一条，保持旧线性查找语义");
+        Assert(ReferenceEquals(snap.GetStudentSeat(""), emptyId),
+            "空字符串学生ID不应与 null 混淆");
+        Assert(ReferenceEquals(snap.GetStudentSeat(null), nullId),
+            "null 学生ID 应匹配 StudentId 为 null 的记录");
+        Assert(snap.GetStudentSeat("missing") == null, "不存在的学生应返回 null");
+        Assert(ReferenceEquals(snap.FindStudentSeatAt(1, 0), firstA),
+            "按座位位置查找应返回第一条记录");
+        Assert(ReferenceEquals(snap.FindStudentSeatAt(0, 1), nullId),
+            "位置索引应保留 StudentId 为 null 的记录");
+        Assert(snap.FindStudentSeatAt(2, 2) == null, "未占用的位置应返回 null");
+
+        StudentSeatPair added = new() { StudentId = "z", Row = 2, Column = 2 };
+        snap.Assignments.Add(added);
+        Assert(ReferenceEquals(snap.GetStudentSeat("z"), added)
+            && ReferenceEquals(snap.FindStudentSeatAt(2, 2), added),
+            "同一列表新增记录后惰性索引应按数量变化自动重建");
+
+        SeatingSnapshot replacedSnap = new()
+        {
+            Rows = 3,
+            Columns = 3,
+            Assignments = [firstA]
+        };
+        Assert(ReferenceEquals(replacedSnap.GetStudentSeat("a"), firstA), "初始索引失败");
+        replacedSnap.Assignments = [new StudentSeatPair { StudentId = "b", Row = 2, Column = 1 }];
+        Assert(replacedSnap.GetStudentSeat("a") == null
+            && replacedSnap.GetStudentSeat("b").Row == 2
+            && replacedSnap.FindStudentSeatAt(1, 0) == null
+            && replacedSnap.FindStudentSeatAt(2, 1).StudentId == "b",
+            "替换 Assignments 列表引用后应重建学生与位置索引");
+        replacedSnap.Assignments = null;
+        Assert(replacedSnap.GetStudentSeat("b") == null && replacedSnap.FindStudentSeatAt(2, 1) == null,
+            "Assignments 置空后索引应失效而不是返回旧记录");
+
+        // 位置编码应区分负坐标/大列号，且列数回退与旧判断完全一致。
+        SeatingSnapshot negativeSnap = new()
+        {
+            Rows = 1,
+            Columns = 1,
+            Assignments = [new StudentSeatPair { StudentId = "neg", Row = -1, Column = 2 }]
+        };
+        Assert(negativeSnap.FindStudentSeatAt(-1, 2).StudentId == "neg"
+            && negativeSnap.FindStudentSeatAt(0, 1) == null,
+            "位置索引不应把负坐标/不同列号折叠成同一个键");
+
+        SeatingSnapshot inactive = new() { Rows = 2, Columns = 0, InactiveSeats = [6] };
+        Assert(inactive.IsSeatInactive(1, 2, 4), "Columns=0 时应按回退列数判断停用座位");
+        Assert(!inactive.IsSeatInactive(1, 2, 3), "回退列数不同导致越界时应返回 false");
+        Assert(!inactive.IsSeatInactive(1, 3, 4) && !inactive.IsSeatInactive(-1, 0, 4),
+            "越界或负坐标不应命中停用座位");
+        inactive.Columns = 3;
+        Assert(inactive.IsSeatInactive(2, 0, 4), "快照自身 Columns 优先于回退列数");
+        Assert(!inactive.IsSeatInactive(1, 2, 4), "使用快照列数时同一索引应对应新坐标");
+        inactive.InactiveSeats.Add(0);
+        Assert(inactive.IsSeatInactive(0, 0, 4), "停用座位列表新增后索引应自动重建");
+        inactive.InactiveSeats = null;
+        Assert(!inactive.IsSeatInactive(0, 0, 4), "停用列表置空后应按未记录处理");
     }
 
     private static void RulePresetApplicatorClonesAndDedupes()

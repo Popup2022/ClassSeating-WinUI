@@ -4447,12 +4447,7 @@ namespace ClassSeating.Services
 
         private static StudentSeatPair FindSnapshotSeat(SeatingSnapshot snap, int row, int column)
         {
-            if (snap == null || snap.Assignments == null) return null;
-            foreach (StudentSeatPair pair in snap.Assignments)
-            {
-                if (pair != null && pair.Row == row && pair.Column == column) return pair;
-            }
-            return null;
+            return snap?.FindStudentSeatAt(row, column);
         }
 
         private static HistoryMode GetHistoryMode(SeatingRule rule)

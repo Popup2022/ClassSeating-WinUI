@@ -84,6 +84,17 @@ namespace ClassSeating.Models
         /// </summary>
         public List<List<int>> DeskmateGroups { get; set; }
 
+        // 惰性只读索引：历史规则、公平性统计和跨快照指标会按学生/座位高频查询同一快照，
+        // 避免每次 O(N) 线性扫描。缓存只在集合引用或数量变化时重建，不参与序列化。
+        [NonSerialized] private Dictionary<string, StudentSeatPair> _assignmentByStudent;
+        [NonSerialized] private StudentSeatPair _assignmentWithNullId;
+        [NonSerialized] private Dictionary<long, StudentSeatPair> _assignmentByPosition;
+        [NonSerialized] private HashSet<int> _inactiveSeatSet;
+        [NonSerialized] private List<StudentSeatPair> _assignmentIndexSource;
+        [NonSerialized] private int _assignmentIndexCount = -1;
+        [NonSerialized] private List<int> _inactiveIndexSource;
+        [NonSerialized] private int _inactiveIndexCount = -1;
+
         public SeatingSnapshot()
         {
             Id = Guid.NewGuid().ToString();
@@ -141,26 +152,76 @@ namespace ClassSeating.Models
             return snapshot;
         }
 
+        private void EnsureAssignmentIndex()
+        {
+            int count = Assignments == null ? 0 : Assignments.Count;
+            if (_assignmentByStudent != null
+                && ReferenceEquals(_assignmentIndexSource, Assignments)
+                && _assignmentIndexCount == count) return;
+            Dictionary<string, StudentSeatPair> byStudent = new(StringComparer.Ordinal);
+            StudentSeatPair nullIdPair = null;
+            Dictionary<long, StudentSeatPair> byPosition = new();
+            if (Assignments != null)
+            {
+                foreach (StudentSeatPair pair in Assignments)
+                {
+                    if (pair == null) continue;
+                    if (pair.StudentId == null)
+                    {
+                        if (nullIdPair == null) nullIdPair = pair;
+                    }
+                    else if (!byStudent.ContainsKey(pair.StudentId)) byStudent[pair.StudentId] = pair;
+                    long key = ((long)pair.Row << 32) | (uint)pair.Column;
+                    if (!byPosition.ContainsKey(key)) byPosition[key] = pair;
+                }
+            }
+            _assignmentByStudent = byStudent;
+            _assignmentWithNullId = nullIdPair;
+            _assignmentByPosition = byPosition;
+            _assignmentIndexSource = Assignments;
+            _assignmentIndexCount = count;
+        }
+
+        private void EnsureInactiveIndex()
+        {
+            int count = InactiveSeats == null ? 0 : InactiveSeats.Count;
+            if (_inactiveSeatSet != null
+                && ReferenceEquals(_inactiveIndexSource, InactiveSeats)
+                && _inactiveIndexCount == count) return;
+            HashSet<int> set = [];
+            if (InactiveSeats != null)
+                foreach (int index in InactiveSeats) set.Add(index);
+            _inactiveSeatSet = set;
+            _inactiveIndexSource = InactiveSeats;
+            _inactiveIndexCount = count;
+        }
+
         /// <summary>判断指定座位在快照中是否已停用（旧快照未记录 InactiveSeats 时视为未停用）。</summary>
         public bool IsSeatInactive(int row, int column, int fallbackColumns)
         {
             if (InactiveSeats == null || InactiveSeats.Count == 0) return false;
             int columns = Columns > 0 ? Columns : fallbackColumns;
             if (columns <= 0 || row < 0 || column < 0 || column >= columns) return false;
-            return InactiveSeats.Contains(row * columns + column);
+            EnsureInactiveIndex();
+            return _inactiveSeatSet.Contains(row * columns + column);
         }
 
         /// <summary>
-        /// 获取某个学生在快照中的座位位置
+        /// 获取某个学生在快照中的座位位置（重复记录时与旧线性查找一致，返回第一条）。
         /// </summary>
         public StudentSeatPair GetStudentSeat(string studentId)
         {
-            foreach (StudentSeatPair pair in Assignments)
-            {
-                if (pair.StudentId == studentId)
-                    return pair;
-            }
-            return null;
+            EnsureAssignmentIndex();
+            if (studentId == null) return _assignmentWithNullId;
+            return _assignmentByStudent.TryGetValue(studentId, out StudentSeatPair pair) ? pair : null;
+        }
+
+        /// <summary>按座位位置查找快照中的学生记录（重复记录时返回第一条）。</summary>
+        public StudentSeatPair FindStudentSeatAt(int row, int column)
+        {
+            EnsureAssignmentIndex();
+            return _assignmentByPosition.TryGetValue(((long)row << 32) | (uint)column, out StudentSeatPair pair)
+                ? pair : null;
         }
 
         public override string ToString()

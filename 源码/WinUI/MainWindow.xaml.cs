@@ -760,8 +760,8 @@ namespace ClassSeating.WinUI
         {
             await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "打开班级", async () =>
             {
-                string dir = !string.IsNullOrEmpty(_state.FilePath)
-                    ? Path.GetDirectoryName(_state.FilePath) : AppContext.BaseDirectory;
+                string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
+                    _state.FilePath, AppSettings.GetDefaultDataDirectory());
                 FileDialogResult picked = FileDialogHelper.OpenSeatFile(_hwnd, dir);
                 if (!picked.Ok)
                 {
@@ -1052,8 +1052,8 @@ namespace ClassSeating.WinUI
         {
             if (_state.Class == null) return;
             Classroom room = _state.Class.Classroom;
-            string dir = !string.IsNullOrEmpty(_state.FilePath)
-                ? Path.GetDirectoryName(_state.FilePath) : AppContext.BaseDirectory;
+            string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
+                _state.FilePath, AppSettings.GetDefaultDataDirectory());
             string name = (string.IsNullOrEmpty(_state.Class.Name) ? "班级" : _state.Class.Name) + "座位表.html";
             FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                 "网页文件 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0\0", "html");
@@ -1318,7 +1318,8 @@ namespace ClassSeating.WinUI
                 if (saveAs || string.IsNullOrEmpty(path))
                 {
                     string name = SanitizeFileName(_state.Class.Name) + ".seat";
-                    string dir = string.IsNullOrEmpty(path) ? AppContext.BaseDirectory : Path.GetDirectoryName(path);
+                    string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
+                        path, AppSettings.GetDefaultDataDirectory());
                     FileDialogResult picked = FileDialogHelper.SaveSeatFile(_hwnd, dir, name);
                     if (!picked.Ok)
                     {

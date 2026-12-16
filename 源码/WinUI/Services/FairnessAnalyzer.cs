@@ -23,6 +23,7 @@ namespace ClassSeating.WinUI.Services
                     if (snap != null) snapshots.Add(snap);
             }
 
+            Dictionary<string, Seat> currentSeats = BuildCurrentSeatMap(room);
             foreach (Student student in students)
             {
                 if (student == null) continue;
@@ -32,7 +33,7 @@ namespace ClassSeating.WinUI.Services
                     Name = student.Name
                 };
 
-                Seat current = FindSeat(room, student.Id);
+                Seat current = currentSeats.TryGetValue(SeatKey(student.Id), out Seat found) ? found : null;
                 int rowSum = 0;
                 foreach (SeatingSnapshot snap in snapshots)
                 {
@@ -163,18 +164,27 @@ namespace ClassSeating.WinUI.Services
             return diff;
         }
 
-        private static Seat FindSeat(Classroom room, string studentId)
+        private static Dictionary<string, Seat> BuildCurrentSeatMap(Classroom room)
         {
+            Dictionary<string, Seat> map = new(StringComparer.Ordinal);
+            if (room == null || room.Seats == null) return map;
             for (int r = 0; r < room.Rows; r++)
             {
                 for (int c = 0; c < room.Columns; c++)
                 {
                     Seat seat = room.Seats[r, c];
-                    if (seat != null && seat.IsActive && seat.Student != null && seat.Student.Id == studentId)
-                        return seat;
+                    if (seat == null || !seat.IsActive || seat.Student == null) continue;
+                    string key = SeatKey(seat.Student.Id);
+                    if (!map.ContainsKey(key)) map[key] = seat;
                 }
             }
-            return null;
+            return map;
+        }
+
+        // 与旧 FindSeat 的 `student.Id == studentId` 语义一致：null 与空字符串是不同键。
+        private static string SeatKey(string studentId)
+        {
+            return studentId == null ? "\0" : "v" + studentId;
         }
 
         private static int Streak(List<SeatingSnapshot> snapshots, Classroom room,
@@ -295,12 +305,7 @@ namespace ClassSeating.WinUI.Services
 
         private static StudentSeatPair FindSnapshotSeat(SeatingSnapshot snap, int row, int column)
         {
-            if (snap == null || snap.Assignments == null) return null;
-            foreach (StudentSeatPair pair in snap.Assignments)
-            {
-                if (pair != null && pair.Row == row && pair.Column == column) return pair;
-            }
-            return null;
+            return snap?.FindStudentSeatAt(row, column);
         }
     }
 }

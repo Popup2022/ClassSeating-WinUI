@@ -25,10 +25,20 @@ namespace ClassSeating.WinUI.Helpers
             return SingleLine(text);
         }
 
-        /// <summary>RFC 4180 CSV 字段：含逗号、引号或换行时加双引号并转义引号。</summary>
+        /// <summary>
+        /// 统一 CSV 字段转义（RFC 4180 引号规则 + 表格公式防护）：
+        /// 含逗号、引号或换行时加双引号并转义引号；以 = + - @ 制表符或单引号开头时先补单引号，
+        /// 防止表格软件把内容当公式执行，也避免导入端把原值里的单引号当防护前缀吃掉。
+        /// </summary>
         public static string CsvField(string text)
         {
             string value = text ?? "";
+            if (value.Length > 0)
+            {
+                char first = value[0];
+                if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\'')
+                    value = "'" + value;
+            }
             if (value.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0) return value;
             return "\"" + value.Replace("\"", "\"\"") + "\"";
         }

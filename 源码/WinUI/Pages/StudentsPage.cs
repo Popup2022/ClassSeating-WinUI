@@ -1031,8 +1031,8 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("请先打开一个班级");
                 return;
             }
-            string dir = !string.IsNullOrEmpty(_state.FilePath)
-                ? Path.GetDirectoryName(_state.FilePath) : AppContext.BaseDirectory;
+            string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
+                _state.FilePath, AppSettings.GetDefaultDataDirectory());
             string name = SanitizeFileName(_state.Class.Name) + "学生名单.csv";
             FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                 "CSV 文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0", "csv");
@@ -1058,7 +1058,7 @@ namespace ClassSeating.WinUI.Pages
                 if (i > 0) sb.Append(',');
                 ListColumn column = _columns[i];
                 // 表头不能以 # 开头：导入端把 # 行当注释，会导致导出文件再次导入时丢失列映射。
-                sb.Append(CsvField(column.Key == "height" ? "身高(cm)"
+                sb.Append(ClipboardText.CsvField(column.Key == "height" ? "身高(cm)"
                     : column.Key == "#" ? "序号" : column.Header));
             }
             sb.AppendLine();
@@ -1072,7 +1072,7 @@ namespace ClassSeating.WinUI.Pages
                 for (int i = 0; i < _columns.Count; i++)
                 {
                     if (i > 0) sb.Append(',');
-                    sb.Append(CsvField(CsvCell(_columns[i], index, s, seat)));
+                    sb.Append(ClipboardText.CsvField(CsvCell(_columns[i], index, s, seat)));
                 }
                 sb.AppendLine();
             }
@@ -1114,21 +1114,6 @@ namespace ClassSeating.WinUI.Pages
             };
         }
 
-        private static string CsvField(string text)
-        {
-            string t = text ?? "";
-            // 防止导出内容被表格软件当作公式执行；
-            // 以单引号开头的文本也补一层引号，否则导入端会把原值里的单引号当成防护前缀吃掉。
-            if (t.Length > 0)
-            {
-                char first = t[0];
-                if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\'')
-                    t = "'" + t;
-            }
-            if (t.IndexOfAny(new char[] { ',', '"', '\n', '\r' }) < 0) return t;
-            return "\"" + t.Replace("\"", "\"\"") + "\"";
-        }
-
         private static string SanitizeFileName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return "班级";
@@ -1143,7 +1128,9 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task ImportFileAsync()
         {
-            FileDialogResult picked = FileDialogHelper.OpenTextFile(_hwnd, AppContext.BaseDirectory,
+            string importDir = DefaultUserDialogDirectory.ResolveForCurrentUser(
+                _state.FilePath, AppSettings.GetDefaultDataDirectory());
+            FileDialogResult picked = FileDialogHelper.OpenTextFile(_hwnd, importDir,
                 "名单文件 (*.txt;*.csv)\0*.txt;*.csv\0所有文件 (*.*)\0*.*\0\0");
             if (!picked.Ok)
             {

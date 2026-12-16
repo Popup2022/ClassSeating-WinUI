@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using ClassSeating.Models;
+using ClassSeating.Services;
 using ClassSeating.WinUI.Controls;
 using ClassSeating.WinUI.Helpers;
 using Microsoft.UI.Text;
@@ -38,6 +39,7 @@ namespace ClassSeating.WinUI.Pages
         // 单击快照即预览，不修改真实座位；恢复按钮把预览内容应用到座位。
         private bool _previewing;
         private int _previewIndex = -1;
+        private List<RuleViolation> _previewViolations = [];
         private bool _suppressPreview;
         private readonly bool _suppressSnapshotRefresh;
         private bool _snapshotSortDescending = true;
@@ -118,7 +120,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void ApplySeatingChanged()
         {
-            EndSnapshotPreview();
+            EndSnapshotPreview(false);
             _chart.ResetViolationOverlay();
             RefreshChart();
             RefreshSnapshots();
@@ -138,7 +140,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void ApplyClassChanged()
         {
-            EndSnapshotPreview();
+            EndSnapshotPreview(false);
             _chart.ClearSelection();
             _chart.ScrollToTop();
             RefreshAll();
@@ -184,11 +186,11 @@ namespace ClassSeating.WinUI.Pages
         {
             SeatingResult result = _state.LastArrangeResult;
             BtnReport.IsEnabled = result != null;
-            TglViolationOverlay.IsEnabled = result != null;
+            TglViolationOverlay.IsEnabled = result != null || _previewing;
             if (result == null)
             {
                 _overlayResult = null;
-                _chart.ClearViolationOverlay();
+                if (!_previewing) _chart.ClearViolationOverlay();
                 return;
             }
             if (!ReferenceEquals(result, _overlayResult))
@@ -240,12 +242,14 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             Dictionary<long, int> overlay = [];
-            SeatingResult result = _state.LastArrangeResult;
-            if (result != null && result.Violations != null)
+            List<RuleViolation> violations = _previewing
+                ? _previewViolations
+                : _state?.LastArrangeResult?.Violations;
+            if (violations != null)
             {
-                foreach (RuleViolation v in result.Violations)
+                foreach (RuleViolation v in violations)
                 {
-                    if (v.Seats == null) continue;
+                    if (v == null || v.Seats == null) continue;
                     foreach (SeatRef seat in v.Seats)
                     {
                         long key = (long)seat.Row * 1000 + seat.Column;
@@ -401,13 +405,20 @@ namespace ClassSeating.WinUI.Pages
 
             if (hasSelection && allowPreview && index != _state.Class.CurrentSnapshotIndex)
             {
+                SeatingSnapshot previewSnap = _state.Class.Snapshots[index];
                 if (!_previewing || _previewIndex != index)
                 {
-                    _chart.PreviewSnapshot(_state.Class.Snapshots[index]);
+                    _chart.PreviewSnapshot(previewSnap);
                     _previewing = true;
                     _previewIndex = index;
+                    // 预览时按快照布局重新评价当前规则，违规标注与悬停都只反映该快照，不套用最近一次排座结果。
+                    _previewViolations = EvaluatePreviewViolations(_chart.DisplayedClassroom);
+                    _chart.SetPreviewViolations(_previewViolations);
+                    TglViolationOverlay.IsEnabled = true;
+                    ApplyViolationOverlay();
                 }
-                LblPreview.Text = "正在预览“" + _state.Class.Snapshots[index].Name + "”，座位图仅作展示。点击“恢复此快照”应用。";
+                LblPreview.Text = "正在预览“" + previewSnap.Name
+                    + "”，座位图与导出（CSV/PNG）均使用该快照布局。点击“恢复此快照”应用。";
                 PreviewBanner.Visibility = Visibility.Visible;
             }
             else
@@ -432,14 +443,39 @@ namespace ClassSeating.WinUI.Pages
             BtnSaveSnapshot.IsEnabled = !_previewing && canEditSnapshots;
         }
 
-        private void EndSnapshotPreview()
+        private void EndSnapshotPreview(bool restoreOverlay = true)
         {
             if (!_previewing) return;
             _previewing = false;
             _previewIndex = -1;
+            _previewViolations = [];
             _chart.EndPreview();
+            TglViolationOverlay.IsEnabled = _state?.LastArrangeResult != null;
+            if (restoreOverlay) ApplyViolationOverlay();
             PreviewBanner.Visibility = Visibility.Collapsed;
             BtnSaveSnapshot.IsEnabled = HasClass && !_state.IsArranging;
+        }
+
+        private SeatingSnapshot CurrentPreviewSnapshot()
+        {
+            if (!_previewing || !_chart.IsPreviewing || _state.Class == null) return null;
+            if (_previewIndex < 0 || _previewIndex >= _state.Class.Snapshots.Count) return null;
+            return _state.Class.Snapshots[_previewIndex];
+        }
+
+        private List<RuleViolation> EvaluatePreviewViolations(Classroom previewRoom)
+        {
+            if (previewRoom == null || _state.Class == null) return [];
+            try
+            {
+                RuleEngine engine = new(previewRoom, _state.Class.Students, _state.Class.Rules);
+                engine.SetHistorySnapshots(_state.GetHistorySnapshotsForCurrentState());
+                return engine.CollectViolationsDetailed();
+            }
+            catch
+            {
+                return [];
+            }
         }
 
         private void BtnExitPreview_Click(object sender, RoutedEventArgs e)
@@ -541,6 +577,7 @@ namespace ClassSeating.WinUI.Pages
             ClassGroup exportClass = _state.Class;
             string exportFilePath = _state.FilePath;
             string exportClassName = exportClass.Name;
+            SeatingSnapshot previewSnapshot = CurrentPreviewSnapshot();
 
             SeatingChartView temp = new()
             {
@@ -551,7 +588,9 @@ namespace ClassSeating.WinUI.Pages
             ExportHost.Children.Add(temp);
             try
             {
-                temp.Rebuild();
+                // 预览旧快照时导出座位图必须使用与预览完全相同的数据源，不能回退到当前真实教室。
+                if (previewSnapshot != null) temp.PreviewSnapshot(previewSnapshot);
+                else temp.Rebuild();
                 Size content = temp.ContentSize;
                 if (content.Width < 40 || content.Height < 40)
                 {
@@ -582,10 +621,11 @@ namespace ClassSeating.WinUI.Pages
                     return;
                 }
 
-                string dir = !string.IsNullOrEmpty(exportFilePath)
-                    ? Path.GetDirectoryName(exportFilePath) : AppContext.BaseDirectory;
-                string name = SanitizeFileName(exportClassName) + "座位图-"
-                    + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".png";
+                string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
+                    exportFilePath, AppSettings.GetDefaultDataDirectory());
+                string name = SanitizeFileName(exportClassName)
+                    + (previewSnapshot != null ? "-" + SanitizeFileName(previewSnapshot.Name) : "")
+                    + "座位图-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".png";
                 FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                     "PNG 图片 (*.png)\0*.png\0所有文件 (*.*)\0*.*\0\0", "png");
                 if (!picked.Ok)
@@ -609,7 +649,8 @@ namespace ClassSeating.WinUI.Pages
                     reader.ReadBytes(data);
                     AtomicFile.WriteAllBytes(path, data, createBackup: false);
                 }
-                _state.RaiseStatus("已导出 PNG：" + Path.GetFileName(path)
+                _state.RaiseStatus("已导出 PNG" + (previewSnapshot != null
+                    ? "（快照“" + previewSnapshot.Name + "”）" : "") + "：" + Path.GetFileName(path)
                     + "（" + bitmap.PixelWidth + "×" + bitmap.PixelHeight + "）");
             }
             catch (Exception ex)
@@ -646,9 +687,18 @@ namespace ClassSeating.WinUI.Pages
                 _state?.RaiseStatus("没有打开的班级，无法导出 CSV");
                 return;
             }
-            string dir = !string.IsNullOrEmpty(_state.FilePath)
-                ? Path.GetDirectoryName(_state.FilePath) : AppContext.BaseDirectory;
-            string name = SanitizeFileName(_state.Class.Name) + "座位表.csv";
+            SeatingSnapshot previewSnapshot = CurrentPreviewSnapshot();
+            Classroom exportRoom = previewSnapshot != null ? _chart.DisplayedClassroom : _state.Class.Classroom;
+            if (exportRoom == null)
+            {
+                _state.RaiseStatus("没有可导出的座位布局");
+                return;
+            }
+            string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
+                _state.FilePath, AppSettings.GetDefaultDataDirectory());
+            string name = SanitizeFileName(_state.Class.Name)
+                + (previewSnapshot != null ? "-" + SanitizeFileName(previewSnapshot.Name) : "")
+                + "座位表.csv";
             FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                 "CSV 文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0", "csv");
             if (!picked.Ok)
@@ -658,57 +708,17 @@ namespace ClassSeating.WinUI.Pages
             }
             string path = picked.Path;
 
-            StringBuilder sb = new();
-            sb.AppendLine("排,列,姓名,学号,性别,身高(cm),视力,小组,班干部,成绩,备注");
-            Classroom room = _state.Class.Classroom;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Seat seat = room.Seats[r, c];
-                    Student s = seat.Student;
-                    // 停用的空座位不导出；停用座位上仍有人时照样导出，避免静默丢人。
-                    if (s == null && !seat.IsActive) continue;
-                    sb.Append(r + 1).Append(',').Append(c + 1).Append(',');
-                    if (s == null)
-                    {
-                        // 前缀已占用“排,列”两列，剩余 9 列留空，最后在备注列标注空座。
-                        sb.AppendLine(",,,,,,,,空座");
-                        continue;
-                    }
-                    string notes = s.Notes ?? "";
-                    if (!seat.IsActive)
-                        notes = notes.Length == 0 ? "座位已停用" : notes + "；座位已停用";
-                    sb.Append(Escape(s.Name)).Append(',')
-                      .Append(Escape(s.StudentNumber)).Append(',')
-                      .Append(s.HasGender ? Visuals.GenderText(s.Gender) : "").Append(',')
-                      .Append(s.HasHeight ? s.Height.ToString(CultureInfo.InvariantCulture) : "").Append(',')
-                      .Append(s.VisionText).Append(',')
-                      .Append(Escape(s.Group)).Append(',')
-                      .Append(s.IsLeader ? "是" : "否").Append(',')
-                      .Append(s.GradeText).Append(',')
-                      .Append(Escape(notes)).AppendLine();
-                }
-            }
             try
             {
-                AtomicFile.WriteAllText(path, sb.ToString(), new UTF8Encoding(true), createBackup: false);
-                _state.RaiseStatus("已导出：" + path);
+                string csv = SeatingCsvExporter.BuildCsv(exportRoom);
+                AtomicFile.WriteAllText(path, csv, new UTF8Encoding(true), createBackup: false);
+                _state.RaiseStatus("已导出" + (previewSnapshot != null
+                    ? "（快照“" + previewSnapshot.Name + "”）" : "") + "：" + path);
             }
             catch (Exception ex)
             {
                 _state.RaiseStatus("导出失败：" + ex.Message);
             }
-        }
-
-        private static string Escape(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return "";
-            // 防止 Excel 把 = + - @ 或制表符开头的文本当成公式执行。
-            if (text[0] == '=' || text[0] == '+' || text[0] == '-' || text[0] == '@' || text[0] == '\t')
-                text = "'" + text;
-            if (text.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0) return text;
-            return "\"" + text.Replace("\"", "\"\"") + "\"";
         }
 
         private static string SanitizeFileName(string name)

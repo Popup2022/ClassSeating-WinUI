@@ -43,6 +43,8 @@ namespace ClassSeating.WinUI.Controls
 
         // 按住快照预览时的临时教室（克隆体），不污染真实数据；为 null 时显示真实当前状态。
         private Classroom _previewRoom;
+        // 预览快照时按快照布局重新评价出的违规列表（用于悬停说明）；null 表示非预览状态。
+        private List<RuleViolation> _previewViolations;
 
         // 违规角标叠加：key = row*1000+col，value = 该座位涉及的未满足规则数。
         private Dictionary<long, int> _violationOverlay;
@@ -185,6 +187,9 @@ namespace ClassSeating.WinUI.Controls
         /// <summary>是否正在按住预览某个快照。</summary>
         public bool IsPreviewing => _previewRoom != null;
 
+        /// <summary>当前实际显示（或导出）的教室：预览时为快照克隆体，否则为当前真实教室。</summary>
+        public Classroom DisplayedClassroom => _previewRoom ?? State?.Class?.Classroom;
+
         /// <summary>
         /// 按住快照预览：克隆当前教室并应用该快照的座位分配，仅用于显示，不修改真实数据。
         /// </summary>
@@ -192,6 +197,7 @@ namespace ClassSeating.WinUI.Controls
         {
             if (State == null || State.Class == null || snap == null) return;
             _previewRoom = CloneRoomForPreview(snap);
+            _previewViolations = null;
             AppState.ApplySnapshot(_previewRoom, State.Class.Students, snap);
             AppState.ApplySnapshotSeatStates(_previewRoom, snap);
             Rebuild();
@@ -201,7 +207,14 @@ namespace ClassSeating.WinUI.Controls
         public void EndPreview()
         {
             _previewRoom = null;
+            _previewViolations = null;
             Rebuild();
+        }
+
+        /// <summary>设置预览快照对应的违规规则（只更新悬停说明数据，不触发重建）。</summary>
+        public void SetPreviewViolations(List<RuleViolation> violations)
+        {
+            _previewViolations = violations;
         }
 
         /// <summary>滚动到左上角，避免切换班级后停留在上一个班级的滚动位置。</summary>
@@ -1240,7 +1253,9 @@ namespace ClassSeating.WinUI.Controls
                 if (ruleNames.Count > 0)
                     AddHoverLine(panel, "未满足规则：" + string.Join("、", ruleNames.ToArray()));
                 else
-                    AddHoverLine(panel, "未满足规则：无（最近一次排座）");
+                    AddHoverLine(panel, _previewRoom != null
+                        ? "未满足规则：无（当前快照）"
+                        : "未满足规则：无（最近一次排座）");
             }
 
             // 系统卡片底色自带透明度，悬停在密集座位图上会让下层文字透出来，这里改用不透明调色板色。
@@ -1308,9 +1323,13 @@ namespace ClassSeating.WinUI.Controls
         private List<string> CollectSeatViolationRules(Seat seat)
         {
             List<string> names = [];
-            SeatingResult result = State?.LastArrangeResult;
-            if (result == null || result.Violations == null || seat == null) return names;
-            foreach (RuleViolation violation in result.Violations)
+            if (seat == null) return names;
+            // 预览快照时只显示按快照布局评价出的未满足规则，不能把最近一次排座结果的违规套到旧快照上。
+            List<RuleViolation> violations = _previewRoom != null
+                ? _previewViolations
+                : State?.LastArrangeResult?.Violations;
+            if (violations == null) return names;
+            foreach (RuleViolation violation in violations)
             {
                 if (violation == null || violation.Seats == null) continue;
                 foreach (SeatRef reference in violation.Seats)
