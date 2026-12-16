@@ -53,6 +53,9 @@ namespace ClassSeating.WinUI.Helpers
             return ShowSerializedAsync(dialog, onError);
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
         public static async Task ShowMessageAsync(XamlRoot root, string title, string message, string closeText = "确定")
         {
             ContentDialog dialog = new()
@@ -63,7 +66,25 @@ namespace ClassSeating.WinUI.Helpers
                 DefaultButton = ContentDialogButton.Close,
                 Content = CreateMessageContent(message)
             };
-            await ShowSerializedAsync(dialog, null);
+            string error = null;
+            await ShowSerializedAsync(dialog, (string reason) => { error = reason; });
+            if (string.IsNullOrEmpty(error)) return;
+            // 错误提示本身无法以 ContentDialog 显示时不能静默丢失：写诊断日志并退回系统消息框。
+            CrashLog.Note("ShowMessageAsync", title + " :: " + error);
+            ShowNativeMessage(title, message);
+        }
+
+        private static void ShowNativeMessage(string title, string message)
+        {
+            try
+            {
+                string body = string.IsNullOrEmpty(title) ? (message ?? "") : title + "\n\n" + (message ?? "");
+                MessageBoxW(IntPtr.Zero, body, "班级排座系统", 0x10);
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("ShowNativeMessage", ex?.ToString() ?? "");
+            }
         }
 
         public static async Task<bool> ConfirmAsync(XamlRoot root, string title, string message,
@@ -154,12 +175,7 @@ namespace ClassSeating.WinUI.Helpers
 
         private static string DescribeError(Exception ex)
         {
-            if (ex == null) return "未知错误";
-            if (ex is System.IO.IOException or UnauthorizedAccessException
-                or System.IO.DirectoryNotFoundException or System.IO.FileNotFoundException
-                or System.IO.PathTooLongException)
-                return ClassSeating.Services.ClassFileService.DescribeFileError(ex, "完成操作");
-            return string.IsNullOrWhiteSpace(ex.Message) ? "未知错误" : ex.Message;
+            return UserErrorText.Describe(ex, "完成操作");
         }
 
         /// <summary>

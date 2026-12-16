@@ -49,20 +49,29 @@ namespace ClassSeating.WinUI
 
         private async void ShowErrorAsync(Exception ex, string logPath)
         {
+            string detail = "操作失败：" + Helpers.UserErrorText.Describe(ex, "完成操作");
+            if (!string.IsNullOrEmpty(logPath))
+                detail += "\n\n错误日志已保存到：\n" + logPath;
             try
             {
-                if (_window == null || _window.Content == null) return;
-                FrameworkElement root = _window.Content as FrameworkElement;
-                if (root == null || root.XamlRoot == null) return;
-                string detail = "操作失败：" + (ex == null ? "未知错误" : ex.Message);
-                if (!string.IsNullOrEmpty(logPath))
-                    detail += "\n\n错误日志已保存到：\n" + logPath;
-                await Helpers.DialogHelper.ShowMessageAsync(root.XamlRoot, "出现错误", detail);
+                if (_window != null && _window.Content is FrameworkElement root && root.XamlRoot != null)
+                {
+                    await Helpers.DialogHelper.ShowMessageAsync(root.XamlRoot, "出现错误", detail);
+                    return;
+                }
             }
             catch (Exception noteEx)
             {
                 Helpers.CrashLog.Note("ShowErrorAsync", noteEx?.ToString() ?? "");
             }
+            // 窗口/内容尚未就绪时不能只写日志静默吞掉异常：退回系统消息框确保用户可见。
+            ShowNativeError(detail);
+        }
+
+        private static void ShowNativeError(string detail)
+        {
+            try { MessageBoxW(IntPtr.Zero, detail, "班级排座系统", 0x10); }
+            catch (Exception ex) { Helpers.CrashLog.Note("ShowNativeError", ex?.ToString() ?? ""); }
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -78,7 +87,7 @@ namespace ClassSeating.WinUI
             {
                 // 窗口尚未创建时 ContentDialog 无法显示，使用系统消息框确保启动失败可见并留下日志。
                 string logPath = Helpers.CrashLog.Write(ex, "OnLaunched");
-                string message = "程序启动失败：" + (string.IsNullOrWhiteSpace(ex.Message) ? "未知错误" : ex.Message);
+                string message = "程序启动失败：" + Helpers.UserErrorText.Describe(ex, "启动程序");
                 if (!string.IsNullOrEmpty(logPath))
                     message += "\n\n错误日志已保存到：\n" + logPath;
                 try { MessageBoxW(IntPtr.Zero, message, "班级排座系统", 0x10); }

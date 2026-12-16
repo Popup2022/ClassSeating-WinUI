@@ -555,7 +555,8 @@ namespace ClassSeating.Models
             }
             catch (Exception ex)
             {
-                settings.LoadError = ex.Message;
+                settings.LoadError = ClassSeating.Services.ClassFileService.DescribeFileError(
+                    ex, "读取配置文件", filePath);
                 settings.LoadFailed = true;
             }
 

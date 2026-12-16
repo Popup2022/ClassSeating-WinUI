@@ -956,7 +956,8 @@ namespace ClassSeating.WinUI.Pages
                         "目录路径（留空恢复默认）", _state.Settings.GetAutoSaveDirectory());
                     if (input == null) return;
                     if (await ApplyDataDirectory(input.Trim()) && !string.IsNullOrWhiteSpace(input))
-                        _state.RaiseStatus("文件夹选择器不可用（" + ex.Message + "），已按输入路径设置自动保存目录。");
+                        _state.RaiseStatus("文件夹选择器不可用（" + UserErrorText.Describe(ex, "打开文件夹选择器")
+                            + "），已按输入路径设置自动保存目录。");
                 }
             });
         }
@@ -972,7 +973,7 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                LblSaved.Text = "目录无效：" + ex.Message;
+                LblSaved.Text = "目录无效：" + UserErrorText.Describe(ex, "解析目录路径", path);
                 _state.RaiseStatus("自动保存目录无效：" + path);
                 return false;
             }
@@ -1045,8 +1046,10 @@ namespace ClassSeating.WinUI.Pages
                         }
                         catch (Exception ex)
                         {
-                            LblSaved.Text = "复制旧数据失败：" + ex.Message;
-                            _state.RaiseStatus("复制旧数据到新目录失败，未切换目录：" + ex.Message);
+                            CrashLog.Note("ChangeDataDirectory.Copy", ex.ToString());
+                            string copyError = UserErrorText.Describe(ex, "复制旧数据", full);
+                            LblSaved.Text = "复制旧数据失败：" + copyError;
+                            _state.RaiseStatus("复制旧数据到新目录失败，未切换目录：" + copyError);
                             return false;
                         }
                     }

@@ -274,6 +274,7 @@ internal static class Program
             Test("快照共享布局索引与序列化边界", SnapshotLayoutIndexAndEscapeBoundaries),
             Test("内联班级改名会话合并与提交判定", InlineRenameSessionMergesTyping),
             Test("学生座位映射与懒加载行文本一致", StudentSeatMapAndLazyRowConsistency),
+            Test("用户可见错误提示友好化且隐藏内部异常细节", UserErrorTextHidesInternalDetails),
             Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents),
             Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent),
             Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
@@ -6397,6 +6398,65 @@ internal static class Program
         StudentSeatMap duplicateMap = StudentSeatMap.FromClassroom(duplicateRoom);
         Assert(duplicateMap.Count == 1 && duplicateMap.GetText("dup") == "2排2列",
             "同一学生Id多个座位时应与旧实现一致保留后扫描到的座位");
+    }
+
+    private static void UserErrorTextHidesInternalDetails()
+    {
+        string generic = UserErrorText.Describe(
+            new NullReferenceException("Object reference not set to an instance of an object."));
+        Assert(generic == UserErrorText.GenericFailure
+            && !generic.Contains("Object reference") && !generic.Contains("NullReference"),
+            "未预期异常应转换为中文通用提示并隐藏内部异常文本：" + generic);
+
+        string com = UserErrorText.Describe(new System.Runtime.InteropServices.COMException(
+            "The application called an interface that was marshalled for a different thread.",
+            unchecked((int)0x8001010E)), "自动保存");
+        Assert(com == UserErrorText.GenericFailure && !com.Contains("marshalled"),
+            "COM/HRESULT 内部描述不应展示给用户：" + com);
+
+        Assert(UserErrorText.Describe(null) == UserErrorText.UnknownFailure
+            && UserErrorText.UnknownFailure.Contains("未知错误"),
+            "空异常应返回明确中文未知错误提示");
+        Assert(UserErrorText.Describe(new InvalidOperationException("   ")) == UserErrorText.GenericFailure,
+            "空消息异常应返回中文通用提示");
+
+        string sharing = UserErrorText.Describe(
+            new IOException("The process cannot access the file because it is being used by another process.",
+                unchecked((int)0x80070020)), "导出", "名单.csv");
+        Assert(sharing.Contains("正被其他程序占用") && sharing.Contains("导出")
+            && sharing.Contains("名单.csv") && !sharing.Contains("The process cannot"),
+            "文件占用异常应转换为友好中文提示：" + sharing);
+
+        string denied = UserErrorText.Describe(
+            new UnauthorizedAccessException("Access to the path is denied."), "保存", "班级.seat");
+        Assert(denied.Contains("没有权限") && denied.Contains("保存")
+            && !denied.Contains("Access to the path"),
+            "无权限异常应转换为友好中文提示：" + denied);
+
+        string unknownIo = UserErrorText.Describe(
+            new IOException("Internal IO detail that must not be shown.", unchecked((int)0x80070057)),
+            "读取", "班级.seat");
+        Assert(unknownIo.Contains("班级.seat") && unknownIo.Contains("请检查")
+            && !unknownIo.Contains("Internal IO detail"),
+            "未识别的文件异常不应暴露底层异常文本：" + unknownIo);
+
+        string friendlyIo = UserErrorText.Describe(
+            new FriendlyFileIOException("无法保存“a.seat”：磁盘已满", null), "保存");
+        Assert(friendlyIo == "无法保存“a.seat”：磁盘已满",
+            "已转换的友好文件异常应原样保留：" + friendlyIo);
+
+        string classFile = UserErrorText.Describe(
+            new ClassFileException("文件内容格式无效：缺少 [End]"), "读取");
+        Assert(classFile == "文件内容格式无效：缺少 [End]",
+            "班级文件解析异常的中文说明应原样保留：" + classFile);
+
+        string tooLarge = UserErrorText.Describe(
+            new InvalidDataException("名单文件过大（超过 32 MB），请拆分后再导入。"), "导入名单");
+        Assert(tooLarge.Contains("32 MB") && tooLarge.Contains("请拆分"),
+            "名单过大等业务提示应原样保留：" + tooLarge);
+
+        string canceled = UserErrorText.Describe(new OperationCanceledException());
+        Assert(canceled.Contains("已取消"), "取消操作应返回明确的中文取消提示：" + canceled);
     }
 
     private static void LayoutInputFallbackMatchesCurrent()

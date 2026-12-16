@@ -640,6 +640,7 @@ namespace ClassSeating.WinUI.Pages
             };
             ExportHost.Children.Clear();
             ExportHost.Children.Add(temp);
+            string writtenPath = null;
             try
             {
                 // 预览旧快照时导出座位图必须使用与预览完全相同的数据源，不能回退到当前真实教室。
@@ -689,6 +690,7 @@ namespace ClassSeating.WinUI.Pages
                     return;
                 }
                 string path = picked.Path;
+                writtenPath = path;
 
                 // 先在内存中渲染完整 PNG，再原子替换到目标路径，避免写入中断产生损坏图片。
                 using (InMemoryRandomAccessStream mem = new())
@@ -709,7 +711,8 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("导出 PNG 失败：" + ex.Message);
+                CrashLog.Note("ExportPng", ex.ToString());
+                _state.RaiseStatus("导出 PNG 失败：" + UserErrorText.Describe(ex, "导出 PNG", writtenPath));
             }
             finally
             {
@@ -771,7 +774,8 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("导出失败：" + ex.Message);
+                CrashLog.Note("ExportSeatingCsv", ex.ToString());
+                _state.RaiseStatus("导出失败：" + UserErrorText.Describe(ex, "导出座位表", path));
             }
         }
 

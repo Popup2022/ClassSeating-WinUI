@@ -207,7 +207,8 @@ namespace ClassSeating.WinUI.Helpers
                     }
                     catch (Exception ex)
                     {
-                        status?.Invoke("导出报告失败：" + ex.Message);
+                        CrashLog.Note("SeatingReportExport", ex.ToString());
+                        status?.Invoke("导出报告失败：" + UserErrorText.Describe(ex, "导出排座报告", path));
                     }
                 }
             }

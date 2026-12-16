@@ -950,7 +950,12 @@ namespace ClassSeating.WinUI.Pages
                 : "已删除 " + selected.Count + " 名学生");
         }
 
-        private void BtnExport_Click(object sender, RoutedEventArgs e)
+        private async void BtnExport_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunSafeAsync(this.XamlRoot, "导出学生名单", ExportStudentsAsync);
+        }
+
+        private async Task ExportStudentsAsync()
         {
             if (_state.Class == null || _state.Class.Classroom == null)
             {
@@ -965,7 +970,7 @@ namespace ClassSeating.WinUI.Pages
             if (!picked.Ok)
             {
                 if (!picked.Canceled)
-                    _ = DialogHelper.ShowMessageAsync(this.XamlRoot, "导出失败", picked.Error);
+                    await DialogHelper.ShowMessageAsync(this.XamlRoot, "导出失败", picked.Error);
                 return;
             }
             string path = picked.Path;
@@ -1006,7 +1011,9 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                _ = DialogHelper.ShowMessageAsync(this.XamlRoot, "导出失败", ex.Message);
+                CrashLog.Note("StudentExport", ex.ToString());
+                await DialogHelper.ShowMessageAsync(this.XamlRoot, "导出失败",
+                    UserErrorText.Describe(ex, "导出学生名单", path));
             }
         }
 
@@ -1068,7 +1075,9 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                await DialogHelper.ShowMessageAsync(this.XamlRoot, "导入失败", ex.Message);
+                CrashLog.Note("StudentImport", ex.ToString());
+                await DialogHelper.ShowMessageAsync(this.XamlRoot, "导入失败",
+                    UserErrorText.Describe(ex, "读取名单文件", path));
                 return;
             }
             if (rows.Count == 0)

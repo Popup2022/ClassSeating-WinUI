@@ -324,7 +324,8 @@ namespace ClassSeating.WinUI
                 if (contentSaved)
                     AutoSaveProvenance.DeleteMetadata(autoSavePath);
                 // 失败时保留 _autoSaveDesired，用户下一次修改或手动保存会再次尝试。
-                LastAutoSaveError = ex.Message;
+                CrashLog.Note("FlushAutoSave", ex.ToString());
+                LastAutoSaveError = UserErrorText.Describe(ex, "自动保存", autoSavePath);
                 NotifyAutoSave();
                 return false;
             }
@@ -1605,7 +1606,7 @@ namespace ClassSeating.WinUI
             catch (Exception ex)
             {
                 // 后台求解异常也要恢复 arranging 状态、保留原座位并给出原因。
-                arrangeError = ex.Message;
+                arrangeError = UserErrorText.Describe(ex, "自动排座");
                 result = null;
                 try { CrashLog.Note("ArrangeAsync", ex.ToString()); } catch { }
             }

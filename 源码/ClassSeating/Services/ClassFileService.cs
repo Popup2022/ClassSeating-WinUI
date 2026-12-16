@@ -65,8 +65,8 @@ namespace ClassSeating.Services
             }
             if (ex is NotSupportedException || ex is ArgumentException)
                 return "文件路径格式无效" + (target.Length == 0 ? "" : "：" + target) + "。请检查路径是否包含非法字符。";
-            string detail = string.IsNullOrWhiteSpace(ex.Message) ? "未知错误" : ex.Message;
-            return prefix + "失败：" + detail;
+            // 未识别的底层文件异常不再拼接系统/运行库原始异常文本，避免向用户暴露内部细节。
+            return prefix + "。请检查文件或文件夹是否存在、是否有读写权限、是否被其他程序占用，或换一个位置后重试。";
         }
 
         /// <summary>包装为中文 IOException；已经是本类生成的友好中文错误则保持原样。</summary>

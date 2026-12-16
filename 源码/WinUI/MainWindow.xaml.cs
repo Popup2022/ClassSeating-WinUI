@@ -484,7 +484,7 @@ namespace ClassSeating.WinUI
                     try
                     {
                         ClassGroup diskClass = ClassFileService.Load(startupFile);
-                        ClassGroup newerAutoSave = TryLoadNewerAutoSave(diskClass, startupFile);
+                        ClassGroup newerAutoSave = TryLoadNewerAutoSave(diskClass, startupFile, out string autoSaveLoadError);
                         if (newerAutoSave == null)
                         {
                             // 全局自动保存可能属于上一个活动标签（另一个班级/标签）：必须在
@@ -493,7 +493,10 @@ namespace ClassSeating.WinUI
                         }
                         if (!_state.SetClass(newerAutoSave ?? diskClass, startupFile))
                         {
-                            ShowStartupInfo("指定的班级文件无法打开：" + startupFile);
+                            string failed = "指定的班级文件无法打开：" + startupFile;
+                            if (!string.IsNullOrEmpty(autoSaveLoadError))
+                                failed += "\n\n另：检测到自动保存文件但读取失败：" + autoSaveLoadError;
+                            ShowStartupInfo(failed);
                         }
                         else
                         {
@@ -505,12 +508,22 @@ namespace ClassSeating.WinUI
                                 _state.MarkDirty();
                                 ShowStartupInfo("检测到该班级有未保存的自动保存内容，已恢复最新修改；确认无误后请保存。");
                             }
+                            else if (!string.IsNullOrEmpty(autoSaveLoadError))
+                            {
+                                // 不能静默按旧磁盘文件打开：较新的自动保存可能含有未保存修改，必须让用户知情。
+                                ShowStartupInfo("检测到自动保存文件，但读取失败，已按磁盘文件打开：\n"
+                                    + autoSaveLoadError
+                                    + "\n\n如自动保存中有未保存修改，请先备份自动保存文件或自动备份目录后再保存当前班级。");
+                            }
                             return;
                         }
                     }
                     catch (Exception ex)
                     {
-                        ShowStartupInfo("指定的班级文件无法读取：" + ex.Message + "，已尝试恢复上次工作内容。");
+                        CrashLog.Note("RestoreInitialClass.StartupFile", ex.ToString());
+                        ShowStartupInfo("指定的班级文件无法读取："
+                            + UserErrorText.Describe(ex, "读取班级文件", startupFile)
+                            + "，已尝试恢复上次工作内容。");
                     }
                 }
                 else
@@ -545,7 +558,9 @@ namespace ClassSeating.WinUI
                 }
                 catch (Exception ex)
                 {
-                    ShowStartupInfo("自动保存文件无法读取（" + ex.Message + "），已尝试旧的恢复副本。");
+                    CrashLog.Note("RestoreInitialClass.AutoSave", ex.ToString());
+                    ShowStartupInfo("自动保存文件无法读取（"
+                        + UserErrorText.Describe(ex, "读取自动保存", autoSave) + "），已尝试旧的恢复副本。");
                 }
             }
 
@@ -571,8 +586,9 @@ namespace ClassSeating.WinUI
                                 ClassGroup sourceClass = ClassSeating.Services.ClassFileService.Load(source);
                                 fileClassId = sourceClass?.Id;
                             }
-                            catch
+                            catch (Exception ex)
                             {
+                                CrashLog.Note("RestoreInitialClass.SourceProbe", ex.ToString());
                             }
                         }
                         path = AutoSaveProvenance.SelectLegacyRecoveryPath(cls.Id, source, fileClassId);
@@ -584,7 +600,9 @@ namespace ClassSeating.WinUI
                     }
                     catch (Exception ex)
                     {
-                        ShowStartupInfo("上次工作区恢复副本无法读取（" + ex.Message + "），已新建班级。");
+                        CrashLog.Note("RestoreInitialClass.Recovery", ex.ToString());
+                        ShowStartupInfo("上次工作区恢复副本无法读取（"
+                            + UserErrorText.Describe(ex, "读取恢复副本", recovery) + "），已新建班级。");
                     }
                 }
             }
@@ -596,8 +614,9 @@ namespace ClassSeating.WinUI
         /// 命令行/双击打开某个班级文件时，如果全局自动保存属于同一班级且包含未保存修改，
         /// 返回自动保存内容；否则返回 null 表示以磁盘文件为准。
         /// </summary>
-        private ClassGroup TryLoadNewerAutoSave(ClassGroup diskClass, string filePath)
+        private ClassGroup TryLoadNewerAutoSave(ClassGroup diskClass, string filePath, out string loadError)
         {
+            loadError = null;
             if (diskClass == null || string.IsNullOrEmpty(filePath) || _state == null) return null;
             try
             {
@@ -637,8 +656,10 @@ namespace ClassSeating.WinUI
                 auto.Classroom.EnsureDeskmateGroups();
                 return auto;
             }
-            catch
+            catch (Exception ex)
             {
+                CrashLog.Note("TryLoadNewerAutoSave", ex.ToString());
+                loadError = UserErrorText.Describe(ex, "读取自动保存", _state?.Settings?.GetAutoSavePath());
                 return null;
             }
         }
@@ -657,7 +678,11 @@ namespace ClassSeating.WinUI
                 AutoSaveMetadata metadata = AutoSaveProvenance.Read(autoSave);
                 ClassGroup autoClass;
                 try { autoClass = ClassFileService.Load(autoSave); }
-                catch { return false; }
+                catch (Exception ex)
+                {
+                    CrashLog.Note("PreserveOtherSessionAutoSave.Load", ex.ToString());
+                    return false;
+                }
                 if (autoClass == null) return false;
                 string autoClassId = !string.IsNullOrWhiteSpace(autoClass.Id)
                     ? autoClass.Id
@@ -1027,7 +1052,8 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                ShowStartupInfo("打开失败：" + ex.Message);
+                CrashLog.Note("OpenFileCoreAsync", ex.ToString());
+                ShowStartupInfo("打开失败：" + UserErrorText.Describe(ex, "打开班级文件", path));
                 return false;
             }
         }
@@ -1463,7 +1489,8 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                ShowStartupInfo("保存失败：" + ex.Message);
+                CrashLog.Note("SaveCurrent", ex.ToString());
+                ShowStartupInfo("保存失败：" + UserErrorText.Describe(ex, "保存", _state?.FilePath));
                 return false;
             }
         }
