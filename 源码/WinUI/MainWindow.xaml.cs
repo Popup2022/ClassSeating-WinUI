@@ -102,6 +102,7 @@ namespace ClassSeating.WinUI
         private int _untitledCounter = 2;
         private bool _restoredFromAutoSave;
         private AutoSaveMetadata _startupAutoSaveMetadata;
+        private bool _startupPreservedOtherAutoSave;
         private string _autoSaveTabId;
         private string _startupFilePath;
         private static readonly string TabRecoveryDirectory = Path.Combine(
@@ -359,9 +360,11 @@ namespace ClassSeating.WinUI
             {
                 bool hasAutoSave = File.Exists(_state.AutoSavePath);
                 string backupDir = _state.Settings.GetBackupDirectory();
-                string message = hasAutoSave
-                    ? "上次未正常退出，已从自动保存文件恢复最近的修改。"
-                    : "上次未正常退出。自动保存文件不存在，可尝试从自动备份目录恢复。";
+                string message = _startupPreservedOtherAutoSave
+                    ? "上次未正常退出。已打开指定的班级文件，之前未保存的自动保存内容已保留在原标签页的恢复副本中，可切换对应标签页继续。"
+                    : hasAutoSave
+                        ? "上次未正常退出，已从自动保存文件恢复最近的修改。"
+                        : "上次未正常退出。自动保存文件不存在，可尝试从自动备份目录恢复。";
 
                 // 复用顶部行内提示条，避免浮层遮挡导航栏底部的全局入口。
                 StartupInfo.Title = "检测到上次异常退出";
@@ -478,6 +481,12 @@ namespace ClassSeating.WinUI
                     {
                         ClassGroup diskClass = ClassFileService.Load(startupFile);
                         ClassGroup newerAutoSave = TryLoadNewerAutoSave(diskClass, startupFile);
+                        if (newerAutoSave == null)
+                        {
+                            // 全局自动保存可能属于上一个活动标签（另一个班级/标签）：必须在
+                            // SetClass 调度自动保存前先转存为该标签的恢复副本，否则约 1 秒后会被启动文件覆盖。
+                            PreserveOtherSessionAutoSave(startupFile, diskClass);
+                        }
                         if (!_state.SetClass(newerAutoSave ?? diskClass, startupFile))
                         {
                             ShowStartupInfo("指定的班级文件无法打开：" + startupFile);
@@ -623,6 +632,153 @@ namespace ClassSeating.WinUI
             catch
             {
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// 启动时携带启动文件且全局自动保存不属于它时，把自动保存转存到原会话标签的恢复副本并置脏，
+        /// 避免随后 SetClass 调度的实时自动保存覆盖掉其他标签未保存的修改。
+        /// </summary>
+        private bool PreserveOtherSessionAutoSave(string startupFile, ClassGroup diskClass)
+        {
+            if (string.IsNullOrEmpty(startupFile) || diskClass == null || _state == null) return false;
+            try
+            {
+                string autoSave = _state.Settings.GetAutoSavePath();
+                if (!File.Exists(autoSave)) return false;
+                AutoSaveMetadata metadata = AutoSaveProvenance.Read(autoSave);
+                ClassGroup autoClass;
+                try { autoClass = ClassFileService.Load(autoSave); }
+                catch { return false; }
+                if (autoClass == null) return false;
+                string autoClassId = !string.IsNullOrWhiteSpace(autoClass.Id)
+                    ? autoClass.Id
+                    : (metadata != null ? metadata.ClassId : null);
+                if (string.IsNullOrWhiteSpace(autoClassId)) return false;
+
+                SessionState session = ReadSessionState();
+                bool explicitEmpty = session != null && session.Tabs != null && session.Tabs.Count == 0;
+                List<AutoSaveSessionTab> tabs = [];
+                if (session != null && session.Tabs != null)
+                {
+                    foreach (SessionTabInfo spec in session.Tabs)
+                    {
+                        if (spec == null) continue;
+                        DateTime? recoveryWrite = null;
+                        if (!string.IsNullOrEmpty(spec.RecoveryPath))
+                        {
+                            try
+                            {
+                                if (File.Exists(spec.RecoveryPath))
+                                    recoveryWrite = File.GetLastWriteTimeUtc(spec.RecoveryPath);
+                            }
+                            catch { }
+                        }
+                        tabs.Add(new AutoSaveSessionTab
+                        {
+                            TabId = spec.TabId,
+                            FilePath = spec.FilePath,
+                            ClassId = spec.ClassId,
+                            RecoveryPath = spec.RecoveryPath,
+                            IsDirty = spec.IsDirty,
+                            RecoveryWriteUtc = recoveryWrite
+                        });
+                    }
+                }
+                DateTime autoWriteUtc;
+                try { autoWriteUtc = File.GetLastWriteTimeUtc(autoSave); }
+                catch { autoWriteUtc = DateTime.MinValue; }
+
+                StartupAutoSaveDecision decision = AutoSaveProvenance.DecideStartupFileAutoSave(
+                    startupFile, diskClass.Id, autoClassId, metadata, tabs,
+                    session?.AutoSaveTabId, autoWriteUtc, explicitEmpty);
+                if (!decision.Preserve) return false;
+
+                SessionTabInfo owner = null;
+                if (!string.IsNullOrEmpty(decision.OwnerTabId) && session?.Tabs != null)
+                {
+                    owner = session.Tabs.Find(t => t != null
+                        && string.Equals(t.TabId, decision.OwnerTabId, StringComparison.Ordinal));
+                    if (owner == null) return false;
+                    // 同一路径但班级身份不同（文件内容已被替换）时，不能继续绑定启动文件路径；
+                    // 转为无路径恢复标签，避免随后被启动文件路径的标签去重逻辑误删。
+                    if (!string.IsNullOrEmpty(owner.FilePath)
+                        && PathsEqual(owner.FilePath, startupFile)
+                        && !ClassIdsMatch(owner.ClassId, diskClass.Id))
+                    {
+                        owner.FilePath = null;
+                        if (string.IsNullOrWhiteSpace(owner.UntitledName))
+                            owner.UntitledName = string.IsNullOrWhiteSpace(autoClass.Name)
+                                ? "恢复的班级" : autoClass.Name;
+                    }
+                }
+                else if (decision.AddRecoveryTab)
+                {
+                    session ??= new SessionState();
+                    session.Tabs ??= [];
+                    string recoveryTabId = metadata != null && !string.IsNullOrWhiteSpace(metadata.TabId)
+                        && !session.Tabs.Exists(t => t != null
+                            && string.Equals(t.TabId, metadata.TabId, StringComparison.Ordinal))
+                        ? metadata.TabId : Guid.NewGuid().ToString("N");
+                    string sourcePath = metadata != null && !string.IsNullOrWhiteSpace(metadata.SourcePath)
+                        ? metadata.SourcePath : null;
+                    owner = new SessionTabInfo
+                    {
+                        TabId = recoveryTabId,
+                        FilePath = sourcePath != null && PathsEqual(sourcePath, startupFile) ? null : sourcePath,
+                        UntitledName = string.IsNullOrWhiteSpace(autoClass.Name) ? "恢复的班级" : autoClass.Name,
+                        ClassId = autoClass.Id,
+                        RecoveryPath = null,
+                        IsDirty = true,
+                        PageTag = "seating"
+                    };
+                    session.Tabs.Add(owner);
+                }
+                if (owner == null) return false;
+
+                if (decision.NeedsCopy)
+                {
+                    Directory.CreateDirectory(TabRecoveryDirectory);
+                    string recoveryPath;
+                    do
+                    {
+                        recoveryPath = Path.Combine(TabRecoveryDirectory,
+                            "tab-" + Guid.NewGuid().ToString("N") + ".seat");
+                    } while (File.Exists(recoveryPath));
+                    AtomicFile.WriteAllBytes(recoveryPath, File.ReadAllBytes(autoSave), createBackup: false);
+                    owner.RecoveryPath = recoveryPath;
+                }
+                owner.IsDirty = true;
+                if (!string.IsNullOrWhiteSpace(autoClass.Id)) owner.ClassId = autoClass.Id;
+                if (!TryWriteSessionState(session, "PreserveOtherSessionAutoSave"))
+                {
+                    CrashLog.Note("PreserveOtherSessionAutoSave",
+                        "自动保存已转存为恢复副本，但标签会话写入失败：" + owner.RecoveryPath);
+                    return false;
+                }
+                _startupPreservedOtherAutoSave = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("PreserveOtherSessionAutoSave", ex.ToString());
+                return false;
+            }
+        }
+
+        /// <summary>直接把会话状态写回磁盘（不依赖尚未创建的标签页控件）。</summary>
+        private static bool TryWriteSessionState(SessionState session, string context)
+        {
+            if (session == null) return false;
+            try
+            {
+                AtomicFile.WriteAllText(SessionStatePath, JsonSerializer.Serialize(session));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("WriteSessionState." + (context ?? ""), ex.ToString());
+                return false;
             }
         }
 
@@ -1054,7 +1210,7 @@ namespace ClassSeating.WinUI
             Classroom room = _state.Class.Classroom;
             string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                 _state.FilePath, AppSettings.GetDefaultDataDirectory());
-            string name = (string.IsNullOrEmpty(_state.Class.Name) ? "班级" : _state.Class.Name) + "座位表.html";
+            string name = SeatingPrintableHtml.SanitizeFileName(_state.Class.Name) + "座位表.html";
             FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                 "网页文件 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0\0", "html");
             if (!picked.Ok)
@@ -1066,7 +1222,11 @@ namespace ClassSeating.WinUI
 
             try
             {
-                AtomicFile.WriteAllText(path, BuildSeatingHtml(room), new UTF8Encoding(true), createBackup: false);
+                int studentCount = _state.Class.Students == null ? 0 : _state.Class.Students.Count;
+                int ruleCount = _state.Class.Rules == null ? 0 : _state.Class.Rules.Count;
+                AtomicFile.WriteAllText(path,
+                    SeatingPrintableHtml.Build(room, _state.Class.Name, studentCount, ruleCount, DateTime.Now),
+                    new UTF8Encoding(true), createBackup: false);
                 Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
                 _state.RaiseStatus("已生成可打印座位表：" + path);
             }
@@ -1074,121 +1234,6 @@ namespace ClassSeating.WinUI
             {
                 ShowStartupInfo("生成座位表失败：" + ex.Message);
             }
-        }
-
-        private string BuildSeatingHtml(Classroom room)
-        {
-            bool vertical = room.Direction == ClassroomDirection.East || room.Direction == ClassroomDirection.West;
-            int vRows = vertical ? room.Columns : room.Rows;
-            int vCols = vertical ? room.Rows : room.Columns;
-
-            // 讲台宽度与座位图保持一致（0 = 自动取 60%）；东/西向旋转后讲台长度沿垂直方向（列轴），上限同样是列数。
-            int podiumAxis = room.Columns;
-            int podiumCols = room.PodiumWidth;
-            if (podiumCols <= 0) podiumCols = (int)Math.Ceiling(podiumAxis * 0.6);
-            podiumCols = Math.Max(1, Math.Min(podiumCols, podiumAxis));
-            string podiumH = "height:" + (podiumCols * 54) + "px;";
-            string podiumW = "width:" + (podiumCols * 112) + "px;";
-
-            StringBuilder sb = new();
-            int seated = 0;
-            for (int r = 0; r < room.Rows; r++)
-                for (int c = 0; c < room.Columns; c++)
-                    if (room.Seats[r, c].IsActive && room.Seats[r, c].Student != null) seated++;
-            int activeSeats = room.GetActiveSeatCount();
-            int ruleCount = _state.Class.Rules == null ? 0 : _state.Class.Rules.Count;
-            int studentCount = _state.Class.Students == null ? 0 : _state.Class.Students.Count;
-
-            sb.AppendLine("<!DOCTYPE html>");
-            sb.AppendLine("<html lang=\"zh-CN\"><head><meta charset=\"utf-8\" />");
-            sb.AppendLine("<title>座位表</title>");
-            sb.AppendLine("<style>");
-            sb.AppendLine("body{font-family:'Microsoft YaHei','Segoe UI',sans-serif;margin:24px;color:#222;"
-                + "-webkit-print-color-adjust:exact;print-color-adjust:exact;}");
-            sb.AppendLine("h1{font-size:20px;margin:0 0 4px 0;}");
-            sb.AppendLine(".meta{color:#666;font-size:12px;margin:0 0 16px 0;}");
-            sb.AppendLine(".stage{display:flex;gap:16px;align-items:flex-start;}");
-            sb.AppendLine(".podium{background:#3b6ea5;color:#fff;border-radius:6px;padding:10px;font-size:13px;text-align:center;margin:0 auto 10px;}");
-            sb.AppendLine(".podium.v{writing-mode:vertical-rl;letter-spacing:10px;padding:14px 8px;}");
-            sb.AppendLine("table{border-collapse:collapse;}");
-            sb.AppendLine("td{width:112px;height:54px;border:1px solid #b9c2cc;text-align:center;vertical-align:middle;font-size:13px;}");
-            sb.AppendLine("td.off{background:#eceff3;color:#9aa3ad;}");
-            sb.AppendLine("td.empty{background:#fbfcfd;color:#9aa3ad;}");
-            sb.AppendLine("td b{display:block;font-size:14px;}");
-            sb.AppendLine("td small{display:block;color:#7a828c;font-size:10px;margin-top:2px;}");
-            sb.AppendLine("tr{page-break-inside:avoid;}");
-            sb.AppendLine(".footer{color:#666;font-size:11px;margin-top:12px;padding-top:6px;border-top:1px solid #d9dde2;}");
-            sb.AppendLine("@media print{@page{size:A4 landscape;margin:12mm;}body{margin:0;}"
-                + "h1,.meta{page-break-after:avoid;}table{page-break-inside:auto;}}");
-            sb.AppendLine("</style></head><body>");
-            sb.AppendLine("<h1>" + Html(_state.Class.Name) + " · 座位表</h1>");
-            sb.AppendLine("<p class=\"meta\">" + room.Rows + " 排 × " + room.Columns + " 列 · 讲台在" +
-                Visuals.DirectionName(room.Direction) + "</p>");
-            sb.AppendLine("<div class=\"stage\">");
-
-            if (room.Direction == ClassroomDirection.West)
-                sb.AppendLine("<div class=\"podium v\" style=\"" + podiumH + "\">讲台</div>");
-
-            sb.AppendLine("<div>");
-            if (room.Direction == ClassroomDirection.North)
-                sb.AppendLine("<div class=\"podium\" style=\"margin:0 auto 10px;" + podiumW + "\">讲 台</div>");
-
-            sb.AppendLine("<table>");
-            for (int vr = 0; vr < vRows; vr++)
-            {
-                sb.Append("<tr>");
-                for (int vc = 0; vc < vCols; vc++)
-                {
-                    int r;
-                    int c;
-                    switch (room.Direction)
-                    {
-                        case ClassroomDirection.South:
-                            r = room.Rows - 1 - vr; c = vc; break;
-                        case ClassroomDirection.West:
-                            r = vc; c = vr; break;
-                        case ClassroomDirection.East:
-                            r = room.Rows - 1 - vc; c = vr; break;
-                        default:
-                            r = vr; c = vc; break;
-                    }
-                    Seat seat = room.Seats[r, c];
-                    if (!seat.IsActive)
-                    {
-                        sb.Append("<td class=\"off\">停用<small>").Append(r + 1).Append("排").Append(c + 1).AppendLine("列</small></td>");
-                    }
-                    else if (seat.Student == null)
-                    {
-                        sb.Append("<td class=\"empty\">空<small>").Append(r + 1).Append("排").Append(c + 1).AppendLine("列</small></td>");
-                    }
-                    else
-                    {
-                        sb.Append("<td><b>").Append(Html(seat.Student.Name)).Append("</b><small>")
-                          .Append(r + 1).Append("排").Append(c + 1).AppendLine("列</small></td>");
-                    }
-                }
-                sb.AppendLine("</tr>");
-            }
-            sb.AppendLine("</table>");
-
-            if (room.Direction == ClassroomDirection.South)
-                sb.AppendLine("<div class=\"podium\" style=\"margin:10px auto 0;" + podiumW + "\">讲 台</div>");
-            sb.AppendLine("</div>");
-
-            if (room.Direction == ClassroomDirection.East)
-                sb.AppendLine("<div class=\"podium v\" style=\"" + podiumH + "\">讲台</div>");
-            sb.AppendLine("</div>");
-            sb.AppendLine("<div class=\"footer\">已入座 " + seated + "/" + activeSeats + " 人 · 学生 "
-                + studentCount + " 人 · 规则 " + ruleCount + " 条 · 导出时间 "
-                + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + "</div>");
-            sb.AppendLine("</body></html>");
-            return sb.ToString();
-        }
-
-        private static string Html(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return "";
-            return text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
         }
 
         private async void BtnAbout_Click(object sender, RoutedEventArgs e)
@@ -1317,7 +1362,7 @@ namespace ClassSeating.WinUI
                 string path = _state.FilePath;
                 if (saveAs || string.IsNullOrEmpty(path))
                 {
-                    string name = SanitizeFileName(_state.Class.Name) + ".seat";
+                    string name = SeatingPrintableHtml.SanitizeFileName(_state.Class.Name) + ".seat";
                     string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                         path, AppSettings.GetDefaultDataDirectory());
                     FileDialogResult picked = FileDialogHelper.SaveSeatFile(_hwnd, dir, name);
@@ -1384,13 +1429,6 @@ namespace ClassSeating.WinUI
                 ShowStartupInfo("保存失败：" + ex.Message);
                 return false;
             }
-        }
-
-        private static string SanitizeFileName(string name)
-        {
-            if (string.IsNullOrWhiteSpace(name)) return "班级";
-            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
-            return name;
         }
 
         private void BtnUndo_Click(object sender, RoutedEventArgs e)
@@ -1910,16 +1948,20 @@ namespace ClassSeating.WinUI
                     startupTab.IsDirty = _state.IsDirty;
                     _state.RaiseStatus("已打开 " + Path.GetFileName(startupFile)
                         + "，并恢复了该标签页未保存的内容"
-                        + (specs.Count > 0 ? "（另恢复 " + specs.Count + " 个标签页）" : ""));
+                        + (specs.Count > 0 ? "（另恢复 " + specs.Count + " 个标签页）" : "")
+                        + (_startupPreservedOtherAutoSave
+                            ? "；已保留其他标签页未保存的自动保存内容" : ""));
                     return true;
                 }
                 startupTab.ClassId = _state.Class?.Id;
                 startupTab.IsDirty = _state.IsDirty;
                 UpdateTabHeaders();
                 SaveSessionState();
-                _state.RaiseStatus(specs.Count > 0
+                _state.RaiseStatus((specs.Count > 0
                     ? "已打开 " + Path.GetFileName(startupFile) + "，另恢复 " + specs.Count + " 个标签页"
-                    : "已打开 " + Path.GetFileName(startupFile));
+                    : "已打开 " + Path.GetFileName(startupFile))
+                    + (_startupPreservedOtherAutoSave
+                        ? "；已保留其他标签页未保存的自动保存内容" : ""));
                 return true;
             }
 
@@ -2191,7 +2233,7 @@ namespace ClassSeating.WinUI
                     _state.RaiseStatus("新建班级已保留为未保存状态：自动保存目录不可写");
                     return;
                 }
-                string baseName = SanitizeFileName(tab.DisplayName);
+                string baseName = SeatingPrintableHtml.SanitizeFileName(tab.DisplayName);
                 if (string.IsNullOrWhiteSpace(baseName)) baseName = "未命名班级";
                 string path = Path.Combine(dir, baseName + ".seat");
                 int n = 2;

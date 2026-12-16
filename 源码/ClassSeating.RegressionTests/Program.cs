@@ -249,7 +249,11 @@ internal static class Program
             Test("规则边界输入预检诊断评分一致", RuleBoundaryConsistencyMatrix),
             Test("排座CSV导出纯函数与预览布局隔离", SeatingCsvExporterUsesPassedRoomAndSharedEscaping),
             Test("文件对话框默认用户目录策略", DefaultDialogDirectoryResolution),
-            Test("快照惰性索引与线性查找语义一致", SnapshotLazyIndexMatchesLinearSemantics)
+            Test("快照惰性索引与线性查找语义一致", SnapshotLazyIndexMatchesLinearSemantics),
+            Test("启动文件保留其他标签自动保存决策", StartupAutoSavePreservationDecision),
+            Test("规则参数保存前校验", RuleParamValidation),
+            Test("导入预览筛选截断与只读投影", ImportPreviewPresenterFiltersAndTruncates),
+            Test("可打印座位表停用学生与文件名清洗", PrintableHtmlKeepsInactiveOccupants)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -8843,6 +8847,353 @@ internal static class Program
         Assert(inactive.IsSeatInactive(0, 0, 4), "停用座位列表新增后索引应自动重建");
         inactive.InactiveSeats = null;
         Assert(!inactive.IsSeatInactive(0, 0, 4), "停用列表置空后应按未记录处理");
+    }
+
+    private static void StartupAutoSavePreservationDecision()
+    {
+        string startup = Path.Combine(TempRoot, "startup-A.seat");
+        string other = Path.Combine(TempRoot, "other-B.seat");
+        DateTime autoWrite = new(2026, 12, 16, 22, 0, 0, DateTimeKind.Utc);
+        AutoSaveMetadata metaB = new()
+        {
+            ClassId = "class-B",
+            SourcePath = other,
+            TabId = "tab-B",
+            SavedUtc = autoWrite
+        };
+        AutoSaveSessionTab tabB = new()
+        {
+            TabId = "tab-B",
+            FilePath = other,
+            ClassId = "class-B",
+            IsDirty = true
+        };
+        AutoSaveSessionTab tabA = new()
+        {
+            TabId = "tab-A",
+            FilePath = startup,
+            ClassId = "class-A"
+        };
+
+        StartupAutoSaveDecision otherClass = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-B", metaB, [tabB], "tab-B", autoWrite);
+        Assert(otherClass.Preserve && otherClass.NeedsCopy && !otherClass.AddRecoveryTab
+            && otherClass.OwnerTabId == "tab-B",
+            "打开另一个班级文件时应把自动保存转存回原标签恢复副本");
+
+        AutoSaveSessionTab tabBNewer = new()
+        {
+            TabId = "tab-B",
+            FilePath = other,
+            ClassId = "class-B",
+            RecoveryPath = Path.Combine(TempRoot, "tab-B-newer.seat"),
+            RecoveryWriteUtc = autoWrite.AddSeconds(5),
+            IsDirty = true
+        };
+        StartupAutoSaveDecision keepNewer = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-B", metaB, [tabBNewer], "tab-B", autoWrite);
+        Assert(keepNewer.Preserve && !keepNewer.NeedsCopy && keepNewer.OwnerTabId == "tab-B",
+            "原标签已有更新的恢复副本时不应被较旧自动保存覆盖");
+
+        AutoSaveSessionTab tabBOlder = new()
+        {
+            TabId = "tab-B",
+            FilePath = other,
+            ClassId = "class-B",
+            RecoveryPath = Path.Combine(TempRoot, "tab-B-older.seat"),
+            RecoveryWriteUtc = autoWrite.AddSeconds(-5),
+            IsDirty = true
+        };
+        StartupAutoSaveDecision replaceOlder = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-B", metaB, [tabBOlder], "tab-B", autoWrite);
+        Assert(replaceOlder.Preserve && replaceOlder.NeedsCopy,
+            "原标签恢复副本较旧时仍应保留较新的全局自动保存");
+
+        AutoSaveMetadata metaA = new()
+        {
+            ClassId = "class-A",
+            SourcePath = startup,
+            TabId = "tab-A",
+            SavedUtc = autoWrite
+        };
+        StartupAutoSaveDecision sameTarget = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-A", metaA, [tabA], "tab-A", autoWrite);
+        Assert(!sameTarget.Preserve, "自动保存属于启动文件本身时不应转存");
+        StartupAutoSaveDecision legacySame = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-A", null, [tabA], "tab-A", autoWrite);
+        Assert(!legacySame.Preserve, "旧版无元数据且同班级的自动保存仍走原有恢复逻辑");
+
+        AutoSaveMetadata metaDifferentPath = new()
+        {
+            ClassId = "class-A",
+            SourcePath = other,
+            TabId = "tab-B",
+            SavedUtc = autoWrite
+        };
+        StartupAutoSaveDecision sameClassOtherPath = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-A", metaDifferentPath, [tabB], "tab-B", autoWrite);
+        Assert(sameClassOtherPath.Preserve && sameClassOtherPath.OwnerTabId == "tab-B",
+            "同班级但来源路径不同的自动保存属于其他文档，不应被启动文件覆盖");
+
+        StartupAutoSaveDecision legacyOwner = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-B", null, [tabB], "tab-B", autoWrite);
+        Assert(legacyOwner.Preserve && legacyOwner.NeedsCopy && legacyOwner.OwnerTabId == "tab-B",
+            "旧版无元数据时应能通过会话活动标签定位原标签");
+
+        StartupAutoSaveDecision noOwner = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-B", metaB, [tabA], null, autoWrite);
+        Assert(noOwner.Preserve && noOwner.AddRecoveryTab && noOwner.NeedsCopy
+            && string.IsNullOrEmpty(noOwner.OwnerTabId),
+            "找不到原标签且会话非空时应新增恢复标签承载自动保存");
+        StartupAutoSaveDecision explicitEmpty = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-B", metaB, [], null, autoWrite, true);
+        Assert(!explicitEmpty.Preserve, "用户已显式关闭全部标签时不应复活旧自动保存");
+        Assert(!AutoSaveProvenance.DecideStartupFileAutoSave(
+                "", "class-A", "class-B", metaB, [tabB], "tab-B", autoWrite).Preserve
+            && !AutoSaveProvenance.DecideStartupFileAutoSave(
+                startup, "", "class-B", metaB, [tabB], "tab-B", autoWrite).Preserve
+            && !AutoSaveProvenance.DecideStartupFileAutoSave(
+                startup, "class-A", "", metaB, [tabB], "tab-B", autoWrite).Preserve,
+            "缺少启动路径或班级身份时不应误判为需要保留");
+    }
+
+    private static void RuleParamValidation()
+    {
+        foreach (RuleTypeInfo info in RuleCatalog.All)
+        {
+            SeatingRule seeded = new(info.Type, info.Name);
+            Assert(RuleInput.ValidateParams(seeded, out string seedProblem),
+                "规则目录默认参数未通过校验：" + info.Type + " · " + seedProblem);
+        }
+
+        RuleTypeInfo fixedInfo = RuleCatalog.Get(RuleType.FixedPosition);
+        RuleParamSpec rowSpec = fixedInfo.Params.Find(p => p.Key == SeatingRule.ParamKeys.Row);
+        var fixedRule = new SeatingRule(RuleType.FixedPosition, "固定座位");
+        Assert(RuleInput.ValidateParams(fixedRule, out _), "固定座位默认参数应有效");
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, "");
+        Assert(!RuleInput.ValidateParams(fixedRule, out string emptyProblem)
+            && emptyProblem == "参数「" + rowSpec.Label + "」不能为空",
+            "空参数提示不符合预期：" + emptyProblem);
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, "   ");
+        Assert(!RuleInput.ValidateParams(fixedRule, out string blankProblem)
+            && blankProblem == "参数「" + rowSpec.Label + "」不能为空",
+            "空白参数应视为为空：" + blankProblem);
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, "1.5");
+        Assert(!RuleInput.ValidateParams(fixedRule, out string fractionalProblem)
+            && fractionalProblem.Contains("整数"), "Int 参数应拒绝小数：" + fractionalProblem);
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, "abc");
+        Assert(!RuleInput.ValidateParams(fixedRule, out _), "Int 参数应拒绝非数字文本");
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, "0");
+        Assert(!RuleInput.ValidateParams(fixedRule, out _), "低于最小值的参数应被拦截");
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, "31");
+        Assert(!RuleInput.ValidateParams(fixedRule, out _), "高于最大值的参数应被拦截");
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, rowSpec.Min.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert(RuleInput.ValidateParams(fixedRule, out _), "数值下边界应有效");
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, rowSpec.Max.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert(RuleInput.ValidateParams(fixedRule, out _), "数值上边界应有效");
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, " 2 ");
+        Assert(RuleInput.ValidateParams(fixedRule, out _), "首尾空白包裹的整数应可解析");
+
+        RuleTypeInfo mixInfo = RuleCatalog.Get(RuleType.GenderMix);
+        RuleParamSpec ratioSpec = mixInfo.Params.Find(p => p.Key == SeatingRule.ParamKeys.Ratio);
+        var mixRule = new SeatingRule(RuleType.GenderMix, "性别搭配");
+        foreach (string bad in new[] { "NaN", "Infinity", "-Infinity", "abc" })
+        {
+            mixRule.SetParam(SeatingRule.ParamKeys.Ratio, bad);
+            Assert(!RuleInput.ValidateParams(mixRule, out string numberProblem)
+                && numberProblem.Contains("有限数字"), "Double 参数应拒绝非法/非有限值 " + bad
+                + "：" + numberProblem);
+        }
+        mixRule.SetParam(SeatingRule.ParamKeys.Ratio, ratioSpec.Min.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert(RuleInput.ValidateParams(mixRule, out _), "Double 下边界应有效");
+        mixRule.SetParam(SeatingRule.ParamKeys.Ratio, ratioSpec.Max.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert(RuleInput.ValidateParams(mixRule, out _), "Double 上边界应有效");
+        mixRule.SetParam(SeatingRule.ParamKeys.Ratio, "1.5");
+        Assert(!RuleInput.ValidateParams(mixRule, out _), "Double 越界应被拦截");
+        mixRule.Parameters["LegacyNote"] = "目录外旧键即使为空白也不拦";
+        mixRule.SetParam(SeatingRule.ParamKeys.Ratio, "0.5");
+        Assert(RuleInput.ValidateParams(mixRule, out _), "目录外旧参数键不应被拦截");
+
+        var sortRule = new SeatingRule(RuleType.HeightSort, "身高排序");
+        RuleParamSpec directionSpec = RuleCatalog.Get(RuleType.HeightSort).Params
+            .Find(p => p.Key == SeatingRule.ParamKeys.Direction);
+        Assert(RuleInput.ValidateParams(sortRule, out _), "枚举默认值应有效");
+        sortRule.SetParam(directionSpec.Key, "侧向");
+        Assert(!RuleInput.ValidateParams(sortRule, out string enumProblem)
+            && enumProblem.Contains("取值无效"), "枚举参数应拒绝选项外取值：" + enumProblem);
+        sortRule.SetParam(directionSpec.Key, directionSpec.Options[^1]);
+        Assert(RuleInput.ValidateParams(sortRule, out _), "枚举参数应接受选项值");
+
+        RuleTypeInfo boolInfo = RuleCatalog.All.Find(info =>
+            info.Params.Exists(p => p.Type == ParamValueType.Bool));
+        Assert(boolInfo != null, "规则目录应包含布尔参数");
+        RuleParamSpec boolSpec = boolInfo.Params.Find(p => p.Type == ParamValueType.Bool);
+        var boolRule = new SeatingRule(boolInfo.Type, "布尔参数");
+        Assert(RuleInput.ValidateParams(boolRule, out _), "布尔默认值应有效");
+        boolRule.SetParam(boolSpec.Key, "也许");
+        Assert(!RuleInput.ValidateParams(boolRule, out string boolProblem)
+            && boolProblem.Contains("True 或 False"), "布尔参数应拒绝非法取值：" + boolProblem);
+        boolRule.SetParam(boolSpec.Key, "False");
+        Assert(RuleInput.ValidateParams(boolRule, out _), "布尔参数应接受 False");
+
+        var unknownRule = new SeatingRule(RuleType.GenderMix, "未知回退规则") { TypeUnknown = true };
+        unknownRule.SetParam(SeatingRule.ParamKeys.Ratio, "NaN");
+        Assert(RuleInput.ValidateParams(unknownRule, out _), "目录外未知规则不应阻断保存");
+    }
+
+    private static void ImportPreviewPresenterFiltersAndTruncates()
+    {
+        Student existing = Student("ex1", "张三");
+        existing.StudentNumber = "100";
+        List<Student> existingStudents = [existing];
+
+        StudentImportRow Row(int line, string name, string number)
+        {
+            return new StudentImportRow
+            {
+                LineNumber = line,
+                Student = new Student(name) { StudentNumber = number }
+            };
+        }
+
+        List<StudentImportRow> rows = [];
+        rows.Add(Row(1, "张三", "100"));
+        rows.Add(Row(2, "张三", "100"));
+        StudentImportRow warningRow = Row(3, "王五", "300");
+        string longWarning = "自定义属性“家庭住址”与现有名单重名，已保留原值供核对";
+        warningRow.Warnings.Add(longWarning);
+        rows.Add(warningRow);
+        rows.Add(new StudentImportRow { LineNumber = 4, Error = "缺少姓名" });
+        for (int i = 0; i < 346; i++)
+            rows.Add(Row(5 + i, "学生" + i, (1000 + i).ToString()));
+
+        StudentImportPlan overwritePlan = StudentImportPlanner.Build(rows, existingStudents,
+            ImportConflictStrategy.Overwrite);
+        Assert(overwritePlan.Actions.Count == 350, "导入计划应包含全部 350 行");
+        string firstStatus = overwritePlan.Actions[0].Status;
+        StudentImportRow firstRowRef = overwritePlan.Actions[0].Row;
+        object firstTargetRef = overwritePlan.Actions[0].Target;
+        int warningCountBefore = warningRow.Warnings.Count;
+
+        ImportPreviewView all = ImportPreviewPresenter.Build(overwritePlan, ImportPreviewFilter.All, 300);
+        Assert(all.TotalCount == 350 && all.FilteredCount == 350
+            && all.VisibleRows.Count == 300 && all.Truncated,
+            "350 行预览应截断为前 300 行并保留总数");
+        Assert(all.FilterSummary.Contains("共 350 条") && all.FilterSummary.Contains("显示前 300 条")
+            && all.FilterSummary.Contains("全部 350 行"),
+            "全部筛选截断提示未说明实际导入仍为全量：" + all.FilterSummary);
+        Assert(all.VisibleRows[0].IsConflict && !all.VisibleRows[0].HasError
+            && all.VisibleRows[2].HasWarning && all.VisibleRows[3].HasError,
+            "混合行类型标记不正确");
+        Assert(all.VisibleRows[2].TooltipText.Contains("警告：" + longWarning)
+            && all.VisibleRows[2].TooltipText == all.VisibleRows[2].Text,
+            "预览行 Tooltip 应包含完整未省略的警告文本");
+        Assert(all.CountSummary.Contains("新增 347 人") && all.CountSummary.Contains("覆盖 1 人")
+            && all.CountSummary.Contains("跳过/无法导入 2 行") && all.CountSummary.Contains("1 行有警告"),
+            "预览计数摘要不符合预期：" + all.CountSummary);
+
+        // 只读投影：生成预览不得改动计划、动作、导入行或警告集合。
+        Assert(overwritePlan.Actions.Count == 350
+            && ReferenceEquals(overwritePlan.Actions[0].Row, firstRowRef)
+            && ReferenceEquals(overwritePlan.Actions[0].Target, firstTargetRef)
+            && overwritePlan.Actions[0].Status == firstStatus
+            && warningRow.Warnings.Count == warningCountBefore,
+            "导入预览不应修改导入计划或原始行数据");
+
+        ImportPreviewView conflicts = ImportPreviewPresenter.Build(overwritePlan,
+            ImportPreviewFilter.Conflicts, 300);
+        Assert(conflicts.FilteredCount == 2 && conflicts.VisibleRows.Count == 2
+            && conflicts.VisibleRows[0].Kind == 2 && conflicts.VisibleRows[1].Kind == 0
+            && conflicts.FilterSummary == "筛选后 2 条，共 350 条",
+            "冲突筛选应同时包含覆盖与跳过的重复行");
+        Assert(!conflicts.Truncated, "筛选结果不足上限时不应标记截断");
+
+        StudentImportPlan skipPlan = StudentImportPlanner.Build(rows, existingStudents,
+            ImportConflictStrategy.Skip);
+        ImportPreviewView skipConflicts = ImportPreviewPresenter.Build(skipPlan,
+            ImportPreviewFilter.Conflicts, 300);
+        Assert(skipConflicts.FilteredCount == 2
+            && skipConflicts.VisibleRows.TrueForAll(row => row.Kind == 0),
+            "跳过策略下冲突筛选应包含全部跳过行");
+
+        ImportPreviewView issues = ImportPreviewPresenter.Build(overwritePlan,
+            ImportPreviewFilter.Issues, 300);
+        Assert(issues.FilteredCount == 2 && issues.VisibleRows.Count == 2
+            && issues.VisibleRows[0].HasWarning && issues.VisibleRows[1].HasError
+            && !issues.Truncated,
+            "问题行筛选应只包含警告与错误行");
+
+        List<StudentImportRow> issueRows = [];
+        for (int i = 0; i < 350; i++)
+        {
+            StudentImportRow row = Row(i + 1, "告警学生" + i, (2000 + i).ToString());
+            row.Warnings.Add("提示");
+            issueRows.Add(row);
+        }
+        StudentImportPlan issuePlan = StudentImportPlanner.Build(issueRows, [], ImportConflictStrategy.Skip);
+        ImportPreviewView issueTruncated = ImportPreviewPresenter.Build(issuePlan,
+            ImportPreviewFilter.Issues, 300);
+        Assert(issueTruncated.TotalCount == 350 && issueTruncated.FilteredCount == 350
+            && issueTruncated.VisibleRows.Count == 300 && issueTruncated.Truncated
+            && issueTruncated.FilterSummary.StartsWith("筛选后 350 条，显示前 300 条，共 350 条")
+            && issueTruncated.FilterSummary.Contains("导入仍按全部 350 行处理"),
+            "筛选后仍超过上限时截断提示不符合预期：" + issueTruncated.FilterSummary);
+
+        List<StudentImportRow> smallRows = [Row(1, "甲", "1"), Row(2, "乙", "2"), Row(3, "丙", "3")];
+        StudentImportPlan smallPlan = StudentImportPlanner.Build(smallRows, [], ImportConflictStrategy.Skip);
+        ImportPreviewView small = ImportPreviewPresenter.Build(smallPlan, ImportPreviewFilter.All, 300);
+        Assert(small.TotalCount == 3 && small.FilteredCount == 3
+            && small.VisibleRows.Count == 3 && !small.Truncated
+            && small.FilterSummary == "共 3 条",
+            "30 行以内（≤300）不应截断");
+        ImportPreviewView empty = ImportPreviewPresenter.Build(null, ImportPreviewFilter.All, 300);
+        Assert(empty.VisibleRows.Count == 0 && empty.TotalCount == 0 && !empty.Truncated,
+            "空计划应安全返回空预览");
+    }
+
+    private static void PrintableHtmlKeepsInactiveOccupants()
+    {
+        var room = new Classroom(2, 2);
+        Student active = Student("a", "张三");
+        Student inactiveOccupant = Student("b", "李四");
+        room.Seats[0, 0].Student = active;
+        room.Seats[0, 1].Student = inactiveOccupant;
+        room.Seats[0, 1].IsActive = false;
+        room.Seats[1, 0].IsActive = false;
+        DateTime exportTime = new(2026, 12, 16, 22, 30, 0);
+
+        string html = SeatingPrintableHtml.Build(room, "高一<1>:班", 2, 3, exportTime);
+        Assert(html.Contains("<b>张三</b>"), "正常座位应输出学生姓名");
+        Assert(html.Contains("李四（已停用）"),
+            "停用座位上的学生必须显示姓名与已停用标记，不能静默隐藏");
+        Assert(html.Contains("高一&lt;1&gt;:班"), "班级名称 HTML 转义不正确");
+        Assert(html.Contains("已入座 2/3 人") && html.Contains("学生 2 人")
+            && html.Contains("规则 3 条"),
+            "页脚入座数与容量应计入停在用座位上的学生与占用容量");
+        Assert(html.Contains("导出时间 2026-12-16 22:30"),
+            "导出时间应按 InvariantCulture 稳定输出");
+        Assert(html.Contains("停用<small>1排2列") == false
+            && html.Contains("3排") == false,
+            "停用但有人或正常单元格不应错误显示为空停用");
+
+        foreach (ClassroomDirection direction in Enum.GetValues(typeof(ClassroomDirection)))
+        {
+            room.Direction = direction;
+            string built = SeatingPrintableHtml.Build(room, "方向测试", 2, 0, exportTime);
+            Assert(built.Contains("座位表") && built.Contains("讲台"),
+                "方向 " + direction + " 的座位表输出缺少讲台或标题");
+        }
+
+        string rawName = "高一<1>:班/测试?*";
+        string safe = SeatingPrintableHtml.SanitizeFileName(rawName);
+        Assert(safe != rawName && safe.Contains('_')
+            && safe.IndexOfAny(Path.GetInvalidFileNameChars()) < 0,
+            "导出文件名中的非法字符应被替换：" + safe);
+        Assert(SeatingPrintableHtml.SanitizeFileName("   ") == "班级"
+            && SeatingPrintableHtml.SanitizeFileName(null) == "班级",
+            "空班级名应回退为“班级”");
+        Assert(SeatingPrintableHtml.Html("a<b>&\"") == "a&lt;b&gt;&amp;&quot;",
+            "HTML 辅助方法转义口径不正确");
     }
 
     private static void RulePresetApplicatorClonesAndDedupes()

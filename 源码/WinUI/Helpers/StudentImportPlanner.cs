@@ -232,4 +232,138 @@ namespace ClassSeating.WinUI.Helpers
             return baseName + "(" + Guid.NewGuid().ToString("N")[..4] + ")";
         }
     }
+
+    /// <summary>导入预览筛选：全部 / 问题行（错误+警告）/ 冲突行（跳过+覆盖）。</summary>
+    public enum ImportPreviewFilter
+    {
+        All = 0,
+        Issues = 1,
+        Conflicts = 2
+    }
+
+    /// <summary>导入预览的一行只读投影（不引用可变的计划/导入行）。</summary>
+    public sealed class ImportPreviewRow
+    {
+        public int LineNumber { get; set; }
+        public int Kind { get; set; }
+        public string Status { get; set; }
+        public string Text { get; set; }
+        public string TooltipText { get; set; }
+        public bool HasError { get; set; }
+        public bool HasWarning { get; set; }
+        public bool IsConflict { get; set; }
+    }
+
+    /// <summary>导入预览的只读展示结果：可见行、计数、截断标记与摘要文案。</summary>
+    public sealed class ImportPreviewView
+    {
+        public List<ImportPreviewRow> VisibleRows { get; } = [];
+        public int TotalCount { get; set; }
+        public int FilteredCount { get; set; }
+        public int Limit { get; set; }
+        public bool Truncated { get; set; }
+        public ImportPreviewFilter Filter { get; set; }
+        public int AddedCount { get; set; }
+        public int OverwrittenCount { get; set; }
+        public int SkippedCount { get; set; }
+        public int WarningRows { get; set; }
+        public string FilterSummary { get; set; } = "";
+        public string CountSummary { get; set; } = "";
+        public string SummaryText { get; set; } = "";
+    }
+
+    /// <summary>
+    /// 导入预览的纯展示逻辑：按筛选条件投影可见行并生成完整悬停文本与截断提示。
+    /// 只读取 StudentImportPlan，不修改计划、ImportAction 或 StudentImportRow；实际导入始终使用完整计划。
+    /// </summary>
+    public static class ImportPreviewPresenter
+    {
+        public const int DefaultLimit = 300;
+
+        public static ImportPreviewView Build(StudentImportPlan plan, ImportPreviewFilter filter = ImportPreviewFilter.All,
+            int limit = DefaultLimit)
+        {
+            ImportPreviewView view = new()
+            {
+                Filter = filter,
+                Limit = Math.Max(0, limit)
+            };
+
+            List<ImportAction> actions = plan?.Actions ?? [];
+            view.TotalCount = actions.Count;
+            view.AddedCount = plan?.AddedCount ?? 0;
+            view.OverwrittenCount = plan?.OverwrittenCount ?? 0;
+            view.SkippedCount = plan?.SkippedCount ?? 0;
+            int warningRows = 0;
+            foreach (ImportAction action in actions)
+            {
+                if (action?.Row?.Warnings == null || action.Row.Warnings.Count == 0) continue;
+                warningRows++;
+            }
+            view.WarningRows = warningRows;
+
+            int filtered = 0;
+            foreach (ImportAction action in actions)
+            {
+                if (action == null) continue;
+                StudentImportRow row = action.Row;
+                bool hasError = row?.Error != null || action.Kind == 3;
+                bool hasWarning = row?.Warnings != null && row.Warnings.Count > 0;
+                bool isConflict = action.Kind == 0 || action.Kind == 2;
+                bool matches = filter switch
+                {
+                    ImportPreviewFilter.Issues => hasError || hasWarning,
+                    ImportPreviewFilter.Conflicts => isConflict,
+                    _ => true
+                };
+                if (!matches) continue;
+                filtered++;
+                if (view.VisibleRows.Count >= view.Limit) continue;
+
+                int lineNumber = row?.LineNumber ?? 0;
+                string text = "第 " + lineNumber + " 行 · " + (action.Status ?? "")
+                    + (row == null || row.Student == null || row.Error != null
+                        ? "" : " · " + (row.Student.Name ?? ""))
+                    + (hasWarning
+                        ? "（警告：" + string.Join("；", row.Warnings) + "）" : "");
+                view.VisibleRows.Add(new ImportPreviewRow
+                {
+                    LineNumber = lineNumber,
+                    Kind = action.Kind,
+                    Status = action.Status ?? "",
+                    Text = text,
+                    TooltipText = text,
+                    HasError = hasError,
+                    HasWarning = hasWarning,
+                    IsConflict = isConflict
+                });
+            }
+
+            view.FilteredCount = filtered;
+            view.Truncated = filtered > view.VisibleRows.Count;
+            int shown = view.VisibleRows.Count;
+            if (view.TotalCount == 0)
+            {
+                view.FilterSummary = "共 0 条";
+            }
+            else if (filter == ImportPreviewFilter.All)
+            {
+                view.FilterSummary = view.Truncated
+                    ? "共 " + view.TotalCount + " 条，显示前 " + shown + " 条（导入仍按全部 " + view.TotalCount + " 行处理）"
+                    : "共 " + view.TotalCount + " 条";
+            }
+            else
+            {
+                view.FilterSummary = view.Truncated
+                    ? "筛选后 " + view.FilteredCount + " 条，显示前 " + shown + " 条，共 " + view.TotalCount
+                        + " 条（导入仍按全部 " + view.TotalCount + " 行处理）"
+                    : "筛选后 " + view.FilteredCount + " 条，共 " + view.TotalCount + " 条";
+            }
+            view.CountSummary = "新增 " + view.AddedCount + " 人 · 覆盖 " + view.OverwrittenCount
+                + " 人 · 跳过/无法导入 " + view.SkippedCount + " 行"
+                + (view.WarningRows > 0 ? " · " + view.WarningRows + " 行有警告" : "");
+            view.SummaryText = view.CountSummary + " · " + view.FilterSummary;
+            return view;
+        }
+    }
 }

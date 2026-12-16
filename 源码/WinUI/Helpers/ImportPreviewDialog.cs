@@ -2,13 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using ClassSeating.Models;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
 namespace ClassSeating.WinUI.Helpers
 {
-    /// <summary>导入预览：逐行显示冲突状态，并选择跳过 / 覆盖 / 改名策略。</summary>
+    /// <summary>导入预览：逐行显示冲突状态，支持筛选/截断提示，并选择跳过 / 覆盖 / 改名策略。</summary>
     public static class ImportPreviewDialog
     {
         public static async Task<StudentImportPlan> ShowAsync(XamlRoot root, List<StudentImportRow> rows,
@@ -26,7 +27,21 @@ namespace ClassSeating.WinUI.Helpers
             strategy.Items.Add("追加并改名（姓名自动加序号）");
             strategy.SelectedIndex = 0;
 
+            ComboBox filter = new()
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            filter.Items.Add("全部行");
+            filter.Items.Add("仅问题行（错误/警告）");
+            filter.Items.Add("仅冲突行（跳过/覆盖）");
+            filter.SelectedIndex = 0;
+
             TextBlock summary = new()
+            {
+                Style = quietStyle,
+                TextWrapping = TextWrapping.Wrap
+            };
+            TextBlock filterSummary = new()
             {
                 Style = quietStyle,
                 TextWrapping = TextWrapping.Wrap
@@ -51,7 +66,14 @@ namespace ClassSeating.WinUI.Helpers
                 TextWrapping = TextWrapping.Wrap
             });
             panel.Children.Add(strategy);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "预览筛选（不影响实际导入范围）：",
+                FontSize = 12
+            });
+            panel.Children.Add(filter);
             panel.Children.Add(list);
+            panel.Children.Add(filterSummary);
             panel.Children.Add(summary);
 
             StudentImportPlan current = null;
@@ -60,32 +82,37 @@ namespace ClassSeating.WinUI.Helpers
             {
                 ImportConflictStrategy chosen = (ImportConflictStrategy)Math.Max(0, strategy.SelectedIndex);
                 current = StudentImportPlanner.Build(rows, existing, chosen);
+                ImportPreviewFilter chosenFilter = (ImportPreviewFilter)Math.Max(0, filter.SelectedIndex);
+                ImportPreviewView view = ImportPreviewPresenter.Build(current, chosenFilter,
+                    ImportPreviewPresenter.DefaultLimit);
                 list.Items.Clear();
-                int shown = 0;
-                foreach (ImportAction action in current.Actions)
+                foreach (ImportPreviewRow row in view.VisibleRows)
                 {
-                    if (shown >= 300) break;
                     TextBlock line = new()
                     {
-                        Text = "第 " + action.Row.LineNumber + " 行 · " + action.Status
-                            + (action.Row.Student == null || action.Row.Error != null
-                                ? "" : " · " + action.Row.Student.Name)
-                            + (action.Row.Warnings != null && action.Row.Warnings.Count > 0
-                                ? "（警告：" + string.Join("；", action.Row.Warnings.ToArray()) + "）" : ""),
+                        Text = row.Text,
                         FontSize = 12,
-                        TextTrimming = TextTrimming.CharacterEllipsis
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        TextWrapping = TextWrapping.NoWrap
                     };
+                    ToolTipService.SetToolTip(line, row.TooltipText);
+                    if (row.HasError)
+                    {
+                        line.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 160, 30, 30));
+                        line.FontWeight = FontWeights.SemiBold;
+                    }
+                    else if (row.HasWarning)
+                    {
+                        line.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 176, 89, 0));
+                    }
                     list.Items.Add(line);
-                    shown++;
                 }
-                int warningRows = 0;
-                foreach (ImportAction action in current.Actions)
-                    if (action.Row.Warnings != null && action.Row.Warnings.Count > 0) warningRows++;
-                summary.Text = "新增 " + current.AddedCount + " 人 · 覆盖 " + current.OverwrittenCount
-                    + " 人 · 跳过/无法导入 " + current.SkippedCount + " 行"
-                    + (warningRows > 0 ? " · " + warningRows + " 行有警告" : "");
+                filterSummary.Text = view.FilterSummary;
+                filterSummary.FontWeight = view.Truncated ? FontWeights.SemiBold : FontWeights.Normal;
+                summary.Text = view.CountSummary;
             };
             strategy.SelectionChanged += (_, _) => { refresh(); };
+            filter.SelectionChanged += (_, _) => { refresh(); };
             refresh();
 
             ContentDialog dialog = new()

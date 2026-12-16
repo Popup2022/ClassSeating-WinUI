@@ -19,6 +19,31 @@ namespace ClassSeating.WinUI.Helpers
         public string ContentHash { get; set; }
     }
 
+    /// <summary>启动恢复判定用的会话标签快照（纯数据，不依赖窗口类型）。</summary>
+    public sealed class AutoSaveSessionTab
+    {
+        public string TabId { get; set; }
+        public string FilePath { get; set; }
+        public string ClassId { get; set; }
+        public string RecoveryPath { get; set; }
+        public bool IsDirty { get; set; }
+        public DateTime? RecoveryWriteUtc { get; set; }
+    }
+
+    /// <summary>启动文件与全局自动保存归属的判定结果。</summary>
+    public sealed class StartupAutoSaveDecision
+    {
+        /// <summary>是否需要保留全局自动保存，避免打开启动文件后被覆盖丢失。</summary>
+        public bool Preserve { get; set; }
+        /// <summary>是否需要把自动保存内容复制为恢复副本；原标签已有不早于它的恢复副本时为 false。</summary>
+        public bool NeedsCopy { get; set; }
+        /// <summary>匹配到的原会话标签 Id；为空且 Preserve 为 true 表示需要新建恢复标签。</summary>
+        public string OwnerTabId { get; set; }
+        /// <summary>没有匹配到原标签时，是否应新增一个承载恢复副本的标签页。</summary>
+        public bool AddRecoveryTab { get; set; }
+        public string Reason { get; set; }
+    }
+
     /// <summary>
     /// 自动保存来源校验与文档身份辅助（纯逻辑，可被回归测试直接链接）。
     /// 只有来源路径/标签/班级身份匹配且写入时间确实晚于目标磁盘文件时才允许恢复自动保存。
@@ -230,6 +255,115 @@ namespace ClassSeating.WinUI.Helpers
         {
             return !string.IsNullOrWhiteSpace(left) && !string.IsNullOrWhiteSpace(right)
                 && string.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 启动时携带了另一个班级文件：判断全局自动保存是否属于其他会话标签/班级、
+        /// 打开启动文件前是否需要把它转存为该标签的恢复副本（或新增恢复标签），避免被启动文件的自动保存覆盖。
+        /// 属于启动文件本身、用户已显式关闭全部标签或信息不足时返回 Preserve=false。
+        /// </summary>
+        public static StartupAutoSaveDecision DecideStartupFileAutoSave(
+            string startupFilePath, string startupClassId,
+            string autoSaveClassId, AutoSaveMetadata metadata,
+            IReadOnlyList<AutoSaveSessionTab> sessionTabs,
+            string sessionAutoSaveTabId,
+            DateTime autoSaveWriteUtc,
+            bool sessionExplicitlyEmpty = false)
+        {
+            StartupAutoSaveDecision decision = new();
+            if (string.IsNullOrWhiteSpace(startupFilePath)
+                || string.IsNullOrWhiteSpace(startupClassId)
+                || string.IsNullOrWhiteSpace(autoSaveClassId))
+            {
+                decision.Reason = "缺少启动文件或自动保存的班级信息";
+                return decision;
+            }
+
+            bool sameClass = ClassIdsMatch(startupClassId, autoSaveClassId);
+            bool metadataSameTarget = metadata != null
+                && ClassIdsMatch(metadata.ClassId, startupClassId)
+                && PathsEqual(metadata.SourcePath, startupFilePath);
+            if (sameClass && (metadata == null || metadataSameTarget))
+            {
+                decision.Reason = "自动保存属于启动文件本身";
+                return decision;
+            }
+
+            List<AutoSaveSessionTab> tabs = [];
+            if (sessionTabs != null)
+            {
+                foreach (AutoSaveSessionTab tab in sessionTabs)
+                    if (tab != null) tabs.Add(tab);
+            }
+
+            AutoSaveSessionTab owner = null;
+            if (metadata != null && !string.IsNullOrEmpty(metadata.TabId))
+            {
+                owner = tabs.Find(t => string.Equals(t.TabId, metadata.TabId, StringComparison.Ordinal));
+            }
+            if (owner == null && !string.IsNullOrEmpty(sessionAutoSaveTabId))
+            {
+                owner = tabs.Find(t => string.Equals(t.TabId, sessionAutoSaveTabId, StringComparison.Ordinal));
+            }
+            if (owner == null)
+            {
+                // 元数据缺失或标签 Id 不一致时，仅在能按班级/来源路径唯一确定一个标签时兜底；
+                // 出现多个候选宁可新建恢复标签，也不把自动保存挂错标签。
+                AutoSaveSessionTab unique = null;
+                bool ambiguous = false;
+                foreach (AutoSaveSessionTab tab in tabs)
+                {
+                    if (tab == null) continue;
+                    bool classMatch = string.IsNullOrWhiteSpace(tab.ClassId)
+                        || ClassIdsMatch(tab.ClassId, autoSaveClassId);
+                    if (!classMatch) continue;
+                    if (metadata != null && !string.IsNullOrWhiteSpace(metadata.SourcePath))
+                    {
+                        if (!PathsEqual(tab.FilePath, metadata.SourcePath)) continue;
+                    }
+                    else if (metadata != null)
+                    {
+                        if (!string.IsNullOrWhiteSpace(tab.FilePath)) continue;
+                    }
+                    else if (string.IsNullOrWhiteSpace(tab.ClassId))
+                    {
+                        continue;
+                    }
+                    if (unique != null)
+                    {
+                        ambiguous = true;
+                        break;
+                    }
+                    unique = tab;
+                }
+                if (!ambiguous) owner = unique;
+            }
+
+            if (owner != null)
+            {
+                decision.Preserve = true;
+                decision.OwnerTabId = owner.TabId;
+                bool existingNewer = !string.IsNullOrWhiteSpace(owner.RecoveryPath)
+                    && owner.RecoveryWriteUtc.HasValue
+                    && owner.RecoveryWriteUtc.Value >= autoSaveWriteUtc;
+                decision.NeedsCopy = !existingNewer;
+                decision.Reason = existingNewer
+                    ? "原标签已有不早于自动保存的恢复副本"
+                    : "将自动保存转存为原标签恢复副本";
+                return decision;
+            }
+
+            if (sessionExplicitlyEmpty)
+            {
+                decision.Reason = "用户已显式关闭全部标签";
+                return decision;
+            }
+
+            decision.Preserve = true;
+            decision.NeedsCopy = true;
+            decision.AddRecoveryTab = true;
+            decision.Reason = "未找到原标签，添加承载自动保存的恢复标签";
+            return decision;
         }
 
         public static bool PathsEqual(string left, string right)

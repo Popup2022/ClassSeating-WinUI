@@ -1516,15 +1516,20 @@ namespace ClassSeating.WinUI.Pages
                         SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
                         HorizontalAlignment = HorizontalAlignment.Stretch
                     };
-                    if (!double.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out double number))
-                        double.TryParse(value, out number);
-                    box.Value = double.IsNaN(number) ? spec.Min : number;
+                    double number = double.NaN;
+                    if (double.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out double parsed)
+                        && double.IsFinite(parsed))
+                        number = parsed;
+                    else if (double.TryParse(value, out double parsedCurrent) && double.IsFinite(parsedCurrent))
+                        number = parsedCurrent;
+                    box.Value = number;
                     _paramGetters[spec.Key] = () =>
                     {
                         double v = box.Value;
-                        if (double.IsNaN(v) || double.IsInfinity(v)) return spec.DefaultValue;
+                        // 清空或非法输入不再静默回退默认值；交给保存前参数校验提示用户修正。
+                        if (double.IsNaN(v) || double.IsInfinity(v)) return "";
                         if (spec.Type == ParamValueType.Int)
-                            return ((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture);
+                            return v.ToString("R", CultureInfo.InvariantCulture);
                         return v.ToString("0.###", CultureInfo.InvariantCulture);
                     };
                     input = box;
@@ -2568,6 +2573,11 @@ namespace ClassSeating.WinUI.Pages
 
             SeatingRule rule = BuildDraft();
             if (rule == null) return;
+            if (!RuleInput.ValidateParams(rule, out string paramProblem))
+            {
+                await DialogHelper.ShowMessageAsync(DialogRoot, "参数有误", paramProblem);
+                return;
+            }
             ClassGroup group = _state.Class;
             if (group == null) return;
             List<SeatingRule> rules = group.Rules;

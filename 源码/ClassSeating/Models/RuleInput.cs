@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 
 namespace ClassSeating.Models
@@ -397,6 +398,94 @@ namespace ClassSeating.Models
                 if (trimmed.Length == 0 || !existing.Contains(trimmed)) missing++;
             }
             return missing;
+        }
+
+        /// <summary>
+        /// 校验规则目录声明的参数值（保存前拦截空值、非法数值、越界、非法枚举/布尔）：
+        /// 只检查当前规则类型在目录中声明的键，目录外的旧参数键不拦截；不改变 RuleEngine 读取层的兼容回退。
+        /// </summary>
+        public static bool ValidateParams(SeatingRule rule, out string problem)
+        {
+            problem = null;
+            if (rule == null || rule.TypeUnknown) return true;
+            RuleTypeInfo info = RuleCatalog.Get(rule.RuleType);
+            if (info == null || info.Params == null || info.Params.Count == 0) return true;
+
+            foreach (RuleParamSpec spec in info.Params)
+            {
+                if (spec == null) continue;
+                string label = string.IsNullOrWhiteSpace(spec.Label) ? spec.Key : spec.Label;
+                string raw = rule.GetParamString(spec.Key, null);
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    problem = "参数「" + label + "」不能为空";
+                    return false;
+                }
+                string text = raw.Trim();
+                switch (spec.Type)
+                {
+                    case ParamValueType.Int:
+                        if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int intValue))
+                        {
+                            problem = "参数「" + label + "」必须是整数";
+                            return false;
+                        }
+                        if (spec.Max > spec.Min && (intValue < spec.Min || intValue > spec.Max))
+                        {
+                            problem = ParamRangeProblem(spec, label);
+                            return false;
+                        }
+                        break;
+                    case ParamValueType.Double:
+                        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture,
+                                out double doubleValue) || !double.IsFinite(doubleValue))
+                        {
+                            problem = "参数「" + label + "」必须是有限数字";
+                            return false;
+                        }
+                        if (spec.Max > spec.Min && (doubleValue < spec.Min || doubleValue > spec.Max))
+                        {
+                            problem = ParamRangeProblem(spec, label);
+                            return false;
+                        }
+                        break;
+                    case ParamValueType.Bool:
+                        if (!bool.TryParse(text, out _))
+                        {
+                            problem = "参数「" + label + "」必须是 True 或 False";
+                            return false;
+                        }
+                        break;
+                    case ParamValueType.Enum:
+                        if (spec.Options != null && spec.Options.Length > 0)
+                        {
+                            bool matched = false;
+                            foreach (string option in spec.Options)
+                            {
+                                if (string.Equals(option, text, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                            if (!matched)
+                            {
+                                problem = "参数「" + label + "」取值无效，可选值：" + string.Join(" / ", spec.Options);
+                                return false;
+                            }
+                        }
+                        break;
+                }
+            }
+            return true;
+        }
+
+        private static string ParamRangeProblem(RuleParamSpec spec, string label)
+        {
+            string unit = string.IsNullOrEmpty(spec.Unit) ? "" : " " + spec.Unit;
+            return "参数「" + label + "」应在 "
+                + spec.Min.ToString("0.###", CultureInfo.InvariantCulture) + "~"
+                + spec.Max.ToString("0.###", CultureInfo.InvariantCulture) + unit + " 之间";
         }
 
         private static bool ContainsGroup(ICollection<Student> students, string normalizedGroup)

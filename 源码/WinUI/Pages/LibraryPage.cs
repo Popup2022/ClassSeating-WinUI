@@ -773,17 +773,13 @@ namespace ClassSeating.WinUI.Pages
             MenuFlyoutItem copy = new() { Text = "复制文件路径" };
             copy.Click += (_, _) =>
             {
-                try
+                if (ClipboardHelper.SetText(item.Path))
                 {
-                    Windows.ApplicationModel.DataTransfer.DataPackage package =
-                        new();
-                    package.SetText(item.Path);
-                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
-                    _state.RaiseStatus("已复制路径");
+                    _state.RaiseStatus("已复制路径：" + item.Path);
                 }
-                catch (Exception ex)
+                else
                 {
-                    CrashLog.Note("LibraryCopyPath", ex.ToString());
+                    _state.RaiseStatus("复制路径失败：无法写入剪贴板，请稍后重试");
                 }
             };
             flyout.Items.Add(copy);
