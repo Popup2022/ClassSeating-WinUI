@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="ClassSeating.WinUI.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid Padding="24,20,24,20" ColumnSpacing="18">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="216" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Grid RowSpacing="10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <TextBlock Text="设置" Style="{StaticResource PageTitleStyle}" />
+            <TextBox x:Name="TxtSearch" Grid.Row="1" PlaceholderText="搜索设置…" TextChanged="Search_TextChanged" />
+            <ListView x:Name="ListCategories" Grid.Row="2" SelectionMode="Single"
+                      SelectionChanged="Category_SelectionChanged" />
+        </Grid>
+
+        <Grid Grid.Column="1" RowSpacing="10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid>
+                <TextBlock x:Name="LblScope" Style="{StaticResource PageSubtitleStyle}"
+                           Text="修改后立即生效并自动写入配置文件。" VerticalAlignment="Bottom" />
+                <TextBlock x:Name="LblSaved" Text="" Style="{StaticResource QuietTextStyle}"
+                           HorizontalAlignment="Right" VerticalAlignment="Bottom" />
+            </Grid>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                <StackPanel x:Name="SettingsHost" Spacing="12" MaxWidth="900"
+                            HorizontalAlignment="Stretch" />
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</UserControl>

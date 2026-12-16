@@ -1,0 +1,95 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>ClassSeating.WinUI</RootNamespace>
+    <AssemblyName>ClassSeating.WinUI</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>false</SelfContained>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);WINUI</DefineConstants>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <AppxPackage>false</AppxPackage>
+    <GenerateAppInstallerFile>false</GenerateAppInstallerFile>
+    <Version>0.3.0</Version>
+    <AssemblyVersion>0.3.0.0</AssemblyVersion>
+    <FileVersion>0.3.0.0</FileVersion>
+    <Product>班级排座系统</Product>
+    <AssemblyTitle>班级排座系统</AssemblyTitle>
+    <Company>ClassSeating</Company>
+    <Description>面向班主任的班级座位编排与规则管理工具</Description>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\author.jpg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    dotnet publish 在增量发布时可能漏拷 WinUI 生成的资源索引（PRI 与根目录 XBF），
+    导致运行期页面加载失败（XAML parsing failed）。这里在发布后显式补齐。
+  -->
+  <Target Name="CopyAppXamlResourcesToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_AppXamlResource Include="$(TargetDir)$(AssemblyName).pri" />
+      <_AppXamlResource Include="$(TargetDir)*.xbf" />
+      <_AppPageXamlResource Include="$(TargetDir)Pages\*.xbf" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_AppXamlResource)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_AppPageXamlResource)" DestinationFolder="$(PublishDir)Pages" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!--
+    WindowsAppSDK 会随包复制 80 多个语言的 .mui 资源，本软件界面文字全部内置中文，
+    这些文件夹只影响 WinUI 内置控件的英文/多语提示。保留简中、繁中、英文用于回退，
+    其余在发布后删除，避免输出目录被上百个空文件夹塞满。
+  -->
+  <Target Name="TrimUnusedLocaleFolders" AfterTargets="Publish">
+    <PropertyGroup>
+      <_PublishOut>$([System.IO.Path]::GetFullPath('$(PublishDir)').TrimEnd('\'))</_PublishOut>
+    </PropertyGroup>
+    <ItemGroup Condition="Exists('$(_PublishOut)')">
+      <_StaleLocaleFile Include="$(_PublishOut)\*\*.mui"
+                        Exclude="$(_PublishOut)\zh-CN\*.mui;$(_PublishOut)\zh-TW\*.mui;$(_PublishOut)\en-us\*.mui" />
+    </ItemGroup>
+    <Delete Files="@(_StaleLocaleFile)" Condition="'@(_StaleLocaleFile)' != ''" />
+    <RemoveDuplicates Inputs="@(_StaleLocaleFile->'%(RootDir)%(Directory)')">
+      <Output TaskParameter="Filtered" ItemName="_StaleLocaleDir" />
+    </RemoveDuplicates>
+    <RemoveDir Directories="@(_StaleLocaleDir)" Condition="'@(_StaleLocaleDir)' != ''" />
+    <Message Importance="high" Text="已清理未使用的语言资源文件夹：@(_StaleLocaleDir->Count()) 个"
+             Condition="'@(_StaleLocaleDir)' != ''" />
+  </Target>
+
+  <!-- 复用 WinForms 版的模型与服务（AppSettings 与 DataService 为 WinForms 专用，此处不引入） -->
+  <ItemGroup>
+    <Compile Include="..\ClassSeating\Models\*.cs" Exclude="..\ClassSeating\Models\AppSettings.cs" Link="Models\%(Filename)%(Extension)" />
+    <Compile Include="..\ClassSeating\Services\ClassFileService.cs" Link="Services\ClassFileService.cs" />
+    <Compile Include="..\ClassSeating\Services\RuleEngine.cs" Link="Services\RuleEngine.cs" />
+    <Compile Include="..\ClassSeating\Services\RuleEvaluationCache.cs" Link="Services\RuleEvaluationCache.cs" />
+    <Compile Include="..\ClassSeating\Services\ParetoPopulation.cs" Link="Services\ParetoPopulation.cs" />
+    <Compile Include="..\ClassSeating\Services\GeneticSeatingSearch.cs" Link="Services\GeneticSeatingSearch.cs" />
+    <Compile Include="..\ClassSeating\Services\SeatingSolver.cs" Link="Services\SeatingSolver.cs" />
+    <Compile Include="..\ClassSeating\Services\SolutionSpaceEstimator.cs" Link="Services\SolutionSpaceEstimator.cs" />
+  </ItemGroup>
+
+</Project>

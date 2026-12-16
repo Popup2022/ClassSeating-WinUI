@@ -1,0 +1,3351 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using ClassSeating.Models;
+using ClassSeating.Services;
+using ClassSeating.WinUI.Controls;
+using ClassSeating.WinUI.Helpers;
+using ClassSeating.WinUI.Pages;
+using Microsoft.UI;
+using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics;
+using Windows.System;
+using Windows.UI;
+using WinRT.Interop;
+
+namespace ClassSeating.WinUI
+{
+    /// <summary>
+    /// 主窗口：命令栏 + 导航 + 状态栏，负责文件操作、排座入口与页面切换。
+    /// </summary>
+    public sealed partial class MainWindow : Window
+    {
+        private readonly AppState _state;
+        private SeatingPrintHelper _printHelper;
+        private readonly IntPtr _hwnd;
+        private readonly Dictionary<string, FrameworkElement> _pages = [];
+        private bool _isBusy;
+        private bool _navAutoCompact;
+        private bool _closingConfirmed;
+        private bool _updatingWindowConstraints;
+        private readonly PresentationMode _presentation;
+        private SeatingChartView _presentationChart;
+
+        private sealed class DocumentTab
+        {
+            public string Id = Guid.NewGuid().ToString("N");
+            public string FilePath;
+            public string UntitledName;
+            public string ClassName;
+            public string ClassId;
+            public string DisplayNameOverride;
+            public string RecoveryPath;
+            public bool HasRecovery;
+            public bool IsDirty;
+            /// <summary>该标签页最近停留的模块（座位图/学生/规则…），切换标签页时恢复。</summary>
+            public string PageTag = "seating";
+            public StudentsPage.StudentViewState StudentsState;
+            public TabViewItem Item;
+
+            public string DisplayName
+            {
+                get
+                {
+                    if (!string.IsNullOrEmpty(DisplayNameOverride)) return DisplayNameOverride;
+                    // 普通标签页始终以班级名称为准，文件名只作为班级名称为空时的兜底。
+                    if (!string.IsNullOrEmpty(ClassName)) return ClassName;
+                    if (!string.IsNullOrEmpty(FilePath))
+                        return Path.GetFileNameWithoutExtension(FilePath);
+                    return UntitledName;
+                }
+            }
+        }
+
+        private sealed class SessionTabInfo
+        {
+            public string TabId { get; set; }
+            public string FilePath { get; set; }
+            public string UntitledName { get; set; }
+            public string SpecialName { get; set; }
+            public string ClassId { get; set; }
+            public string RecoveryPath { get; set; }
+            public bool IsDirty { get; set; }
+            public string PageTag { get; set; } = "seating";
+        }
+
+        private sealed class SessionState
+        {
+            public int Version { get; set; } = 4;
+            public List<SessionTabInfo> Tabs { get; set; } = [];
+            public int ActiveIndex { get; set; }
+            public string AutoSaveTabId { get; set; }
+        }
+
+        private readonly List<DocumentTab> _tabs = [];
+        private DocumentTab _activeTab;
+        private bool _suppressTabSelection;
+        private readonly AsyncOperationGate _tabOperationGate = new();
+        private bool _suppressNavSelection;
+        private string _currentPageTag = "seating";
+        private int _untitledCounter = 2;
+        private bool _restoredFromAutoSave;
+        private AutoSaveMetadata _startupAutoSaveMetadata;
+        private string _autoSaveTabId;
+        private string _startupFilePath;
+        private static readonly string TabRecoveryDirectory = Path.Combine(
+            Path.GetDirectoryName(AppSettings.GetDefaultConfigPath()) ?? Path.GetTempPath(), "tabs");
+        private static readonly string SessionStatePath = Path.Combine(
+            Path.GetDirectoryName(AppSettings.GetDefaultConfigPath()) ?? Path.GetTempPath(), "session.json");
+
+        public MainWindow(string arguments)
+        {
+            InitializeComponent();
+
+            // 标题栏保持固定短标题：班级名与文件名在标签页和命令栏里展示，
+            // 过长的窗口标题在窄窗口下会被系统压成竖排换行。
+            Title = "班级排座系统";
+            _hwnd = WindowNative.GetWindowHandle(this);
+            CrashGuard.Start();
+            AppSettings settings = AppSettings.Load(AppSettings.GetDefaultConfigPath());
+            if (settings.LoadFailed)
+            {
+                ShowStartupInfo("配置文件读取失败（" + (settings.LoadError ?? "未知原因")
+                    + "），本次使用默认设置；下次保存配置前会自动备份原文件。");
+            }
+            ApplyThemeMode(settings);
+            RootGrid.ActualThemeChanged += (_, _) => { ApplyTitleBarTheme(); };
+            RootGrid.SizeChanged += RootGrid_SizeChanged;
+            AppWindow.Changed += AppWindow_Changed;
+            TrySetWindowIcon();
+            RestoreWindowBounds(settings);
+            TrySetMinimumWindowSize();
+            TryApplyBackdrop();
+
+            _state = new AppState(settings);
+            _state.StatusMessage += OnStatusMessage;
+            _state.SeatingChanged += OnSeatingChanged;
+            _state.ClassChanged += OnClassChanged;
+            _state.DirtyChanged += OnDirtyChanged;
+            _state.AutoSaveStateChanged += OnAutoSaveStateChanged;
+            _state.DocumentInfoChanged += UpdateStatus;
+            _state.ThemeChanged += () => ApplyThemeMode(_state.Settings);
+            _state.Settings.Changed += OnSettingsChanged;
+
+            RestoreInitialClass(arguments);
+            CleanupStaleTabRecovery();
+            AddInitialTab();
+            ShowLoadWarningsForCurrent();
+
+            AddKeyboardAccelerators();
+            this.Closed += MainWindow_Closed;
+            this.AppWindow.Closing += AppWindow_Closing;
+
+            _presentation = new PresentationMode(this, RootGrid);
+            _presentation.RegisterChrome(TopBar);
+            _presentation.RegisterChrome(DocTabs);
+            _presentation.RegisterChrome(StatusBar);
+            RootGrid.KeyDown += (object sender, KeyRoutedEventArgs e) =>
+            {
+                if (e.Key != VirtualKey.Escape || !_presentation.IsActive) return;
+                e.Handled = true;
+                _presentation.Exit();
+            };
+
+            NavigationViewItem seating = FindNavItem("seating");
+            if (seating != null) Nav.SelectedItem = seating;
+            ShowPage("seating");
+            UpdateStatus();
+            UpdateAutoSaveStatus();
+            if (CrashGuard.PreviousExitAbnormal)
+                DispatcherQueue.TryEnqueue(ShowCrashRecoveryPrompt);
+        }
+
+        private void TrySetWindowIcon()
+        {
+            try
+            {
+                string icon = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+                if (File.Exists(icon)) AppWindow.SetIcon(icon);
+            }
+            catch
+            {
+                // 图标只是外观，缺失或格式异常时保持系统默认图标。
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        /// <summary>当前窗口的 DPI 缩放比例（100% = 1.0），用于把界面 DIP 换算成 AppWindow 使用的物理像素。</summary>
+        private double WindowScale
+        {
+            get
+            {
+                try
+                {
+                    uint dpi = GetDpiForWindow(_hwnd);
+                    if (dpi >= 72) return dpi / 96.0;
+                }
+                catch
+                {
+                    // 取不到 DPI 时按 100% 处理。
+                }
+                return 1.0;
+            }
+        }
+
+        private void TrySetMinimumWindowSize()
+        {
+            try
+            {
+                OverlappedPresenter presenter = AppWindow.Presenter as OverlappedPresenter;
+                if (presenter == null) return;
+                DisplayArea area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+                RectInt32 work = area?.WorkArea ?? new RectInt32(0, 0, int.MaxValue, int.MaxValue);
+                double scale = WindowScale;
+                int preferredWidth = (int)Math.Round(960 * scale);
+                int preferredHeight = (int)Math.Round(600 * scale);
+                presenter.PreferredMinimumWidth = work.Width > 0 ? Math.Min(preferredWidth, work.Width) : preferredWidth;
+                presenter.PreferredMinimumHeight = work.Height > 0 ? Math.Min(preferredHeight, work.Height) : preferredHeight;
+            }
+            catch
+            {
+                // 旧系统不支持最小尺寸设置时保持默认行为。
+            }
+        }
+
+        private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
+        {
+            if (_updatingWindowConstraints || _closingConfirmed) return;
+            _updatingWindowConstraints = true;
+            try { TrySetMinimumWindowSize(); }
+            finally { _updatingWindowConstraints = false; }
+        }
+
+        /// <summary>第二个实例转来的激活：把已有窗口带到前台并打开指定文件。</summary>
+        public void HandleActivation(string arguments)
+        {
+            try
+            {
+                Activate();
+                string path = FindSeatArgument(arguments);
+                if (!string.IsNullOrEmpty(path)) OpenFile(path);
+            }
+            catch (Exception ex)
+            {
+                ShowStartupInfo("处理外部打开请求失败：" + ex.Message);
+            }
+        }
+
+        private void RestoreWindowBounds(AppSettings settings)
+        {
+            try
+            {
+                AppWindow appWindow = AppWindow;
+                double savedScale = settings != null && settings.WindowDpi >= 72
+                    ? settings.WindowDpi / 96.0 : 1.0;
+                if (settings != null && settings.WindowWidth >= 480 && settings.WindowHeight >= 360)
+                {
+                    // 先落到保存位置，让 Windows 完成目标显示器的 DPI 切换，再按目标 DPI 换算尺寸。
+                    appWindow.MoveAndResize(new RectInt32(settings.WindowX, settings.WindowY,
+                        settings.WindowWidth, settings.WindowHeight));
+                    double targetScale = WindowScale;
+                    int width = Math.Max(1, (int)Math.Round(settings.WindowWidth * targetScale / savedScale));
+                    int height = Math.Max(1, (int)Math.Round(settings.WindowHeight * targetScale / savedScale));
+                    RectInt32 saved = new(settings.WindowX, settings.WindowY, width, height);
+                    DisplayArea area = DisplayArea.GetFromRect(saved, DisplayAreaFallback.Primary);
+                    RectInt32 work = area?.WorkArea ?? new RectInt32(0, 0, width, height);
+                    int minWidth = Math.Min((int)Math.Round(960 * targetScale), work.Width);
+                    int minHeight = Math.Min((int)Math.Round(600 * targetScale), work.Height);
+                    width = Math.Max(minWidth, Math.Min(width, work.Width));
+                    height = Math.Max(minHeight, Math.Min(height, work.Height));
+                    int left = Math.Max(work.X, Math.Min(saved.X, work.X + work.Width - width));
+                    int top = Math.Max(work.Y, Math.Min(saved.Y, work.Y + work.Height - height));
+                    RectInt32 bounds = new(left, top, width, height);
+                    appWindow.MoveAndResize(bounds);
+                    if (settings.WindowState == "Maximized")
+                    {
+                        OverlappedPresenter presenter = appWindow.Presenter as OverlappedPresenter;
+                        presenter?.Maximize();
+                    }
+                    return;
+                }
+                CenterDefaultSize(appWindow);
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("RestoreWindowBounds", ex.ToString());
+            }
+        }
+
+        private void CenterDefaultSize(AppWindow appWindow)
+        {
+            DisplayArea area = DisplayArea.GetFromWindowId(appWindow.Id, DisplayAreaFallback.Primary);
+            double scale = WindowScale;
+            RectInt32 work = area?.WorkArea ?? new RectInt32(0, 0,
+                (int)Math.Round(1320 * scale), (int)Math.Round(880 * scale));
+            int minWidth = Math.Min((int)Math.Round(960 * scale), work.Width);
+            int minHeight = Math.Min((int)Math.Round(600 * scale), work.Height);
+            int maxWidth = Math.Max(minWidth, work.Width - 40);
+            int maxHeight = Math.Max(minHeight, work.Height - 40);
+            int width = Math.Max(minWidth, Math.Min((int)Math.Round(1320 * scale), maxWidth));
+            int height = Math.Max(minHeight, Math.Min((int)Math.Round(880 * scale), maxHeight));
+            appWindow.MoveAndResize(new RectInt32(
+                work.X + (work.Width - width) / 2,
+                work.Y + (work.Height - height) / 2,
+                width, height));
+        }
+
+        private void SaveWindowBounds()
+        {
+            try
+            {
+                AppWindow appWindow = AppWindow;
+                OverlappedPresenter presenter = appWindow.Presenter as OverlappedPresenter;
+                if (presenter == null) return;
+                if (presenter.State == OverlappedPresenterState.Maximized)
+                {
+                    _state.Settings.WindowState = "Maximized";
+                    _state.Settings.WindowDpi = (int)Math.Round(WindowScale * 96);
+                    return;
+                }
+                // 最小化时系统返回占位位置与尺寸（-32000、160×28），写入会破坏下次启动的窗口位置。
+                if (presenter.State != OverlappedPresenterState.Restored) return;
+                SizeInt32 size = appWindow.Size;
+                if (size.Width < 480 || size.Height < 360) return;
+                PointInt32 position = appWindow.Position;
+                _state.Settings.WindowState = "Normal";
+                _state.Settings.WindowX = position.X;
+                _state.Settings.WindowY = position.Y;
+                _state.Settings.WindowWidth = size.Width;
+                _state.Settings.WindowHeight = size.Height;
+                _state.Settings.WindowDpi = (int)Math.Round(WindowScale * 96);
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("SaveWindowBounds", ex.ToString());
+            }
+        }
+
+        private void ApplyThemeMode(AppSettings settings)
+        {
+            ElementTheme theme = ElementTheme.Default;
+            if (settings != null)
+            {
+                if (settings.ThemeMode == "Light") theme = ElementTheme.Light;
+                else if (settings.ThemeMode == "Dark") theme = ElementTheme.Dark;
+            }
+            RootGrid.RequestedTheme = theme;
+            ApplyTitleBarTheme();
+        }
+
+        private async void ShowCrashRecoveryPrompt()
+        {
+            try
+            {
+                bool hasAutoSave = File.Exists(_state.AutoSavePath);
+                string backupDir = _state.Settings.GetBackupDirectory();
+                string message = hasAutoSave
+                    ? "上次未正常退出，已从自动保存文件恢复最近的修改。"
+                    : "上次未正常退出。自动保存文件不存在，可尝试从自动备份目录恢复。";
+
+                // 复用顶部行内提示条，避免浮层遮挡导航栏底部的全局入口。
+                StartupInfo.Title = "检测到上次异常退出";
+                StartupInfo.Severity = InfoBarSeverity.Warning;
+                StartupInfo.Message = message;
+                StartupInfo.IsOpen = true;
+
+                ContentDialog dialog = new()
+                {
+                    XamlRoot = this.Content.XamlRoot,
+                    Title = "恢复提示",
+                    Content = new TextBlock
+                    {
+                        Text = message + "\n\n自动备份目录：" + backupDir,
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    PrimaryButtonText = "打开备份目录",
+                    CloseButtonText = "知道了",
+                    DefaultButton = ContentDialogButton.Primary
+                };
+                ContentDialogResult result = await DialogHelper.ShowAsync(dialog);
+                if (result == ContentDialogResult.Primary)
+                {
+                    Directory.CreateDirectory(backupDir);
+                    Process.Start(new ProcessStartInfo { FileName = backupDir, UseShellExecute = true });
+                }
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("ShowCrashRecoveryPrompt", ex.ToString());
+            }
+        }
+
+        private void TryApplyBackdrop()
+        {
+            try
+            {
+                if (MicaController.IsSupported())
+                {
+                    SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt };
+                    RootGrid.Background = new SolidColorBrush(Colors.Transparent);
+                    return;
+                }
+                SystemBackdrop = new DesktopAcrylicBackdrop();
+                RootGrid.Background = new SolidColorBrush(Colors.Transparent);
+            }
+            catch
+            {
+                // Win10 或远程桌面等不支持系统材质时退回纯色页面背景，避免透明穿透。
+                SystemBackdrop = null;
+                RootGrid.Background = Application.Current.Resources["ApplicationPageBackgroundThemeBrush"] as Brush;
+            }
+        }
+
+        private void ApplyTitleBarTheme()
+        {
+            try
+            {
+                AppWindowTitleBar bar = AppWindow.TitleBar;
+                if (bar == null || !AppWindowTitleBar.IsCustomizationSupported()) return;
+                bool dark = RootGrid.ActualTheme == ElementTheme.Dark
+                    || (RootGrid.ActualTheme == ElementTheme.Default
+                        && Application.Current.RequestedTheme == ApplicationTheme.Dark);
+                Color fg = dark ? Colors.White : Colors.Black;
+                bar.ButtonBackgroundColor = Colors.Transparent;
+                bar.ButtonInactiveBackgroundColor = Colors.Transparent;
+                bar.ButtonForegroundColor = fg;
+                bar.ButtonInactiveForegroundColor = dark
+                    ? Color.FromArgb(255, 150, 150, 150)
+                    : Color.FromArgb(255, 110, 110, 110);
+                bar.ButtonHoverBackgroundColor = dark
+                    ? Color.FromArgb(40, 255, 255, 255)
+                    : Color.FromArgb(24, 0, 0, 0);
+                bar.ButtonHoverForegroundColor = fg;
+                bar.ButtonPressedBackgroundColor = dark
+                    ? Color.FromArgb(64, 255, 255, 255)
+                    : Color.FromArgb(48, 0, 0, 0);
+                bar.ButtonPressedForegroundColor = fg;
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("ApplyTitleBarTheme", ex.ToString());
+            }
+        }
+
+        /// <summary>
+        /// 窗口变窄时把导航栏折叠成图标条并收起命令栏上下文，把横向空间让给页面内容；
+        /// 变宽后恢复文字导航。只在跨越阈值时切换，避免覆盖用户手动收起导航的操作。
+        /// </summary>
+        private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (Nav == null) return;
+            bool compact = e.NewSize.Width < 1100;
+            if (compact == _navAutoCompact) return;
+            _navAutoCompact = compact;
+            Nav.PaneDisplayMode = compact
+                ? NavigationViewPaneDisplayMode.LeftCompact
+                : NavigationViewPaneDisplayMode.Left;
+            Nav.IsPaneOpen = !compact;
+            if (BarSubtitle != null)
+                BarSubtitle.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        #region 启动恢复
+
+        private void RestoreInitialClass(string arguments)
+        {
+            string startupFile = FindSeatArgument(arguments);
+            if (!string.IsNullOrEmpty(startupFile))
+            {
+                if (File.Exists(startupFile))
+                {
+                    try
+                    {
+                        ClassGroup diskClass = ClassFileService.Load(startupFile);
+                        ClassGroup newerAutoSave = TryLoadNewerAutoSave(diskClass, startupFile);
+                        if (!_state.SetClass(newerAutoSave ?? diskClass, startupFile))
+                        {
+                            ShowStartupInfo("指定的班级文件无法打开：" + startupFile);
+                        }
+                        else
+                        {
+                            _startupFilePath = startupFile;
+                            if (newerAutoSave != null)
+                            {
+                                // 自动保存里有同一班级未保存的最新修改：保留脏标记，避免立刻被旧文件覆盖。
+                                _restoredFromAutoSave = true;
+                                _state.MarkDirty();
+                                ShowStartupInfo("检测到该班级有未保存的自动保存内容，已恢复最新修改；确认无误后请保存。");
+                            }
+                            return;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowStartupInfo("指定的班级文件无法读取：" + ex.Message + "，已尝试恢复上次工作内容。");
+                    }
+                }
+                else
+                {
+                    ShowStartupInfo("指定的班级文件不存在，已尝试恢复上次工作内容。");
+                }
+            }
+
+            SessionState startupSession = ReadSessionState();
+            // 空会话是用户明确关闭全部标签后的合法状态，不能再被旧自动保存复活。
+            if (startupSession != null && startupSession.Tabs.Count == 0)
+            {
+                _state.CreateNewClass(false);
+                return;
+            }
+
+            // 实时自动保存文件优先：启动时直接恢复上次退出时的完整状态（座位、快照、规则）。
+            string autoSave = _state.Settings.GetAutoSavePath();
+            if (File.Exists(autoSave))
+            {
+                try
+                {
+                    ClassGroup cls = ClassSeating.Services.ClassFileService.Load(autoSave);
+                    // 不在这里沿用 LastClassFile：自动保存文件可能来自未命名标签页，
+                    // 绑错路径会让后续保存直接覆盖另一个班级文件。真正的文件路径
+                    // 由 TryRestoreSessionTabs 按活动标签页的清单与来源元数据重新挂接。
+                    _startupAutoSaveMetadata = AutoSaveProvenance.Read(autoSave);
+                    _state.SetClass(cls, null);
+                    _restoredFromAutoSave = true;
+                    _state.RaiseStatus("已从自动保存恢复上次工作内容");
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    ShowStartupInfo("自动保存文件无法读取（" + ex.Message + "），已尝试旧的恢复副本。");
+                }
+            }
+
+            // 只有没有多标签会话的旧版本才使用全局旧版恢复副本，
+            // 避免它覆盖当前会话中各标签自己的恢复内容。
+            if (startupSession == null)
+            {
+                string recovery = AppSettings.GetSessionRecoveryPath();
+                if (File.Exists(recovery))
+                {
+                    try
+                    {
+                        ClassGroup cls = ClassSeating.Services.ClassFileService.Load(recovery);
+                        // 旧版恢复副本没有来源元数据：只有与 LastClassFile 属于同一班级时才绑定路径，
+                        // 否则保持“未保存/未绑定文件”，避免后续保存覆盖另一个班级的文件。
+                        string source = _state.Settings.LastClassFile;
+                        string path = null;
+                        string fileClassId = null;
+                        if (!string.IsNullOrEmpty(source) && File.Exists(source))
+                        {
+                            try
+                            {
+                                ClassGroup sourceClass = ClassSeating.Services.ClassFileService.Load(source);
+                                fileClassId = sourceClass?.Id;
+                            }
+                            catch
+                            {
+                            }
+                        }
+                        path = AutoSaveProvenance.SelectLegacyRecoveryPath(cls.Id, source, fileClassId);
+                        _state.SetClass(cls, path);
+                        _restoredFromAutoSave = true;
+                        if (path == null && !string.IsNullOrEmpty(source) && File.Exists(source))
+                            _state.RaiseStatus("已恢复上次工作内容（未绑定原文件路径，请确认所属班级后保存）");
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowStartupInfo("上次工作区恢复副本无法读取（" + ex.Message + "），已新建班级。");
+                    }
+                }
+            }
+
+            _state.CreateNewClass(startupSession == null);
+        }
+
+        /// <summary>
+        /// 命令行/双击打开某个班级文件时，如果全局自动保存属于同一班级且包含未保存修改，
+        /// 返回自动保存内容；否则返回 null 表示以磁盘文件为准。
+        /// </summary>
+        private ClassGroup TryLoadNewerAutoSave(ClassGroup diskClass, string filePath)
+        {
+            if (diskClass == null || string.IsNullOrEmpty(filePath) || _state == null) return null;
+            try
+            {
+                string autoSave = _state.Settings.GetAutoSavePath();
+                if (!File.Exists(autoSave) || !File.Exists(filePath)) return null;
+                DateTime autoWriteUtc = File.GetLastWriteTimeUtc(autoSave);
+                DateTime targetWriteUtc = File.GetLastWriteTimeUtc(filePath);
+                AutoSaveMetadata metadata = AutoSaveProvenance.Read(autoSave);
+                ClassGroup auto = ClassFileService.Load(autoSave);
+                if (auto == null || !ClassIdsMatch(auto.Id, diskClass.Id)) return null;
+
+                SessionState session = ReadSessionState();
+                string sessionTabId = session?.AutoSaveTabId;
+                string sessionTabFilePath = null;
+                bool sessionDirtyMatchingTab = false;
+                if (session?.Tabs != null && !string.IsNullOrEmpty(sessionTabId))
+                {
+                    foreach (SessionTabInfo spec in session.Tabs)
+                    {
+                        if (spec == null || !string.Equals(spec.TabId, sessionTabId, StringComparison.Ordinal))
+                            continue;
+                        sessionTabFilePath = spec.FilePath;
+                        sessionDirtyMatchingTab = spec.IsDirty && PathsEqual(spec.FilePath, filePath);
+                        break;
+                    }
+                }
+                bool allowed = AutoSaveProvenance.CanRestoreForTarget(
+                    metadata, metadata != null, filePath, diskClass.Id, auto.Id,
+                    autoWriteUtc, targetWriteUtc, sessionTabId, sessionTabFilePath,
+                    sessionDirtyMatchingTab);
+                if (!allowed || !AutoSaveDiffersFromFile(filePath)) return null;
+                auto.Classroom ??= new Classroom(6, 8);
+                auto.Classroom.EnsureDeskmateGroups();
+                return auto;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>自动保存文件内容是否与磁盘正式文件不同（用于会话脏标记缺失时的兜底判断）。</summary>
+        private bool AutoSaveDiffersFromFile(string filePath)
+        {
+            if (string.IsNullOrEmpty(filePath) || _state == null) return false;
+            try
+            {
+                string autoSave = _state.AutoSavePath;
+                if (!File.Exists(autoSave) || !File.Exists(filePath)) return false;
+                byte[] left = File.ReadAllBytes(autoSave);
+                byte[] right = File.ReadAllBytes(filePath);
+                if (left.Length != right.Length) return true;
+                for (int i = 0; i < left.Length; i++)
+                    if (left[i] != right[i]) return true;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static string FindSeatArgument(string arguments)
+        {
+            // 激活参数优先于进程命令行：单实例转发时命令行属于第一个进程。
+            if (!string.IsNullOrEmpty(arguments))
+            {
+                string fromActivation = LaunchArgumentHelper.FindSeatPath(arguments);
+                if (!string.IsNullOrEmpty(fromActivation)) return fromActivation;
+            }
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 1; i < args.Length; i++)
+            {
+                string path = LaunchArgumentHelper.NormalizeSeatPathToken(args[i]);
+                if (!string.IsNullOrEmpty(path)) return path;
+            }
+            return null;
+        }
+
+        private void ShowLoadWarningsForCurrent()
+        {
+            ClassGroup cls = _state?.Class;
+            if (cls == null || cls.LoadWarnings == null || cls.LoadWarnings.Count == 0) return;
+            System.Text.StringBuilder sb = new();
+            sb.Append("文件已打开，但发现 ").Append(cls.LoadWarnings.Count).Append(" 处问题：");
+            int shown = Math.Min(5, cls.LoadWarnings.Count);
+            for (int i = 0; i < shown; i++)
+                sb.Append("\n· ").Append(cls.LoadWarnings[i]);
+            if (cls.LoadWarnings.Count > shown)
+                sb.Append("\n…其余 ").Append(cls.LoadWarnings.Count - shown).Append(" 条已忽略。");
+            ShowStartupInfo(sb.ToString());
+        }
+
+        private void ShowStartupInfo(string message)
+        {
+            StartupInfo.Title = "提示";
+            StartupInfo.Severity = InfoBarSeverity.Warning;
+            StartupInfo.Message = message;
+            StartupInfo.IsOpen = true;
+        }
+
+        #endregion
+
+        #region 命令栏事件
+
+        private async void BtnNew_Click(object sender, RoutedEventArgs e)
+        {
+            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "新建班级",
+                async () => { await NewTabAsync(); });
+        }
+
+        private async void BtnOpen_Click(object sender, RoutedEventArgs e)
+        {
+            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "打开班级", async () =>
+            {
+                string dir = !string.IsNullOrEmpty(_state.FilePath)
+                    ? Path.GetDirectoryName(_state.FilePath) : AppContext.BaseDirectory;
+                FileDialogResult picked = FileDialogHelper.OpenSeatFile(_hwnd, dir);
+                if (!picked.Ok)
+                {
+                    if (!picked.Canceled) ShowStartupInfo("打开文件对话框失败：" + picked.Error);
+                    return;
+                }
+                await OpenFileAsync(picked.Path);
+            });
+        }
+
+        private void OpenFile(string path)
+        {
+            _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                "打开班级", () => OpenFileAsync(path));
+        }
+
+        private async Task<bool> OpenFileAsync(string path)
+        {
+            if (!_tabOperationGate.TryEnter(out IDisposable lease))
+            {
+                _state?.RaiseStatus("另一个标签页操作正在进行，请稍候再打开文件");
+                return false;
+            }
+            try { return await OpenFileCoreAsync(path); }
+            finally { lease?.Dispose(); }
+        }
+
+        private async Task<bool> OpenFileCoreAsync(string path)
+        {
+            if (_state != null && _state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请等待完成后再打开其他班级");
+                return false;
+            }
+            try
+            {
+                string fullPath = Path.GetFullPath(path);
+                DocumentTab existing = _tabs.Find(t =>
+                    !string.IsNullOrEmpty(t.FilePath) &&
+                    string.Equals(Path.GetFullPath(t.FilePath), fullPath, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
+                {
+                    StartupInfo.IsOpen = false;
+                    if (!ReferenceEquals(existing, _activeTab) && !await SelectTabAsync(existing)) return false;
+                    _state.RaiseStatus("已切换到：" + fullPath);
+                    return true;
+                }
+
+                // 先验证文件可读，避免为损坏文件创建空标签页。
+                ClassFileService.Load(fullPath);
+
+                if (!await ConfirmRuleDraftBeforeLeaveAsync()) return false;
+                if (!PersistActiveTab()) return false;
+                DocumentTab previous = _activeTab;
+                DocumentTab tab = CreateTab(fullPath, null);
+                if (!await SelectTabAsync(tab))
+                {
+                    _tabs.Remove(tab);
+                    TryDeleteRecovery(tab);
+                    _suppressTabSelection = true;
+                    DocTabs.TabItems.Remove(tab.Item);
+                    DocTabs.SelectedItem = previous?.Item;
+                    _suppressTabSelection = false;
+                    return false;
+                }
+                _state.RaiseStatus("已打开：" + fullPath);
+                StartupInfo.IsOpen = false;
+                ShowLoadWarningsForCurrent();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ShowStartupInfo("打开失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        private void BtnSave_Click(object sender, RoutedEventArgs e)
+        {
+            SaveCurrent(false);
+        }
+
+        private void BtnSaveAs_Click(object sender, RoutedEventArgs e)
+        {
+            SaveCurrent(true);
+        }
+
+        private void BtnRecent_Click(object sender, RoutedEventArgs e)
+        {
+            MenuFlyout flyout = new();
+            List<string> files = _state.Settings.GetRecentFiles();
+            if (files.Count == 0)
+            {
+                flyout.Items.Add(new MenuFlyoutItem { Text = "（暂无最近打开的文件）", IsEnabled = false });
+            }
+            else
+            {
+                foreach (string file in files)
+                {
+                    string path = file;
+                    MenuFlyoutSubItem item = new()
+                    {
+                        Text = File.Exists(path)
+                            ? Path.GetFileName(path)
+                            : Path.GetFileName(path) + "（文件已不存在）"
+                    };
+                    ToolTipService.SetToolTip(item, path);
+
+                    MenuFlyoutItem open = new() { Text = "打开" };
+                    open.Click += async (_, _) =>
+                    {
+                        await Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                            "打开最近班级", async () =>
+                        {
+                            if (!File.Exists(path))
+                            {
+                                ShowStartupInfo("文件已不存在：" + path);
+                                return;
+                            }
+                            await OpenFileAsync(path);
+                        });
+                    };
+                    item.Items.Add(open);
+                    MenuFlyoutItem reveal = new()
+                    {
+                        Text = "在文件夹中显示",
+                        IsEnabled = File.Exists(path)
+                    };
+                    reveal.Click += (_, _) => { RevealInExplorer(path); };
+                    item.Items.Add(reveal);
+                    MenuFlyoutItem copy = new() { Text = "复制文件路径" };
+                    copy.Click += (_, _) => { CopyText(path); };
+                    item.Items.Add(copy);
+                    item.Items.Add(new MenuFlyoutSeparator());
+                    MenuFlyoutItem remove = new() { Text = "从列表移除" };
+                    remove.Click += (_, _) => { RemoveRecentFile(path); };
+                    item.Items.Add(remove);
+
+                    flyout.Items.Add(item);
+                }
+                flyout.Items.Add(new MenuFlyoutSeparator());
+                MenuFlyoutItem clear = new() { Text = "清除最近打开记录" };
+                clear.Click += (_, _) =>
+                {
+                    string previous = _state.Settings.RecentFiles;
+                    _state.Settings.RecentFiles = "";
+                    if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
+                    {
+                        _state.Settings.RecentFiles = previous;
+                        ShowStartupInfo("清除最近打开记录失败：" + (error ?? "无法写入配置文件"));
+                        return;
+                    }
+                    _state.RaiseStatus("已清除最近打开记录");
+                };
+                flyout.Items.Add(clear);
+            }
+            // 溢出菜单里的按钮关闭后不一定能作为浮出层锚点，固定挂在始终可见的“新建”按钮下方。
+            flyout.ShowAt(BtnNew);
+        }
+
+        private void RemoveRecentFile(string path)
+        {
+            string previous = _state.Settings.RecentFiles;
+            List<string> remain = _state.Settings.GetRecentFiles();
+            remain.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
+            _state.Settings.RecentFiles = string.Join("|", remain);
+            if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
+            {
+                _state.Settings.RecentFiles = previous;
+                ShowStartupInfo("从最近打开移除失败：" + (error ?? "无法写入配置文件"));
+                return;
+            }
+            _state.RaiseStatus("已从最近打开中移除：" + Path.GetFileName(path));
+        }
+
+        private async void BtnClassInfo_Click(object sender, RoutedEventArgs e)
+        {
+            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "班级信息", async () =>
+            {
+                await ShowClassInfoAsync();
+            });
+        }
+
+        private async Task ShowClassInfoAsync()
+        {
+            if (_state.Class == null) return;
+            ClassGroup cls = _state.Class;
+
+            TextBox name = new() { Header = "班级名称", Text = cls.Name ?? "" };
+            TextBox grade = new() { Header = "年级", Text = cls.Grade ?? "" };
+            TextBox notes = new()
+            {
+                Header = "备注",
+                Text = cls.Notes ?? "",
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                Height = 96
+            };
+
+            int seated = 0;
+            Classroom room = cls.Classroom;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null) seated++;
+
+            TextBlock info = new()
+            {
+                Text = string.Format(
+                    "学生 {0} 人 · 已入座 {1} 人 · 座位 {2} 排 × {3} 列 · 规则 {4} 条 · 快照 {5} 条\n创建时间：{6:yyyy-MM-dd HH:mm}",
+                    cls.Students.Count, seated, room.Rows, room.Columns,
+                    cls.Rules.Count, cls.Snapshots.Count, cls.CreateTime),
+                FontSize = 12,
+                Opacity = 0.7,
+                TextWrapping = TextWrapping.Wrap
+            };
+
+            StackPanel panel = new() { Spacing = 10, Width = 380 };
+            panel.Children.Add(name);
+            panel.Children.Add(grade);
+            panel.Children.Add(notes);
+            panel.Children.Add(info);
+
+            ContentDialog dialog = new()
+            {
+                XamlRoot = this.Content.XamlRoot,
+                Title = "班级信息",
+                Content = panel,
+                PrimaryButtonText = "保存",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            string editError = null;
+            if (await DialogHelper.ShowAsync(dialog, message2 => editError = message2)
+                != ContentDialogResult.Primary)
+            {
+                if (!string.IsNullOrEmpty(editError)) ShowStartupInfo("无法显示班级信息对话框：" + editError);
+                return;
+            }
+
+            if (!ReferenceEquals(_state.Class, cls))
+            {
+                _state.RaiseStatus("班级已切换，本次班级信息修改已取消");
+                return;
+            }
+            if (!_state.PushUndo("编辑班级信息")) return;
+            cls.Name = name.Text == null ? "" : name.Text.Trim();
+            cls.Grade = grade.Text == null ? "" : grade.Text.Trim();
+            cls.Notes = notes.Text ?? "";
+            cls.LastModifyTime = DateTime.Now;
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            _state.RaiseStatus("已更新班级信息");
+        }
+
+        private void BtnPrint_Click(object sender, RoutedEventArgs e)
+        {
+            MenuFlyout flyout = new();
+            MenuFlyoutItem native = new() { Text = "系统打印…" };
+            native.Click += async (_, _) =>
+            {
+                await Helpers.DialogHelper.RunGuardedAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "系统打印", ShowNativePrintAsync);
+            };
+            MenuFlyoutItem html = new() { Text = "导出可打印网页…" };
+            html.Click += (_, _) => { ExportPrintableHtml(); };
+            flyout.Items.Add(native);
+            flyout.Items.Add(html);
+            flyout.ShowAt(BtnPrint);
+        }
+
+        private async Task ShowNativePrintAsync()
+        {
+            _printHelper ??= new SeatingPrintHelper(this, _state);
+            if (!await _printHelper.ShowPrintUIAsync())
+            {
+                string reason = _printHelper.LastError;
+                ShowStartupInfo((string.IsNullOrEmpty(reason) ? "系统打印不可用" : "系统打印失败：" + reason)
+                    + "，已改为导出可打印网页。");
+                ExportPrintableHtml();
+            }
+            else if (!string.IsNullOrEmpty(_printHelper.LastError))
+            {
+                ShowStartupInfo("打印页面渲染失败：" + _printHelper.LastError + "\n建议改用“导出可打印网页”。");
+            }
+        }
+
+        private void ExportPrintableHtml()
+        {
+            if (_state.Class == null) return;
+            Classroom room = _state.Class.Classroom;
+            string dir = !string.IsNullOrEmpty(_state.FilePath)
+                ? Path.GetDirectoryName(_state.FilePath) : AppContext.BaseDirectory;
+            string name = (string.IsNullOrEmpty(_state.Class.Name) ? "班级" : _state.Class.Name) + "座位表.html";
+            FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
+                "网页文件 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0\0", "html");
+            if (!picked.Ok)
+            {
+                if (!picked.Canceled) ShowStartupInfo("选择导出位置失败：" + picked.Error);
+                return;
+            }
+            string path = picked.Path;
+
+            try
+            {
+                AtomicFile.WriteAllText(path, BuildSeatingHtml(room), new UTF8Encoding(true), createBackup: false);
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                _state.RaiseStatus("已生成可打印座位表：" + path);
+            }
+            catch (Exception ex)
+            {
+                ShowStartupInfo("生成座位表失败：" + ex.Message);
+            }
+        }
+
+        private string BuildSeatingHtml(Classroom room)
+        {
+            bool vertical = room.Direction == ClassroomDirection.East || room.Direction == ClassroomDirection.West;
+            int vRows = vertical ? room.Columns : room.Rows;
+            int vCols = vertical ? room.Rows : room.Columns;
+
+            // 讲台宽度与座位图保持一致（0 = 自动取 60%）；东/西向旋转后讲台长度沿垂直方向（列轴），上限同样是列数。
+            int podiumAxis = room.Columns;
+            int podiumCols = room.PodiumWidth;
+            if (podiumCols <= 0) podiumCols = (int)Math.Ceiling(podiumAxis * 0.6);
+            podiumCols = Math.Max(1, Math.Min(podiumCols, podiumAxis));
+            string podiumH = "height:" + (podiumCols * 54) + "px;";
+            string podiumW = "width:" + (podiumCols * 112) + "px;";
+
+            StringBuilder sb = new();
+            int seated = 0;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].IsActive && room.Seats[r, c].Student != null) seated++;
+            int activeSeats = room.GetActiveSeatCount();
+            int ruleCount = _state.Class.Rules == null ? 0 : _state.Class.Rules.Count;
+            int studentCount = _state.Class.Students == null ? 0 : _state.Class.Students.Count;
+
+            sb.AppendLine("<!DOCTYPE html>");
+            sb.AppendLine("<html lang=\"zh-CN\"><head><meta charset=\"utf-8\" />");
+            sb.AppendLine("<title>座位表</title>");
+            sb.AppendLine("<style>");
+            sb.AppendLine("body{font-family:'Microsoft YaHei','Segoe UI',sans-serif;margin:24px;color:#222;"
+                + "-webkit-print-color-adjust:exact;print-color-adjust:exact;}");
+            sb.AppendLine("h1{font-size:20px;margin:0 0 4px 0;}");
+            sb.AppendLine(".meta{color:#666;font-size:12px;margin:0 0 16px 0;}");
+            sb.AppendLine(".stage{display:flex;gap:16px;align-items:flex-start;}");
+            sb.AppendLine(".podium{background:#3b6ea5;color:#fff;border-radius:6px;padding:10px;font-size:13px;text-align:center;margin:0 auto 10px;}");
+            sb.AppendLine(".podium.v{writing-mode:vertical-rl;letter-spacing:10px;padding:14px 8px;}");
+            sb.AppendLine("table{border-collapse:collapse;}");
+            sb.AppendLine("td{width:112px;height:54px;border:1px solid #b9c2cc;text-align:center;vertical-align:middle;font-size:13px;}");
+            sb.AppendLine("td.off{background:#eceff3;color:#9aa3ad;}");
+            sb.AppendLine("td.empty{background:#fbfcfd;color:#9aa3ad;}");
+            sb.AppendLine("td b{display:block;font-size:14px;}");
+            sb.AppendLine("td small{display:block;color:#7a828c;font-size:10px;margin-top:2px;}");
+            sb.AppendLine("tr{page-break-inside:avoid;}");
+            sb.AppendLine(".footer{color:#666;font-size:11px;margin-top:12px;padding-top:6px;border-top:1px solid #d9dde2;}");
+            sb.AppendLine("@media print{@page{size:A4 landscape;margin:12mm;}body{margin:0;}"
+                + "h1,.meta{page-break-after:avoid;}table{page-break-inside:auto;}}");
+            sb.AppendLine("</style></head><body>");
+            sb.AppendLine("<h1>" + Html(_state.Class.Name) + " · 座位表</h1>");
+            sb.AppendLine("<p class=\"meta\">" + room.Rows + " 排 × " + room.Columns + " 列 · 讲台在" +
+                Visuals.DirectionName(room.Direction) + "</p>");
+            sb.AppendLine("<div class=\"stage\">");
+
+            if (room.Direction == ClassroomDirection.West)
+                sb.AppendLine("<div class=\"podium v\" style=\"" + podiumH + "\">讲台</div>");
+
+            sb.AppendLine("<div>");
+            if (room.Direction == ClassroomDirection.North)
+                sb.AppendLine("<div class=\"podium\" style=\"margin:0 auto 10px;" + podiumW + "\">讲 台</div>");
+
+            sb.AppendLine("<table>");
+            for (int vr = 0; vr < vRows; vr++)
+            {
+                sb.Append("<tr>");
+                for (int vc = 0; vc < vCols; vc++)
+                {
+                    int r;
+                    int c;
+                    switch (room.Direction)
+                    {
+                        case ClassroomDirection.South:
+                            r = room.Rows - 1 - vr; c = vc; break;
+                        case ClassroomDirection.West:
+                            r = vc; c = vr; break;
+                        case ClassroomDirection.East:
+                            r = room.Rows - 1 - vc; c = vr; break;
+                        default:
+                            r = vr; c = vc; break;
+                    }
+                    Seat seat = room.Seats[r, c];
+                    if (!seat.IsActive)
+                    {
+                        sb.Append("<td class=\"off\">停用<small>").Append(r + 1).Append("排").Append(c + 1).AppendLine("列</small></td>");
+                    }
+                    else if (seat.Student == null)
+                    {
+                        sb.Append("<td class=\"empty\">空<small>").Append(r + 1).Append("排").Append(c + 1).AppendLine("列</small></td>");
+                    }
+                    else
+                    {
+                        sb.Append("<td><b>").Append(Html(seat.Student.Name)).Append("</b><small>")
+                          .Append(r + 1).Append("排").Append(c + 1).AppendLine("列</small></td>");
+                    }
+                }
+                sb.AppendLine("</tr>");
+            }
+            sb.AppendLine("</table>");
+
+            if (room.Direction == ClassroomDirection.South)
+                sb.AppendLine("<div class=\"podium\" style=\"margin:10px auto 0;" + podiumW + "\">讲 台</div>");
+            sb.AppendLine("</div>");
+
+            if (room.Direction == ClassroomDirection.East)
+                sb.AppendLine("<div class=\"podium v\" style=\"" + podiumH + "\">讲台</div>");
+            sb.AppendLine("</div>");
+            sb.AppendLine("<div class=\"footer\">已入座 " + seated + "/" + activeSeats + " 人 · 学生 "
+                + studentCount + " 人 · 规则 " + ruleCount + " 条 · 导出时间 "
+                + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + "</div>");
+            sb.AppendLine("</body></html>");
+            return sb.ToString();
+        }
+
+        private static string Html(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+        }
+
+        private async void BtnAbout_Click(object sender, RoutedEventArgs e)
+        {
+            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "帮助与关于", ShowAboutAsync);
+        }
+
+        private async Task ShowAboutAsync()
+        {
+            string version = "";
+            try
+            {
+                System.Version v = typeof(MainWindow).Assembly.GetName().Version;
+                if (v != null) version = " " + v.ToString(3);
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("AboutVersionRead", ex.ToString());
+            }
+
+            string help =
+                "常用快捷键：\n" +
+                "· Ctrl+N 新建班级　Ctrl+O 打开　Ctrl+S 保存\n" +
+                "· Ctrl+Z 撤销　Ctrl+Y 重做\n" +
+                "· F5 自动排座\n\n" +
+                "规则说明：\n" +
+                "· 在“排座规则”页先选分类，再选择正向的规则动作；\n" +
+                "· 方向可选“必须满足”或“禁止出现”，用同一个正向动作精确控制；\n" +
+                "· 优先级是唯一的强度控制，越高的规则会被越优先满足；\n" +
+                "· 多条规则可以组合成规则组（支持多级嵌套的规则链），子规则只随规则组生效；\n" +
+                "· 在座位图上右键座位可以安排学生、固定位置或停用座位。";
+
+            StackPanel content = new() { Spacing = 14, MaxWidth = 480 };
+            content.Children.Add(BuildAuthorHeader(version));
+
+            TextBlock helpText = new()
+            {
+                Text = help,
+                TextWrapping = TextWrapping.Wrap,
+                Style = Application.Current.Resources["QuietTextStyle"] as Style
+            };
+            content.Children.Add(helpText);
+
+            ScrollViewer scroll = new()
+            {
+                Content = content,
+                MaxHeight = 560,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+
+            ContentDialog dialog = new()
+            {
+                Title = "帮助 / 关于",
+                Content = scroll,
+                PrimaryButtonText = "关闭",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = this.Content.XamlRoot
+            };
+            string error = null;
+            await Helpers.DialogHelper.ShowAsync(dialog, message => { error = message; });
+            if (!string.IsNullOrEmpty(error))
+                ShowStartupInfo("无法显示帮助窗口：" + error);
+        }
+
+        private UIElement BuildAuthorHeader(string version)
+        {
+            Grid header = new() { ColumnSpacing = 14 };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            Border avatarBorder = new()
+            {
+                Width = 64,
+                Height = 64,
+                CornerRadius = new CornerRadius(32),
+                Background = Application.Current.Resources["CardBackgroundFillColorDefaultBrush"] as Brush
+            };
+            Image avatar = new()
+            {
+                Width = 64,
+                Height = 64,
+                Stretch = Stretch.UniformToFill
+            };
+            // 头像随程序一起发布到 Assets\author.jpg。
+            try { avatar.Source = new BitmapImage(new Uri("ms-appx:///Assets/author.jpg")); }
+            catch { }
+            avatarBorder.Child = avatar;
+            header.Children.Add(avatarBorder);
+
+            StackPanel info = new() { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            TextBlock title = new()
+            {
+                Text = "班级排座系统 · WinUI 3" + version,
+                FontSize = 16,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+            };
+            info.Children.Add(title);
+
+            TextBlock author = new()
+            {
+                Text = "作者：Logy-Phenom",
+                FontSize = 13
+            };
+            info.Children.Add(author);
+
+            HyperlinkButton link = new()
+            {
+                Content = "B 站主页：space.bilibili.com/3493136462514282",
+                NavigateUri = new Uri("https://space.bilibili.com/3493136462514282"),
+                Padding = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            info.Children.Add(link);
+
+            Grid.SetColumn(info, 1);
+            header.Children.Add(info);
+            return header;
+        }
+
+        private bool SaveCurrent(bool saveAs)
+        {
+            if (_state.Class == null) return false;
+            try
+            {
+                ClassGroup classAtStart = _state.Class;
+                string path = _state.FilePath;
+                if (saveAs || string.IsNullOrEmpty(path))
+                {
+                    string name = SanitizeFileName(_state.Class.Name) + ".seat";
+                    string dir = string.IsNullOrEmpty(path) ? AppContext.BaseDirectory : Path.GetDirectoryName(path);
+                    FileDialogResult picked = FileDialogHelper.SaveSeatFile(_hwnd, dir, name);
+                    if (!picked.Ok)
+                    {
+                        if (!picked.Canceled) ShowStartupInfo("打开保存对话框失败：" + picked.Error);
+                        return false;
+                    }
+                    if (!ReferenceEquals(_state.Class, classAtStart))
+                    {
+                        _state.RaiseStatus("文档已切换，已取消保存");
+                        return false;
+                    }
+                    path = Path.GetFullPath(picked.Path);
+                }
+                DocumentTab conflict = _tabs.Find(t =>
+                    !ReferenceEquals(t, _activeTab) && !string.IsNullOrEmpty(t.FilePath)
+                    && PathsEqual(t.FilePath, path));
+                if (conflict != null)
+                {
+                    ShowStartupInfo("该文件已在标签页“" + conflict.DisplayName
+                        + "”中打开，不能覆盖。请先关闭该标签页，或选择其他保存路径。");
+                    return false;
+                }
+                if (_activeTab != null) _state.AutoSaveTabId = _activeTab.Id;
+                string originalClassId = _state.Class.Id;
+                string adoptedClassId = null;
+                if (saveAs && DocumentIdentity.NeedsNewIdentityOnSaveAs(_state.FilePath, path))
+                {
+                    adoptedClassId = DocumentIdentity.CreateNewId();
+                    _state.Class.Id = adoptedClassId;
+                }
+                if (!_state.SaveToFile(path))
+                {
+                    if (adoptedClassId != null) _state.Class.Id = originalClassId;
+                    ShowStartupInfo("保存失败："
+                        + (_state.LastSaveError ?? "请检查文件是否被占用或没有写入权限。"));
+                    return false;
+                }
+                if (_activeTab != null)
+                {
+                    _activeTab.FilePath = path;
+                    _activeTab.ClassName = _state.Class.Name;
+                    _activeTab.ClassId = _state.Class.Id;
+                    _activeTab.IsDirty = false;
+                    if (_activeTab.HasRecovery)
+                    {
+                        TryDeleteRecovery(_activeTab);
+                        _activeTab.HasRecovery = false;
+                    }
+                    UpdateTabHeaders();
+                }
+                bool sessionSaved = SaveSessionState();
+                UpdateStatus();
+                if (!sessionSaved)
+                {
+                    ShowStartupInfo("班级文件已保存，但标签会话写入失败。请检查数据目录写入权限。");
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ShowStartupInfo("保存失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        private static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "班级";
+            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            return name;
+        }
+
+        private void BtnUndo_Click(object sender, RoutedEventArgs e)
+        {
+            _state.Undo();
+        }
+
+        private void BtnRedo_Click(object sender, RoutedEventArgs e)
+        {
+            _state.Redo();
+        }
+
+        private async void BtnArrange_Click(object sender, RoutedEventArgs e)
+        {
+            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, "自动排座", () => RunArrangeAsync());
+        }
+
+        private async Task RunArrangeAsync()
+        {
+            if (_isBusy) return;
+            if (_state == null || _state.Class == null) return;
+            if (_state.Class.Students.Count == 0)
+            {
+                await Helpers.DialogHelper.ShowMessageAsync(this.Content.XamlRoot,
+                    "班级里还没有学生", "请先在『学生管理』里添加学生，或通过『更多 → 导入名单…』批量导入。");
+                return;
+            }
+            int validSeats = _state.Class.Classroom.GetActiveSeatCount();
+            if (validSeats <= 0)
+            {
+                await Helpers.DialogHelper.ShowMessageAsync(this.Content.XamlRoot,
+                    "教室里没有可用座位", "请先在『教室布局』里设置排数、每排列数，并确保至少有一个启用的座位。");
+                return;
+            }
+            if (_state.Class.Students.Count > validSeats)
+            {
+                await Helpers.DialogHelper.ShowMessageAsync(this.Content.XamlRoot,
+                    "学生数量超过可用座位",
+                    $"当前有 {_state.Class.Students.Count} 名学生，但只有 {validSeats} 个启用的座位。\n\n" +
+                    "请在『教室布局』里增加排数或每排列数，或减少学生人数后再排座。");
+                return;
+            }
+            _isBusy = true;
+            BtnArrange.IsEnabled = false;
+            BusyRing.IsActive = true;
+            _state.RaiseStatus("正在排座，请稍候…");
+            try
+            {
+                SeatingResult result = await _state.ArrangeAsync();
+                if (result != null)
+                    await ShowArrangeResultDialogAsync(result);
+            }
+            catch (Exception ex)
+            {
+                ShowStartupInfo("排座失败：" + ex.Message);
+            }
+            finally
+            {
+                BusyRing.IsActive = false;
+                BtnArrange.IsEnabled = true;
+                _isBusy = false;
+                UpdateStatus();
+            }
+        }
+
+        /// <summary>排座结束后以模态窗口汇报结果；未满足规则按高/中/低分组并给出原因。</summary>
+        private async Task ShowArrangeResultDialogAsync(SeatingResult result)
+        {
+            List<RuleViolation> violations = result.Violations ?? [];
+            StringBuilder sb = new();
+            sb.AppendLine(result.GetSummary());
+
+            if (violations.Count == 0)
+            {
+                sb.AppendLine();
+                sb.Append("所有规则均已满足。");
+            }
+            else
+            {
+                int hard = 0, high = 0, medium = 0, low = 0;
+                foreach (RuleViolation v in violations)
+                {
+                    switch (v.Priority)
+                    {
+                        case RulePriority.Hard: hard++; break;
+                        case RulePriority.High: high++; break;
+                        case RulePriority.Medium: medium++; break;
+                        default: low++; break;
+                    }
+                }
+                List<string> parts = [];
+                if (hard > 0) parts.Add("硬约束 " + hard + " 条");
+                if (high > 0) parts.Add("高优先级 " + high + " 条");
+                if (medium > 0) parts.Add("中优先级 " + medium + " 条");
+                if (low > 0) parts.Add("低优先级 " + low + " 条");
+
+                sb.AppendLine();
+                sb.Append("未满足规则共 ").Append(violations.Count).Append(" 条（")
+                  .Append(string.Join("，", parts)).AppendLine("）：");
+                int shown = Math.Min(violations.Count, 6);
+                for (int i = 0; i < shown; i++)
+                {
+                    RuleViolation v = violations[i];
+                    string name = !string.IsNullOrEmpty(v.RuleName) ? v.RuleName
+                        : (!string.IsNullOrEmpty(v.Description) ? v.Description : "未命名规则");
+                    sb.Append("· ").Append(name)
+                        .Append("（满足程度 ").Append(v.SatisfactionPercentage.ToString("0.0")).Append("%）");
+                    string reason = !string.IsNullOrEmpty(v.Reason) ? v.Reason : v.Description;
+                    if (!string.IsNullOrEmpty(reason)) sb.Append("：").Append(reason);
+                    sb.AppendLine();
+                }
+                if (violations.Count > shown)
+                    sb.AppendLine("· …… 其余 " + (violations.Count - shown) + " 条见排座报告");
+                sb.AppendLine();
+                sb.Append("排座会先满足硬约束，再按高、中、低优先级的顺序尽量满足其余规则；" +
+                          "未满足条数严格优先，小于 0.001 的偏差波动视为持平。");
+            }
+
+            List<string> diagnosis = SeatingDiagnosis.Build(result, _state.Class, false);
+            if (diagnosis.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("诊断与建议：");
+                int shownDiagnosis = Math.Min(2, diagnosis.Count);
+                for (int i = 0; i < shownDiagnosis; i++)
+                    sb.Append("· ").AppendLine(diagnosis[i]);
+                if (diagnosis.Count > shownDiagnosis)
+                    sb.AppendLine("· …… 其余见排座报告");
+            }
+
+            ContentDialog dialog = new()
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = result.IsSuccess ? "自动排座完成" : "自动排座完成（硬约束未全部满足）",
+                Content = new TextBlock
+                {
+                    Text = sb.ToString(),
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxWidth = 560,
+                    IsTextSelectionEnabled = true
+                },
+                PrimaryButtonText = "查看排座报告",
+                CloseButtonText = "关闭",
+                DefaultButton = violations.Count > 0 ? ContentDialogButton.Primary : ContentDialogButton.Close
+            };
+            string error = null;
+            ContentDialogResult choice = await Helpers.DialogHelper.ShowAsync(dialog,
+                (string message) => { error = message; });
+            if (choice == ContentDialogResult.Primary)
+            {
+                NavigateTo("seating");
+                if (_pages.TryGetValue("seating", out FrameworkElement page) && page is SeatingPage seatingPage)
+                    await seatingPage.ShowArrangeReport();
+            }
+            else if (choice == ContentDialogResult.None && !string.IsNullOrEmpty(error))
+            {
+                _state.RaiseStatus("无法显示排座结果提示：" + error);
+            }
+        }
+
+        #endregion
+
+        #region 导航
+
+        private NavigationViewItem FindNavItem(string tag)
+        {
+            foreach (object item in Nav.MenuItems)
+            {
+                NavigationViewItem nvi = item as NavigationViewItem;
+                if (nvi != null && nvi.Tag is string && (string)nvi.Tag == tag) return nvi;
+            }
+            foreach (object item in Nav.FooterMenuItems)
+            {
+                NavigationViewItem nvi = item as NavigationViewItem;
+                if (nvi != null && nvi.Tag is string && (string)nvi.Tag == tag) return nvi;
+            }
+            NavigationViewItem footer = Nav.PaneFooter as NavigationViewItem;
+            if (footer != null && footer.Tag is string && (string)footer.Tag == tag) return footer;
+            return null;
+        }
+
+        private void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+        {
+            if (_suppressNavSelection) return;
+            NavigationViewItem item = args.SelectedItem as NavigationViewItem;
+            if (item == null) return;
+            ShowPage((string)item.Tag);
+        }
+
+        /// <summary>导航栏里的模块页签；班级库属于全局页，不写入标签页记忆。</summary>
+        private static readonly string[] ModuleTags =
+            ["seating", "students", "classroom", "rules", "stats", "settings"];
+
+        private static string NormalizePageTag(string tag)
+        {
+            return tag != null && Array.IndexOf(ModuleTags, tag) >= 0 ? tag : "seating";
+        }
+
+        private static string PageTitle(string tag)
+        {
+            return tag switch
+            {
+                "students" => "学生管理",
+                "classroom" => "教室布局",
+                "rules" => "排座规则",
+                "stats" => "座位统计",
+                "settings" => "设置",
+                "library" => "班级库",
+                _ => "座位图"
+            };
+        }
+
+        private static string PageGlyph(string tag)
+        {
+            return tag switch
+            {
+                "students" => "\uE716",
+                "classroom" => "\uE7C3",
+                "rules" => "\uE8FD",
+                "stats" => "\uE9D2",
+                "settings" => "\uE713",
+                "library" => "\uE8F1",
+                _ => "\uE80F"
+            };
+        }
+
+        /// <summary>更新导航栏顶部的“班级 · 模块”上下文，让标签页与模块保持同一语境。</summary>
+        private void UpdateNavHeader(string tag)
+        {
+            if (BarTitle == null) return;
+            bool global = tag == "library" || tag == "settings";
+            string module = PageTitle(tag);
+            string className = _state == null || _state.Class == null ? "未打开班级" : _state.Class.Name;
+            if (string.IsNullOrWhiteSpace(className)) className = "未命名班级";
+            BarTitle.Text = global ? module : className;
+            BarSubtitle.Text = global ? "全局工具" : module;
+            if (!global && _state != null && _state.Class != null)
+            {
+                ClassGroup cls = _state.Class;
+                int active = cls.Classroom == null ? 0 : cls.Classroom.GetActiveSeatCount();
+                int seated = 0;
+                if (cls.Classroom != null)
+                    for (int r = 0; r < cls.Classroom.Rows; r++)
+                        for (int c = 0; c < cls.Classroom.Columns; c++)
+                            if (cls.Classroom.Seats[r, c].Student != null) seated++;
+                BarSubtitle.Text = module + " · " + cls.Students.Count + " 名学生 · " + seated + "/" + active + " 座";
+            }
+            BarDirtyText.Visibility = _state != null && _state.IsDirty ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        /// <summary>
+        /// 页脚里的“设置”等项不会稳定触发 SelectionChanged，这里统一用 ItemInvoked 兜底并同步选中状态。
+        /// </summary>
+        private void Nav_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+        {
+            NavigationViewItem item = args.InvokedItemContainer as NavigationViewItem;
+            if (item == null || item.Tag == null) return;
+            if (!ReferenceEquals(sender.SelectedItem, item)) sender.SelectedItem = item;
+            ShowPage((string)item.Tag);
+        }
+
+        private void NavigateTo(string tag)
+        {
+            NavigationViewItem item = FindNavItem(tag);
+            if (item != null) Nav.SelectedItem = item;
+            ShowPage(tag);
+        }
+
+        /// <summary>统计页报告中的“定位”：切到座位图并聚焦目标座位。</summary>
+        private void LocateSeatFromStats(int row, int col)
+        {
+            NavigateTo("seating");
+            if (_pages.TryGetValue("seating", out FrameworkElement page) && page is SeatingPage seatingPage)
+                seatingPage.LocateSeat(row, col);
+        }
+
+        private void ShowPage(string tag)
+        {
+            if (_state == null || string.IsNullOrEmpty(tag)) return;
+            _currentPageTag = tag;
+            if (Array.IndexOf(ModuleTags, tag) >= 0 && _activeTab != null)
+                _activeTab.PageTag = tag;
+            // 标签页副标题与图标跟随当前模块实时刷新，避免停留在上一个模块。
+            UpdateTabHeaders();
+            UpdateNavHeader(tag);
+            // 切换标签页时把导航栏选中项同步到该标签页记忆的模块。
+            NavigationViewItem navItem = FindNavItem(tag);
+            if (navItem != null && !ReferenceEquals(Nav.SelectedItem, navItem))
+            {
+                _suppressNavSelection = true;
+                try
+                {
+                    Nav.SelectedItem = navItem;
+                }
+                finally
+                {
+                    _suppressNavSelection = false;
+                }
+            }
+            if (!_pages.TryGetValue(tag, out FrameworkElement page))
+            {
+                try
+                {
+                    page = CreatePage(tag);
+                }
+                catch (Exception ex)
+                {
+                    ShowStartupInfo("页面加载失败：" + ex.Message);
+                    return;
+                }
+                if (page == null) return;
+                _pages[tag] = page;
+            }
+            // 选中变化与 ItemInvoked 可能先后触发，当前页已是目标页时不要重复卸载/挂载。
+            FrameworkElement current = PageHost.Children.Count == 1
+                ? PageHost.Children[0] as FrameworkElement : null;
+            if (ReferenceEquals(current, page)) return;
+            if (current is IPageLifecycle previousLifecycle) previousLifecycle.OnPageDeactivated();
+            PageHost.Children.Clear();
+            PageHost.Children.Add(page);
+            if (page is IPageLifecycle nextLifecycle) nextLifecycle.OnPageActivated();
+        }
+
+        private FrameworkElement CreatePage(string tag)
+        {
+            switch (tag)
+            {
+                case "students": return new StudentsPage(_state, _hwnd);
+                case "classroom": return new ClassroomPage(_state);
+                case "rules": return new RulesPage(_state);
+                case "stats": return new StatsPage(_state, _hwnd, LocateSeatFromStats);
+                case "settings": return new SettingsPage(_state, _hwnd);
+                case "library": return new LibraryPage(_state, OpenFile);
+                default:
+                    SeatingPage seating = new(_state, _hwnd, NavigateTo);
+                    seating.PresentationToggleRequested += TogglePresentation;
+                    return seating;
+            }
+        }
+
+        private void TogglePresentation()
+        {
+            if (_state.Class == null) return;
+            if (_presentation == null) return;
+            if (_presentation.IsActive)
+            {
+                _presentation.Exit();
+                return;
+            }
+            _state.IsPresentationMode = true;
+            PresentationChartHost.Children.Clear();
+            _presentationChart = new SeatingChartView { State = _state };
+            PresentationChartHost.Children.Add(_presentationChart);
+            PresentationHost.Visibility = Visibility.Visible;
+            BtnExitPresentation.Visibility = Visibility.Visible;
+            DispatcherQueue.TryEnqueue(() => { _presentationChart?.Rebuild(); });
+            _presentation.Enter(() =>
+            {
+                _state.IsPresentationMode = false;
+                BtnExitPresentation.Visibility = Visibility.Collapsed;
+                PresentationHost.Visibility = Visibility.Collapsed;
+                PresentationChartHost.Children.Clear();
+                _presentationChart = null;
+                // 退出后按当前主题刷新座位图，避免全屏切换期间的缩放尺寸残留。
+                if (_pages.TryGetValue("seating", out FrameworkElement page))
+                {
+                    SeatingPage seatingPage = page as SeatingPage;
+                    seatingPage?.RefreshChartForPresentationExit();
+                }
+            });
+            // 隐藏命令栏后原焦点会丢失，主动把焦点交给退出按钮，保证 Esc 加速键可用。
+            BtnExitPresentation.Focus(FocusState.Programmatic);
+        }
+
+        private void BtnExitPresentation_Click(object sender, RoutedEventArgs e)
+        {
+            _presentation?.Exit();
+        }
+
+        #endregion
+
+        #region 标签页
+
+        private void AddInitialTab()
+        {
+            _suppressTabSelection = true;
+            try
+            {
+                SessionState session = ReadSessionState();
+                _autoSaveTabId = session?.AutoSaveTabId;
+                if (session != null && TryRestoreSessionTabs(session, _startupFilePath))
+                {
+                    SaveSessionState();
+                    return;
+                }
+                DocumentTab tab = CreateTab(_state.FilePath, "未命名班级");
+                DocTabs.SelectedItem = tab.Item;
+                _activeTab = tab;
+                _state.AutoSaveTabId = tab.Id;
+                tab.ClassId = _state.Class?.Id;
+                tab.IsDirty = _state.IsDirty;
+                if (_restoredFromAutoSave) _autoSaveTabId = tab.Id;
+            }
+            finally
+            {
+                _suppressTabSelection = false;
+            }
+            UpdateTabHeaders();
+            SaveSessionState();
+        }
+
+        /// <summary>按上次退出时的标签页清单恢复多个班级；内容取自各标签页自己的恢复副本。</summary>
+        private bool TryRestoreSessionTabs(SessionState session, string startupFile)
+        {
+            if (session == null || session.Tabs == null) return false;
+            List<SessionTabInfo> specs = [];
+            int skipped = 0;
+            int requestedActive = session.Tabs.Count == 0 ? 0
+                : Math.Max(0, Math.Min(session.ActiveIndex, session.Tabs.Count - 1));
+            int activeIndex = -1;
+
+            for (int i = 0; i < session.Tabs.Count; i++)
+            {
+                SessionTabInfo spec = session.Tabs[i];
+                if (spec == null) continue;
+                bool hasFile = !string.IsNullOrEmpty(spec.FilePath) && File.Exists(spec.FilePath);
+                bool hasRecovery = !string.IsNullOrEmpty(spec.RecoveryPath) && File.Exists(spec.RecoveryPath);
+                if (!hasFile && !hasRecovery && !string.IsNullOrEmpty(spec.FilePath))
+                {
+                    skipped++;
+                    continue;
+                }
+                // 原活动项失效时选择其后第一份有效标签；后面没有则选最后一份。
+                if (activeIndex < 0 && i >= requestedActive) activeIndex = specs.Count;
+                specs.Add(new SessionTabInfo
+                {
+                    TabId = spec.TabId,
+                    FilePath = hasFile ? spec.FilePath : null,
+                    RecoveryPath = hasRecovery ? spec.RecoveryPath : null,
+                    UntitledName = spec.UntitledName,
+                    SpecialName = spec.SpecialName,
+                    ClassId = spec.ClassId,
+                    IsDirty = spec.IsDirty,
+                    PageTag = NormalizePageTag(spec.PageTag)
+                });
+            }
+            // 保留与启动文件匹配的旧会话项用于判断是否复用其恢复副本，再从待创建列表中移除，
+            // 避免为同一文件创建两个标签页；必须在 RemoveAll 之前查找。
+            SessionTabInfo existing = !string.IsNullOrEmpty(startupFile)
+                ? specs.Find(s => !string.IsNullOrEmpty(s.FilePath) && PathsEqual(s.FilePath, startupFile))
+                : null;
+            if (!string.IsNullOrEmpty(startupFile))
+                specs.RemoveAll(s => s.FilePath != null && PathsEqual(s.FilePath, startupFile));
+
+            if (specs.Count == 0 && string.IsNullOrEmpty(startupFile)) return false;
+            if (specs.Count > 0 && (activeIndex < 0 || activeIndex >= specs.Count))
+                activeIndex = specs.Count - 1;
+
+            DocumentTab[] created = new DocumentTab[specs.Count];
+            for (int i = 0; i < specs.Count; i++)
+            {
+                SessionTabInfo spec = specs[i];
+                created[i] = CreateTab(spec.FilePath, spec.FilePath == null ? spec.UntitledName : null,
+                    spec.RecoveryPath, spec.TabId);
+                created[i].DisplayNameOverride = spec.SpecialName;
+                created[i].ClassId = spec.ClassId;
+                created[i].IsDirty = spec.IsDirty;
+                created[i].PageTag = NormalizePageTag(spec.PageTag);
+            }
+
+            if (!string.IsNullOrEmpty(startupFile))
+            {
+                // 同名标签若留有较新的恢复副本，直接挂到启动标签并按其内容加载，
+                // 不能把会话项一删了之导致未保存修改丢失。
+                bool reuseRecovery = existing != null && existing.IsDirty
+                    && !string.IsNullOrEmpty(existing.RecoveryPath) && File.Exists(existing.RecoveryPath);
+                DocumentTab startupTab = CreateTab(startupFile, null,
+                    reuseRecovery ? existing.RecoveryPath : null,
+                    existing != null && reuseRecovery ? existing.TabId : null);
+                // LoadTab 只在标签为“未保存”时优先读取恢复副本；必须在加载前同步脏标记，
+                // 否则即使复用了恢复路径也会误读旧磁盘文件并静默丢掉未保存修改。
+                if (reuseRecovery) startupTab.IsDirty = true;
+                DocTabs.SelectedItem = startupTab.Item;
+                _activeTab = startupTab;
+                // 命令行/拖放打开的启动标签必须接管自动保存归属，否则会话仍记着被替换的旧标签 Id。
+                _autoSaveTabId = startupTab.Id;
+                _state.AutoSaveTabId = startupTab.Id;
+                if (reuseRecovery && LoadTab(startupTab) && startupTab.IsDirty)
+                {
+                    startupTab.ClassId = _state.Class?.Id;
+                    startupTab.IsDirty = _state.IsDirty;
+                    _state.RaiseStatus("已打开 " + Path.GetFileName(startupFile)
+                        + "，并恢复了该标签页未保存的内容"
+                        + (specs.Count > 0 ? "（另恢复 " + specs.Count + " 个标签页）" : ""));
+                    return true;
+                }
+                startupTab.ClassId = _state.Class?.Id;
+                startupTab.IsDirty = _state.IsDirty;
+                UpdateTabHeaders();
+                SaveSessionState();
+                _state.RaiseStatus(specs.Count > 0
+                    ? "已打开 " + Path.GetFileName(startupFile) + "，另恢复 " + specs.Count + " 个标签页"
+                    : "已打开 " + Path.GetFileName(startupFile));
+                return true;
+            }
+
+            DocumentTab active = created[activeIndex];
+            DocTabs.SelectedItem = active.Item;
+            SessionTabInfo activeSpec = specs[activeIndex];
+            bool sameClass = ClassIdsMatch(activeSpec.ClassId, _state.Class?.Id);
+            bool sameTab = !string.IsNullOrEmpty(activeSpec.TabId) && !string.IsNullOrEmpty(_autoSaveTabId)
+                ? string.Equals(activeSpec.TabId, _autoSaveTabId, StringComparison.Ordinal)
+                : sameClass;
+            // 新版本自动保存带来源元数据：必须确实属于该活动标签的班级/路径/标签才挂接；
+            // 只有旧版没有元数据时才退回原来的班级+标签 id 判断。
+            bool autoBelongsToActive = _startupAutoSaveMetadata != null
+                ? AutoSaveProvenance.IsOwnedByTab(_startupAutoSaveMetadata,
+                    _state.Class?.Id, activeSpec.TabId, activeSpec.FilePath)
+                : sameClass && sameTab;
+            // 全局自动保存可能比活动标签自己的恢复副本更旧（例如关闭自动保存后产生的
+            // 未保存修改）：此时让 LoadTab 优先读取更新的恢复副本，不能用旧自动保存覆盖。
+            bool preferTabRecovery = AutoSaveProvenance.ShouldPreferTabRecovery(
+                _restoredFromAutoSave, autoBelongsToActive, activeSpec.IsDirty,
+                activeSpec.RecoveryPath, _state.AutoSavePath);
+            if (_restoredFromAutoSave && autoBelongsToActive && !preferTabRecovery)
+            {
+                // 只有身份与来源都一致时，全局自动保存才能挂到活动标签，避免把其他文档写入当前文件。
+                _activeTab = active;
+                _state.AutoSaveTabId = active.Id;
+                active.ClassId = _state.Class.Id;
+                if (!PathsEqual(activeSpec.FilePath, _state.FilePath)
+                    && !_state.SetClass(_state.Class, activeSpec.FilePath))
+                {
+                    RollbackCreatedTabs(created);
+                    return false;
+                }
+                // 会话清单可能来自旧版本或被中断，磁盘文件与自动保存内容不一致时也按未保存处理。
+                if (activeSpec.IsDirty || AutoSaveDiffersFromFile(activeSpec.FilePath)) _state.MarkDirty();
+                UpdateTabHeaders();
+                UpdateStatus();
+                ShowPage(NormalizePageTag(activeSpec.PageTag));
+            }
+            else if (!LoadTab(active))
+            {
+                RollbackCreatedTabs(created);
+                return false;
+            }
+
+            string message = specs.Count > 1
+                ? "已恢复上次打开的 " + specs.Count + " 个班级标签页"
+                : "已恢复上次打开的班级";
+            if (skipped > 0) message += "，跳过 " + skipped + " 个已失效的标签页";
+            _state.RaiseStatus(message);
+            return true;
+        }
+
+        private void RollbackCreatedTabs(DocumentTab[] tabs)
+        {
+            if (tabs == null) return;
+            _suppressTabSelection = true;
+            try
+            {
+                foreach (DocumentTab tab in tabs)
+                {
+                    if (tab == null) continue;
+                    _tabs.Remove(tab);
+                    if (tab.Item != null) DocTabs.TabItems.Remove(tab.Item);
+                }
+                if (_activeTab != null && !_tabs.Contains(_activeTab)) _activeTab = null;
+                DocTabs.SelectedItem = null;
+            }
+            finally
+            {
+                _suppressTabSelection = false;
+            }
+        }
+
+        private static bool ClassIdsMatch(string expected, string actual)
+        {
+            return !string.IsNullOrWhiteSpace(expected) && !string.IsNullOrWhiteSpace(actual)
+                && string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private DocumentTab CreateTab(string path, string untitledName, string recoveryPath = null, string tabId = null)
+        {
+            DocumentTab tab = new()
+            {
+                Id = string.IsNullOrWhiteSpace(tabId) ? Guid.NewGuid().ToString("N") : tabId,
+                FilePath = path,
+                UntitledName = path == null && string.IsNullOrEmpty(untitledName) ? NextUntitledName() : untitledName,
+                RecoveryPath = string.IsNullOrEmpty(recoveryPath)
+                    ? Path.Combine(TabRecoveryDirectory, "tab-" + Guid.NewGuid().ToString("N") + ".seat")
+                    : recoveryPath
+            };
+            tab.HasRecovery = File.Exists(tab.RecoveryPath);
+            TabViewItem item = new()
+            {
+                Tag = tab,
+                IsClosable = true,
+                IconSource = new FontIconSource { Glyph = PageGlyph("seating") }
+            };
+            tab.Item = item;
+            item.RightTapped += (object sender, RightTappedRoutedEventArgs e) =>
+            {
+                ShowTabContextMenu(tab, item, e);
+            };
+            // 中键关闭：与浏览器/编辑器的标签页习惯保持一致。
+            item.PointerPressed += (object sender, PointerRoutedEventArgs e) =>
+            {
+                if (!e.GetCurrentPoint(item).Properties.IsMiddleButtonPressed) return;
+                e.Handled = true;
+                CloseTabSafely(tab);
+            };
+            _tabs.Add(tab);
+            DocTabs.TabItems.Add(item);
+            UpdateTabHeaders();
+            return tab;
+        }
+
+        private string NextUntitledName()
+        {
+            while (true)
+            {
+                string candidate = "未命名 " + _untitledCounter++;
+                bool used = false;
+                foreach (DocumentTab tab in _tabs)
+                {
+                    if (string.Equals(tab.DisplayName, candidate, StringComparison.OrdinalIgnoreCase))
+                    {
+                        used = true;
+                        break;
+                    }
+                }
+                if (!used) return candidate;
+            }
+        }
+
+        private static bool PathsEqual(string a, string b)
+        {
+            bool aEmpty = string.IsNullOrEmpty(a);
+            bool bEmpty = string.IsNullOrEmpty(b);
+            if (aEmpty || bEmpty) return aEmpty && bEmpty;
+            try
+            {
+                return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        private static SessionState ReadSessionState()
+        {
+            try
+            {
+                if (!File.Exists(SessionStatePath)) return null;
+                SessionState session = JsonSerializer.Deserialize<SessionState>(File.ReadAllText(SessionStatePath));
+                if (session == null || (session.Version != 1 && session.Version != 2
+                    && session.Version != 3 && session.Version != 4)
+                    || session.Tabs == null)
+                    return null;
+                return session;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private bool SaveSessionState()
+        {
+            try
+            {
+                if (DocTabs == null) return false;
+                SessionState session = new();
+                for (int i = 0; i < DocTabs.TabItems.Count; i++)
+                {
+                    TabViewItem item = DocTabs.TabItems[i] as TabViewItem;
+                    DocumentTab tab = item == null ? null : item.Tag as DocumentTab;
+                    if (tab == null) continue;
+                    if (ReferenceEquals(tab, _activeTab)) session.ActiveIndex = session.Tabs.Count;
+                    session.Tabs.Add(new SessionTabInfo
+                    {
+                        TabId = tab.Id,
+                        FilePath = tab.FilePath,
+                        UntitledName = tab.UntitledName,
+                        SpecialName = tab.DisplayNameOverride,
+                        ClassId = ReferenceEquals(tab, _activeTab) ? _state.Class?.Id : tab.ClassId,
+                        RecoveryPath = !string.IsNullOrEmpty(tab.RecoveryPath) && File.Exists(tab.RecoveryPath)
+                            ? tab.RecoveryPath : null,
+                        IsDirty = ReferenceEquals(tab, _activeTab) ? _state.IsDirty : tab.IsDirty,
+                        PageTag = ReferenceEquals(tab, _activeTab) ? _currentPageTag : tab.PageTag
+                    });
+                }
+                // 空列表也必须落盘，它表示用户明确关闭了全部标签。
+                session.AutoSaveTabId = _tabs.Count == 0 ? null : _autoSaveTabId;
+                AtomicFile.WriteAllText(SessionStatePath, JsonSerializer.Serialize(session));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _state?.RaiseStatus("保存标签会话失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>切换标签页/班级前保护规则页尚未点击“应用”的草稿。</summary>
+        private async Task<bool> ConfirmRuleDraftBeforeLeaveAsync()
+        {
+            if (_pages.TryGetValue("rules", out FrameworkElement page)
+                && page is RulesPage rules && rules.HasUnsavedDraft)
+                return await rules.ResolveDraftBeforeLeaveAsync(this.Content?.XamlRoot);
+            return true;
+        }
+
+        private async Task<bool> NewTabAsync()
+        {
+            if (!_tabOperationGate.TryEnter(out IDisposable lease))
+            {
+                _state?.RaiseStatus("另一个标签页操作正在进行，请稍候再新建标签页");
+                return false;
+            }
+            try { return await NewTabCoreAsync(); }
+            finally { lease?.Dispose(); }
+        }
+
+        private async Task<bool> NewTabCoreAsync()
+        {
+            if (_state != null && _state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请等待完成后再新建标签页");
+                return false;
+            }
+            if (!await ConfirmRuleDraftBeforeLeaveAsync()) return false;
+            if (!PersistActiveTab()) return false;
+            _suppressTabSelection = true;
+            DocumentTab tab = CreateTab(null, null);
+            DocTabs.SelectedItem = tab.Item;
+            _suppressTabSelection = false;
+            _activeTab = tab;
+            _state.AutoSaveTabId = tab.Id;
+            try
+            {
+                _state.CreateNewClass(false);
+                tab.ClassId = _state.Class?.Id;
+                tab.StudentsState = null;
+                if (_pages.TryGetValue("students", out FrameworkElement studentPage) && studentPage is StudentsPage students)
+                    students.ResetViewState();
+                if (_state.Settings.AutoCreateFileOnNewClass)
+                    AutoCreateFileForTab(tab);
+            }
+            catch (Exception ex)
+            {
+                ShowStartupInfo("新建班级失败：" + ex.Message);
+            }
+            UpdateTabHeaders();
+            UpdateStatus();
+            SaveSessionState();
+            return true;
+        }
+
+        /// <summary>新建标签页时按设置直接落盘，避免用户忘记保存；失败则保留未保存警告。</summary>
+        private void AutoCreateFileForTab(DocumentTab tab)
+        {
+            if (tab == null || _state == null || _state.Class == null) return;
+            try
+            {
+                string dir = _state.Settings.GetAutoSaveDirectory();
+                if (!AppSettings.CanWriteDirectory(dir))
+                {
+                    _state.RaiseStatus("新建班级已保留为未保存状态：自动保存目录不可写");
+                    return;
+                }
+                string baseName = SanitizeFileName(tab.DisplayName);
+                if (string.IsNullOrWhiteSpace(baseName)) baseName = "未命名班级";
+                string path = Path.Combine(dir, baseName + ".seat");
+                int n = 2;
+                // 不仅要跳过磁盘已存在的文件，也要跳过其它标签已占用的路径，
+                // 避免外部删除文件后新标签复用旧标签路径并在后续保存时互相覆盖。
+                while (File.Exists(path) || _tabs.Exists(t =>
+                    !ReferenceEquals(t, tab) && !string.IsNullOrEmpty(t.FilePath) && PathsEqual(t.FilePath, path)))
+                    path = Path.Combine(dir, baseName + " (" + n++ + ").seat");
+                if (_state.SaveToFile(path))
+                {
+                    tab.FilePath = path;
+                    tab.ClassName = _state.Class.Name;
+                    tab.ClassId = _state.Class.Id;
+                    tab.IsDirty = false;
+                    tab.HasRecovery = false;
+                    TryDeleteRecovery(tab);
+                }
+                else
+                {
+                    _state.RaiseStatus("自动创建班级文件失败，已保留为未保存状态");
+                }
+            }
+            catch (Exception ex)
+            {
+                _state.RaiseStatus("自动创建班级文件失败：" + ex.Message);
+            }
+        }
+
+        private void RestoreTabSelection(DocumentTab tab)
+        {
+            _suppressTabSelection = true;
+            try { DocTabs.SelectedItem = tab?.Item; }
+            finally { _suppressTabSelection = false; }
+        }
+
+        private async Task<bool> SelectTabAsync(DocumentTab tab)
+        {
+            if (tab == null || !_tabs.Contains(tab)) return false;
+            if (ReferenceEquals(tab, _activeTab)) return true;
+            if (!_tabOperationGate.TryEnter(out IDisposable lease))
+            {
+                // 另一个标签页流程未结束时拒绝并发切换，并把控件选中项恢复到当前活动文档。
+                RestoreTabSelection(_activeTab);
+                return false;
+            }
+            try { return await SelectTabCoreAsync(tab); }
+            finally { lease?.Dispose(); }
+        }
+
+        private async Task<bool> SelectTabCoreAsync(DocumentTab tab)
+        {
+            if (tab == null || !_tabs.Contains(tab)) return false;
+            if (ReferenceEquals(tab, _activeTab)) return true;
+            DocumentTab previous = _activeTab;
+            if (!await ConfirmRuleDraftBeforeLeaveAsync())
+            {
+                RestoreTabSelection(previous);
+                return false;
+            }
+            if (!PersistActiveTab())
+            {
+                RestoreTabSelection(previous);
+                return false;
+            }
+            _suppressTabSelection = true;
+            try { DocTabs.SelectedItem = tab.Item; }
+            finally { _suppressTabSelection = false; }
+            if (!LoadTab(tab))
+            {
+                RestoreTabSelection(previous);
+                return false;
+            }
+            SaveSessionState();
+            return true;
+        }
+
+        private bool LoadTab(DocumentTab tab)
+        {
+            if (tab == null || _state.IsArranging) return false;
+            bool hasFile = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath);
+            bool hasRecovery = tab.HasRecovery && !string.IsNullOrEmpty(tab.RecoveryPath)
+                && File.Exists(tab.RecoveryPath);
+            bool preferRecovery = hasRecovery && (!hasFile || tab.IsDirty);
+            ClassGroup candidate = null;
+            bool usedRecovery = false;
+            string recoveryError = null;
+
+            if (preferRecovery)
+            {
+                try
+                {
+                    candidate = ClassFileService.Load(tab.RecoveryPath);
+                    usedRecovery = true;
+                }
+                catch (Exception ex) { recoveryError = ex.Message; }
+            }
+            if (candidate == null && hasFile)
+            {
+                try { candidate = ClassFileService.Load(tab.FilePath); }
+                catch (Exception ex)
+                {
+                    ShowStartupInfo("标签页文件加载失败：" + ex.Message);
+                    if (!hasRecovery || preferRecovery) return false;
+                }
+            }
+            if (candidate == null && hasRecovery && !preferRecovery)
+            {
+                try
+                {
+                    candidate = ClassFileService.Load(tab.RecoveryPath);
+                    usedRecovery = true;
+                }
+                catch (Exception ex) { recoveryError = ex.Message; }
+            }
+            if (recoveryError != null)
+            {
+                ShowStartupInfo(candidate == null
+                    ? "恢复副本无法读取（" + recoveryError + "）。"
+                    : "恢复副本无法读取（" + recoveryError + "），已回退到正式文件。");
+            }
+            if (candidate == null)
+            {
+                if (!string.IsNullOrEmpty(tab.FilePath) || hasRecovery)
+                {
+                    ShowStartupInfo("标签页加载失败，原文档保持不变：" + tab.DisplayName);
+                    return false;
+                }
+                candidate = new ClassGroup
+                {
+                    Name = "未命名班级"
+                };
+            }
+            candidate.Classroom ??= new Classroom(6, 8);
+            candidate.Classroom.EnsureDeskmateGroups();
+
+            DocumentTab previous = _activeTab;
+            // SetClass 会触发 SetDirty(false) → OnDirtyChanged，把新活动标签的脏标记清掉；
+            // 切换前先记录该标签原本的脏状态，恢复副本内容才能正确保持“未保存”。
+            bool wasDirty = tab.IsDirty;
+            _activeTab = tab;
+            _state.AutoSaveTabId = tab.Id;
+            try
+            {
+                // 恢复副本只提供内容，正式文件路径必须始终保留。
+                if (!_state.SetClass(candidate, tab.FilePath))
+                {
+                    _activeTab = previous;
+                    _state.AutoSaveTabId = previous?.Id;
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                _activeTab = previous;
+                _state.AutoSaveTabId = previous?.Id;
+                ShowStartupInfo("标签页切换失败：" + ex.Message);
+                return false;
+            }
+            if (usedRecovery && wasDirty) _state.MarkDirty();
+            tab.ClassName = _state.Class?.Name;
+            tab.ClassId = _state.Class?.Id;
+            tab.IsDirty = _state.IsDirty;
+            UpdateTabHeaders();
+            UpdateStatus();
+            // 恢复该标签页上次停留的模块，让标签页真正承载工作现场而不只是文件句柄。
+            ShowPage(NormalizePageTag(tab.PageTag));
+            if (_pages.TryGetValue("students", out FrameworkElement studentPage) && studentPage is StudentsPage students)
+            {
+                if (tab.StudentsState != null) students.RestoreViewState(tab.StudentsState);
+                else students.ResetViewState();
+            }
+            return true;
+        }
+
+        /// <summary>切换标签页前把当前文档写入磁盘，避免多标签之间互相覆盖。</summary>
+        private bool PersistActiveTab()
+        {
+            DocumentTab tab = _activeTab;
+            if (tab == null || _state == null || _state.Class == null) return true;
+            tab.ClassId = _state.Class.Id;
+            if (_pages.TryGetValue("students", out FrameworkElement studentPage) && studentPage is StudentsPage students)
+                tab.StudentsState = students.CaptureViewState();
+            if (!string.IsNullOrEmpty(tab.FilePath))
+            {
+                if (!_state.IsDirty)
+                {
+                    tab.IsDirty = false;
+                    return true;
+                }
+                if (!_state.SaveToFile(tab.FilePath))
+                {
+                    tab.IsDirty = true;
+                    _state.RaiseStatus("保存失败，已保留未保存状态：" + tab.FilePath);
+                    ShowStartupInfo("保存失败，已保留未保存状态：\n" + tab.FilePath
+                        + "\n" + (_state.LastSaveError ?? "请检查文件是否被占用或没有写入权限。"));
+                    return false;
+                }
+                tab.IsDirty = false;
+                if (tab.HasRecovery)
+                {
+                    TryDeleteRecovery(tab);
+                    tab.HasRecovery = false;
+                }
+                return true;
+            }
+            try
+            {
+                Directory.CreateDirectory(TabRecoveryDirectory);
+                if (!ClassFileService.Save(_state.Class, tab.RecoveryPath)) return false;
+                tab.HasRecovery = true;
+            }
+            catch (Exception ex)
+            {
+                _state.RaiseStatus("暂存标签页失败：" + ex.Message);
+                return false;
+            }
+            tab.IsDirty = _state.IsDirty;
+            return true;
+        }
+
+        private void OnDirtyChanged()
+        {
+            if (_activeTab != null && _state != null)
+            {
+                _activeTab.IsDirty = _state.IsDirty;
+                _state.AutoSaveTabId = _activeTab.Id;
+            }
+            UpdateStatus();
+            // 脏标记必须同步进会话清单：否则崩溃恢复后会话仍记录“干净”，
+            // 切走再切回时会直接读磁盘旧文件，未保存的自动保存内容被静默丢弃。
+            SaveSessionState();
+        }
+
+        private async Task<bool> CloseTabAsync(DocumentTab tab)
+        {
+            if (!_tabOperationGate.TryEnter(out IDisposable lease))
+            {
+                _state?.RaiseStatus("另一个标签页操作正在进行，请稍候再关闭标签页");
+                return false;
+            }
+            try { return await CloseTabCoreAsync(tab); }
+            finally { lease?.Dispose(); }
+        }
+
+        private async Task<bool> CloseTabCoreAsync(DocumentTab tab)
+        {
+            if (tab == null || !_tabs.Contains(tab)) return false;
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请等待完成后再关闭标签页");
+                return false;
+            }
+            if (_tabs.Count == 1 && _state.Settings.CloseLastTabAction == CloseLastTabAction.None)
+            {
+                _state.RaiseStatus("已设置为禁止关闭最后一个标签页（可在设置中修改）");
+                return false;
+            }
+
+            if (ReferenceEquals(tab, _activeTab) && !await ConfirmRuleDraftBeforeLeaveAsync())
+                return false;
+            bool dirty = ReferenceEquals(tab, _activeTab) ? _state.IsDirty : tab.IsDirty;
+            // 非活动标签也必须先成功激活，保存的才一定是这份文档。
+            if (dirty && !ReferenceEquals(tab, _activeTab) && !await SelectTabAsync(tab)) return false;
+            dirty = ReferenceEquals(tab, _activeTab) ? _state.IsDirty : tab.IsDirty;
+
+            if (dirty && string.IsNullOrEmpty(tab.FilePath))
+            {
+                ContentDialog dialog = new()
+                {
+                    XamlRoot = this.Content.XamlRoot,
+                    Title = "保存更改",
+                    Content = "“" + tab.DisplayName + "”还有未保存到文件的修改。关闭标签页前要保存吗？",
+                    PrimaryButtonText = "保存",
+                    SecondaryButtonText = "不保存",
+                    CloseButtonText = "取消",
+                    DefaultButton = ContentDialogButton.Primary
+                };
+                string dialogError = null;
+                ContentDialogResult result = await DialogHelper.ShowAsync(dialog,
+                    (string message2) => { dialogError = message2; });
+                if (result == ContentDialogResult.None)
+                {
+                    if (!string.IsNullOrEmpty(dialogError))
+                        ShowStartupInfo("无法显示保存提示：" + dialogError + "\n已取消关闭标签页。");
+                    return false;
+                }
+                if (result == ContentDialogResult.Primary)
+                {
+                    // 对话框等待期间可能因外部激活切换了活动文档，必须确认保存的是本标签页。
+                    if (!ReferenceEquals(tab, _activeTab) && !await SelectTabAsync(tab))
+                    {
+                        _state.RaiseStatus("文档已切换，已取消关闭标签页");
+                        return false;
+                    }
+                    if (!SaveCurrent(false))
+                    {
+                        _state.RaiseStatus("保存失败，已取消关闭标签页");
+                        return false;
+                    }
+                }
+            }
+            else if (dirty)
+            {
+                if (!ReferenceEquals(tab, _activeTab) && !await SelectTabAsync(tab))
+                {
+                    _state.RaiseStatus("文档已切换，已取消关闭标签页");
+                    return false;
+                }
+                if (!SaveCurrent(false))
+                {
+                    tab.IsDirty = true;
+                    _state.RaiseStatus("保存失败，已取消关闭标签页");
+                    return false;
+                }
+            }
+            await RemoveTabAsync(tab);
+            return true;
+        }
+
+        private async Task RemoveTabAsync(DocumentTab tab)
+        {
+            int index = DocTabs.TabItems.IndexOf(tab.Item);
+            bool wasActive = ReferenceEquals(tab, _activeTab);
+            _tabs.Remove(tab);
+            TryDeleteRecovery(tab);
+            _suppressTabSelection = true;
+            DocTabs.TabItems.Remove(tab.Item);
+            _suppressTabSelection = false;
+
+            if (_tabs.Count == 0)
+            {
+                _activeTab = null;
+                _autoSaveTabId = null;
+                // 最后一份文档已关闭，清空内存引用，退出时不得再次写入它的自动保存。
+                _state.SetClass(null, null);
+                if (_state.Settings.CloseLastTabAction == CloseLastTabAction.CloseWindow)
+                {
+                    SaveSessionState();
+                    this.Close();
+                    return;
+                }
+                await NewTabAsync();
+                return;
+            }
+            if (wasActive)
+            {
+                _activeTab = null;
+                List<DocumentTab> candidates = [];
+                if (index >= 0 && index < DocTabs.TabItems.Count)
+                {
+                    TabViewItem nextItem = DocTabs.TabItems[index] as TabViewItem;
+                    DocumentTab next = nextItem == null ? null : nextItem.Tag as DocumentTab;
+                    if (next != null) candidates.Add(next);
+                }
+                foreach (DocumentTab candidate in _tabs)
+                    if (!candidates.Contains(candidate)) candidates.Add(candidate);
+                bool loaded = false;
+                foreach (DocumentTab candidate in candidates)
+                {
+                    if (await SelectTabAsync(candidate)) { loaded = true; break; }
+                }
+                if (!loaded)
+                {
+                    DocumentTab fallback = CreateTab(null, null);
+                    _activeTab = fallback;
+                    _state.AutoSaveTabId = fallback.Id;
+                    _state.CreateNewClass(false);
+                    fallback.ClassId = _state.Class?.Id;
+                    fallback.StudentsState = null;
+                    if (_pages.TryGetValue("students", out FrameworkElement studentPage) && studentPage is StudentsPage students)
+                        students.ResetViewState();
+                    DocTabs.SelectedItem = fallback.Item;
+                }
+            }
+            else
+            {
+                UpdateTabHeaders();
+            }
+            SaveSessionState();
+        }
+
+        private void CloseActiveTab()
+        {
+            CloseTabSafely(_activeTab);
+        }
+
+        private void CloseTabSafely(DocumentTab tab)
+        {
+            if (tab == null) return;
+            _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                "关闭标签页", async () => { await CloseTabAsync(tab); });
+        }
+
+        private async Task CycleTabAsync(int delta)
+        {
+            if (!_tabOperationGate.TryEnter(out IDisposable lease)) return;
+            try { await CycleTabCoreAsync(delta); }
+            finally { lease?.Dispose(); }
+        }
+
+        private async Task CycleTabCoreAsync(int delta)
+        {
+            if (DocTabs.TabItems.Count < 2) return;
+            int index = _activeTab == null ? -1 : DocTabs.TabItems.IndexOf(_activeTab.Item);
+            if (index < 0) index = 0;
+            index = (index + delta + DocTabs.TabItems.Count) % DocTabs.TabItems.Count;
+            TabViewItem item = DocTabs.TabItems[index] as TabViewItem;
+            DocumentTab tab = item == null ? null : item.Tag as DocumentTab;
+            if (tab != null && !ReferenceEquals(tab, _activeTab)) await SelectTabAsync(tab);
+        }
+
+        private async void DocTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, "切换标签页", async () =>
+            {
+                if (_suppressTabSelection) return;
+                TabViewItem item = DocTabs.SelectedItem as TabViewItem;
+                DocumentTab tab = item == null ? null : item.Tag as DocumentTab;
+                if (tab == null || ReferenceEquals(tab, _activeTab))
+                {
+                    UpdateTabHeaders();
+                    return;
+                }
+                await SelectTabAsync(tab);
+            });
+        }
+
+        private async void DocTabs_AddTabButtonClick(TabView sender, object args)
+        {
+            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "新建标签页",
+                async () => { await NewTabAsync(); });
+        }
+
+        private async void DocTabs_TabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args)
+        {
+            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, "关闭标签页", async () =>
+            {
+                DocumentTab tab = args.Tab == null ? null : args.Tab.Tag as DocumentTab;
+                if (tab != null) await CloseTabAsync(tab);
+            });
+        }
+
+        private void DocTabs_TabDragCompleted(TabView sender, TabViewTabDragCompletedEventArgs args)
+        {
+            // 拖动重排后立即保存标签顺序。
+            SaveSessionState();
+        }
+
+        private void UpdateTabHeaders()
+        {
+            foreach (DocumentTab tab in _tabs)
+            {
+                if (tab.Item == null) continue;
+                // 活动标签保存实时班级名称，切换后仍能显示正确的标题。
+                if (ReferenceEquals(tab, _activeTab) && _state != null && _state.Class != null)
+                {
+                    tab.ClassName = _state.Class.Name;
+                    tab.ClassId = _state.Class.Id;
+                }
+                tab.Item.Header = BuildTabHeader(tab);
+                // 恢复中的标签用专门 glyph（警告三角 + 时钟组合的 MDL2 无直接对应，用 ⚠ 替代）；
+                // 其余按 PageTag 选 glyph；新建未保存的标签也给一个特殊 glyph。
+                string glyph;
+                if (tab.HasRecovery && !string.IsNullOrEmpty(tab.RecoveryPath) && File.Exists(tab.RecoveryPath))
+                    glyph = "\uE783"; // ErrorBadge / 警告
+                else if (string.IsNullOrEmpty(tab.FilePath))
+                    glyph = "\uE7BA"; // Warning：尚未保存到班级文件
+                else
+                    glyph = PageGlyph(NormalizePageTag(tab.PageTag));
+                if (!(tab.Item.IconSource is FontIconSource icon) || icon.Glyph != glyph)
+                    tab.Item.IconSource = new FontIconSource { Glyph = glyph };
+                ToolTipService.SetToolTip(tab.Item,
+                    (string.IsNullOrEmpty(tab.FilePath) ? "⚠ 尚未保存到班级文件，按 Ctrl+S 保存 · " + tab.DisplayName : tab.FilePath)
+                        + (tab.HasRecovery && File.Exists(tab.RecoveryPath) ? "\n⚠ 有恢复文件，可恢复" : "")
+                        + "\n上次停留：" + PageTitle(NormalizePageTag(tab.PageTag)));
+                AutomationProperties.SetName(tab.Item, "标签页 " + tab.DisplayName);
+            }
+        }
+
+        private UIElement BuildTabHeader(DocumentTab tab)
+        {
+            bool dirty = tab.IsDirty;
+            if (_state != null && ReferenceEquals(tab, _activeTab)) dirty = _state.IsDirty;
+            string text = tab.DisplayName ?? "";
+            if (text.Length > 18) text = text[..17] + "…";
+            StackPanel header = new()
+            {
+                Spacing = 0,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            header.Children.Add(new TextBlock
+            {
+                Text = dirty ? text + " *" : text,
+                FontSize = 12,
+                MaxWidth = 210,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            header.Children.Add(new TextBlock
+            {
+                Text = PageTitle(NormalizePageTag(tab.PageTag)),
+                FontSize = 10,
+                Opacity = 0.65,
+                MaxWidth = 210,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            return header;
+        }
+
+        private static void TryDeleteRecovery(DocumentTab tab)
+        {
+            if (tab == null || string.IsNullOrEmpty(tab.RecoveryPath)) return;
+            try
+            {
+                if (File.Exists(tab.RecoveryPath)) File.Delete(tab.RecoveryPath);
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("TryDeleteRecovery", ex.ToString());
+            }
+        }
+
+        private static void CleanupStaleTabRecovery()
+        {
+            try
+            {
+                if (!Directory.Exists(TabRecoveryDirectory)) return;
+                // 会话里仍引用的恢复文件不能删，即使时间较久（例如软件装上后很久没启动）。
+                HashSet<string> referenced = new(StringComparer.OrdinalIgnoreCase);
+                SessionState session = ReadSessionState();
+                bool hasValidSession = session != null && session.Tabs != null && session.Tabs.Count > 0;
+                if (hasValidSession)
+                {
+                    foreach (SessionTabInfo info in session.Tabs)
+                    {
+                        if (info == null || string.IsNullOrEmpty(info.RecoveryPath)) continue;
+                        try { referenced.Add(Path.GetFullPath(info.RecoveryPath)); }
+                        catch (Exception ex) { CrashLog.Note("CleanupStaleTabRecovery.AddReferenced", ex.ToString()); }
+                    }
+                }
+                // 会话文件缺失/损坏时无法确认哪些恢复文件仍被引用，放宽到 30 天，避免误删唯一可恢复数据。
+                DateTime cutoff = DateTime.Now.AddDays(hasValidSession ? -3 : -30);
+                foreach (string file in Directory.GetFiles(TabRecoveryDirectory, "tab-*.seat"))
+                {
+                    try
+                    {
+                        string full = Path.GetFullPath(file);
+                        if (referenced.Contains(full)) continue;
+                        if (File.GetLastWriteTime(file) < cutoff) File.Delete(file);
+                    }
+                    catch (Exception ex)
+                    {
+                        CrashLog.Note("CleanupStaleTabRecovery.DeleteStale", ex.ToString());
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("CleanupStaleTabRecovery", ex.ToString());
+            }
+        }
+
+        private async void ShowTabContextMenu(DocumentTab tab, TabViewItem item, RightTappedRoutedEventArgs e)
+        {
+            e.Handled = true;
+            await Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                "标签页菜单", async () =>
+            {
+                await ShowTabContextMenuCoreAsync(tab, item, e);
+            });
+        }
+
+        private async Task ShowTabContextMenuCoreAsync(DocumentTab tab, TabViewItem item,
+            RightTappedRoutedEventArgs e)
+        {
+            if (!ReferenceEquals(tab, _activeTab) && !await SelectTabAsync(tab)) return;
+
+            MenuFlyout flyout = new();
+            MenuFlyoutItem save = new() { Text = "保存", KeyboardAcceleratorTextOverride = "Ctrl+S" };
+            save.Click += (_, _) => { SaveCurrent(false); };
+            flyout.Items.Add(save);
+            MenuFlyoutItem saveAs = new() { Text = "另存为…", KeyboardAcceleratorTextOverride = "Ctrl+Shift+S" };
+            saveAs.Click += (_, _) => { SaveCurrent(true); };
+            flyout.Items.Add(saveAs);
+            flyout.Items.Add(new MenuFlyoutSeparator());
+
+            // 标签页直接承载模块切换：从标签页右键即可跳到任意模块，而不必先回导航栏。
+            MenuFlyoutSubItem modules = new() { Text = "打开模块" };
+            string currentTag = NormalizePageTag(tab.PageTag);
+            foreach (string tag in ModuleTags)
+            {
+                string target = tag;
+                MenuFlyoutItem module = new()
+                {
+                    Text = (tag == currentTag ? "● " : "   ") + PageTitle(tag),
+                    Icon = new FontIcon { Glyph = PageGlyph(tag) }
+                };
+                module.Click += (_, _) => { NavigateTo(target); };
+                modules.Items.Add(module);
+            }
+            flyout.Items.Add(modules);
+            flyout.Items.Add(new MenuFlyoutSeparator());
+
+            MenuFlyoutItem copyPath = new()
+            {
+                Text = "复制文件路径",
+                IsEnabled = !string.IsNullOrEmpty(tab.FilePath)
+            };
+            copyPath.Click += (_, _) => { CopyText(tab.FilePath); };
+            flyout.Items.Add(copyPath);
+            MenuFlyoutItem reveal = new()
+            {
+                Text = "在文件夹中显示",
+                IsEnabled = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath)
+            };
+            reveal.Click += (_, _) => { RevealInExplorer(tab.FilePath); };
+            flyout.Items.Add(reveal);
+            MenuFlyoutItem locate = new()
+            {
+                Text = "在班级库中定位",
+                IsEnabled = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath)
+            };
+            locate.Click += (_, _) =>
+            {
+                NavigateTo("library");
+                if (_pages.TryGetValue("library", out FrameworkElement page)
+                    && page is LibraryPage library)
+                    library.FocusFile(tab.FilePath);
+            };
+            flyout.Items.Add(locate);
+            flyout.Items.Add(new MenuFlyoutSeparator());
+
+            MenuFlyoutItem duplicate = new() { Text = "复制为新标签页" };
+            duplicate.Click += async (_, _) =>
+            {
+                await Helpers.DialogHelper.RunGuardedAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "复制标签页", () => DuplicateTabAsync(tab));
+            };
+            flyout.Items.Add(duplicate);
+            MenuFlyoutItem rename = new() { Text = "重命名标签页…" };
+            rename.Click += async (_, _) =>
+            {
+                await Helpers.DialogHelper.RunGuardedAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "重命名标签页", () => RenameTabAsync(tab));
+            };
+            flyout.Items.Add(rename);
+            MenuFlyoutItem resetName = new()
+            {
+                Text = "恢复默认标签名称",
+                IsEnabled = !string.IsNullOrEmpty(tab.DisplayNameOverride)
+            };
+            resetName.Click += (_, _) =>
+            {
+                tab.DisplayNameOverride = null;
+                UpdateTabHeaders();
+                SaveSessionState();
+                _state?.RaiseStatus("已恢复默认标签名称");
+            };
+            flyout.Items.Add(resetName);
+            flyout.Items.Add(new MenuFlyoutSeparator());
+
+            MenuFlyoutItem close = new() { Text = "关闭", KeyboardAcceleratorTextOverride = "Ctrl+W" };
+            close.Click += (_, _) => { CloseTabSafely(tab); };
+            flyout.Items.Add(close);
+            MenuFlyoutItem closeOthers = new()
+            {
+                Text = "关闭其他标签页",
+                IsEnabled = DocTabs.TabItems.Count > 1
+            };
+            closeOthers.Click += async (_, _) =>
+            {
+                await Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "关闭其他标签页", async () =>
+                {
+                    List<DocumentTab> others = [];
+                    foreach (object entry in DocTabs.TabItems)
+                    {
+                        TabViewItem otherItem = entry as TabViewItem;
+                        DocumentTab other = otherItem == null ? null : otherItem.Tag as DocumentTab;
+                        if (other != null && !ReferenceEquals(other, tab)) others.Add(other);
+                    }
+                    foreach (DocumentTab other in others)
+                    {
+                        if (!await CloseTabAsync(other)) break;
+                    }
+                });
+            };
+            flyout.Items.Add(closeOthers);
+            MenuFlyoutItem closeRight = new() { Text = "关闭右侧标签页" };
+            closeRight.Click += async (_, _) =>
+            {
+                await Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "关闭右侧标签页", async () =>
+                {
+                    int start = DocTabs.TabItems.IndexOf(tab.Item);
+                    List<DocumentTab> rightTabs = [];
+                    for (int i = start + 1; i >= 0 && i < DocTabs.TabItems.Count; i++)
+                    {
+                        TabViewItem otherItem = DocTabs.TabItems[i] as TabViewItem;
+                        DocumentTab other = otherItem == null ? null : otherItem.Tag as DocumentTab;
+                        if (other != null) rightTabs.Add(other);
+                    }
+                    foreach (DocumentTab other in rightTabs)
+                    {
+                        if (!await CloseTabAsync(other)) break;
+                    }
+                });
+            };
+            closeRight.IsEnabled = DocTabs.TabItems.IndexOf(tab.Item) >= 0
+                && DocTabs.TabItems.IndexOf(tab.Item) < DocTabs.TabItems.Count - 1;
+            flyout.Items.Add(closeRight);
+            flyout.ShowAt(item, e.GetPosition(item));
+        }
+
+        private async Task RenameTabAsync(DocumentTab tab)
+        {
+            if (!_tabOperationGate.TryEnter(out IDisposable lease)) return;
+            try { await RenameTabCoreAsync(tab); }
+            finally { lease?.Dispose(); }
+        }
+
+        private async Task RenameTabCoreAsync(DocumentTab tab)
+        {
+            if (tab == null || DocTabs == null) return;
+            string current = tab.DisplayName ?? "";
+            string name = await DialogHelper.InputAsync(DocTabs.XamlRoot, "重命名标签页",
+                "只改变标签显示名称，不会修改班级名称或文件名。留空可恢复默认名称。", current);
+            if (name == null) return;
+            tab.DisplayNameOverride = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+            UpdateTabHeaders();
+            SaveSessionState();
+            _state?.RaiseStatus("已重命名标签页：" + tab.DisplayName);
+        }
+
+        private async Task DuplicateTabAsync(DocumentTab tab)
+        {
+            if (!_tabOperationGate.TryEnter(out IDisposable lease))
+            {
+                _state?.RaiseStatus("另一个标签页操作正在进行，请稍候再复制标签页");
+                return;
+            }
+            try { await DuplicateTabCoreAsync(tab); }
+            finally { lease?.Dispose(); }
+        }
+
+        private async Task DuplicateTabCoreAsync(DocumentTab tab)
+        {
+            if (tab == null || _state.IsArranging) return;
+            if (!await ConfirmRuleDraftBeforeLeaveAsync()) return;
+            if (ReferenceEquals(tab, _activeTab) && !PersistActiveTab()) return;
+            string source = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath)
+                ? tab.FilePath
+                : (tab.HasRecovery && File.Exists(tab.RecoveryPath) ? tab.RecoveryPath : null);
+            if (string.IsNullOrEmpty(source))
+            {
+                _state.RaiseStatus("该标签页内容尚未暂存，无法复制");
+                return;
+            }
+            try
+            {
+                ClassGroup copy = ClassFileService.Load(source);
+                // 复制出的标签是独立文档：生成新的 Class Id，避免与原文件共享身份导致
+                // 自动保存恢复或后续另存时串到原班级。
+                copy.Id = DocumentIdentity.CreateNewId();
+                DocumentTab previous = _activeTab;
+                DocumentTab newTab = CreateTab(null, null);
+                _suppressTabSelection = true;
+                try { DocTabs.SelectedItem = newTab.Item; }
+                finally { _suppressTabSelection = false; }
+                _activeTab = newTab;
+                _state.AutoSaveTabId = newTab.Id;
+                bool applied = false;
+                try { applied = _state.SetClass(copy, null); }
+                catch (Exception ex) { CrashLog.Note("DuplicateTab.SetClass", ex.ToString()); }
+                if (!applied)
+                {
+                    // 载入失败（例如期间开始了自动排座）时回滚新标签，避免活动标签与文档状态分裂。
+                    _activeTab = previous;
+                    _state.AutoSaveTabId = previous?.Id;
+                    RestoreTabSelection(previous);
+                    _tabs.Remove(newTab);
+                    DocTabs.TabItems.Remove(newTab.Item);
+                    UpdateTabHeaders();
+                    _state.RaiseStatus("复制标签页失败：无法载入复制出的班级");
+                    return;
+                }
+                newTab.ClassId = copy.Id;
+                newTab.ClassName = copy.Name;
+                try
+                {
+                    if (ClassFileService.Save(copy, newTab.RecoveryPath)) newTab.HasRecovery = true;
+                }
+                catch (Exception ex) { CrashLog.Note("DuplicateTab", ex.ToString()); }
+                UpdateTabHeaders();
+                UpdateStatus();
+                SaveSessionState();
+                _state.RaiseStatus("已复制到新标签页：" + newTab.DisplayName);
+            }
+            catch (Exception ex)
+            {
+                _state.RaiseStatus("复制标签页失败：" + ex.Message);
+            }
+        }
+
+        private void CopyText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (Helpers.ClipboardHelper.SetText(text))
+                _state.RaiseStatus("已复制到剪贴板");
+            else
+                _state.RaiseStatus("复制失败：无法访问剪贴板");
+        }
+
+        private void RevealInExplorer(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+                Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"")
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                ShowStartupInfo("无法打开文件夹：" + ex.Message);
+            }
+        }
+
+        #endregion
+
+        #region 状态与事件
+
+        private DispatcherTimer _statusClearTimer;
+
+        private void OnStatusMessage(string text)
+        {
+            StatusText.Text = text ?? "";
+            if (_statusClearTimer == null)
+            {
+                _statusClearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+                _statusClearTimer.Tick += (_, _) =>
+                {
+                    _statusClearTimer.Stop();
+                    StatusText.Text = "";
+                };
+            }
+            _statusClearTimer.Stop();
+            // 操作反馈只在状态栏停留片刻，避免旧提示长期占据空间。
+            if (!string.IsNullOrEmpty(text)) _statusClearTimer.Start();
+        }
+
+        private void OnSeatingChanged()
+        {
+            UpdateStatus();
+        }
+
+        private void OnClassChanged()
+        {
+            UpdateStatus();
+            // 班级名称等元数据变化后立即刷新标签页标题，保持与班级名称一致。
+            UpdateTabHeaders();
+        }
+
+        private void OnSettingsChanged()
+        {
+            if (_state == null) return;
+            UpdateStatus();
+            UpdateTabHeaders();
+            // 主题切换等视觉设置需要立即生效（RaiseSeatingChanged 已覆盖座位图重建，
+            // 这里处理顶栏、标签页等 MainWindow 自己的 UI）。
+            try { ApplyThemeMode(_state.Settings); } catch { }
+        }
+
+        private void OnAutoSaveStateChanged()
+        {
+            UpdateAutoSaveStatus();
+            if (_activeTab == null || _state.LastAutoSaveError != null || !_state.LastAutoSaveTime.HasValue) return;
+            _state.AutoSaveTabId = _activeTab.Id;
+            if (string.Equals(_autoSaveTabId, _activeTab.Id, StringComparison.Ordinal)) return;
+            _autoSaveTabId = _activeTab.Id;
+            SaveSessionState();
+        }
+
+        private void UpdateAutoSaveStatus()
+        {
+            if (_state == null) return;
+            if (_state.LastAutoSaveError != null)
+            {
+                AutoSaveText.Text = "自动保存失败";
+                AutoSaveText.Foreground = new SolidColorBrush(Color.FromArgb(255, 196, 43, 28));
+                ToolTipService.SetToolTip(AutoSaveText,
+                    "自动保存失败：" + _state.LastAutoSaveError + "\n保存位置：" + _state.AutoSavePath);
+            }
+            else if (!_state.Settings.AutoSaveEnabled)
+            {
+                AutoSaveText.Text = "自动保存已暂停";
+                AutoSaveText.ClearValue(TextBlock.ForegroundProperty);
+                ToolTipService.SetToolTip(AutoSaveText,
+                    "实时自动保存已关闭，可在“设置 · 自动保存”中重新启用。\n保存位置：" + _state.AutoSavePath);
+            }
+            else if (_state.LastAutoSaveTime.HasValue)
+            {
+                AutoSaveText.Text = "已自动保存 " + _state.LastAutoSaveTime.Value.ToString("HH:mm:ss");
+                AutoSaveText.ClearValue(TextBlock.ForegroundProperty);
+                ToolTipService.SetToolTip(AutoSaveText, "保存位置：" + _state.AutoSavePath);
+            }
+            else
+            {
+                AutoSaveText.Text = "";
+                AutoSaveText.ClearValue(TextBlock.ForegroundProperty);
+                ToolTipService.SetToolTip(AutoSaveText, "保存位置：" + _state.AutoSavePath);
+            }
+        }
+
+        private void UpdateStatus()
+        {
+            if (_state == null || _state.Class == null) return;
+            ClassGroup cls = _state.Class;
+            StatusClassText.Text = "班级：" + (string.IsNullOrEmpty(cls.Name) ? "未命名班级" : cls.Name);
+            StatusStudentText.Text = "学生：" + cls.Students.Count;
+            if (cls.Classroom != null)
+            {
+                int seated = 0;
+                Classroom room = cls.Classroom;
+                for (int r = 0; r < room.Rows; r++)
+                    for (int c = 0; c < room.Columns; c++)
+                        if (room.Seats[r, c].Student != null) seated++;
+                StatusSeatText.Text = "座位：" + seated + "/" + room.GetActiveSeatCount();
+            }
+            BtnUndo.IsEnabled = _state.CanUndo && !_isBusy;
+            BtnRedo.IsEnabled = _state.CanRedo && !_isBusy;
+            string undoName = _state.NextUndoName;
+            string redoName = _state.NextRedoName;
+            ToolTipService.SetToolTip(BtnUndo, _state.CanUndo && !string.IsNullOrEmpty(undoName)
+                ? "撤销：" + undoName + " (Ctrl+Z)"
+                : "撤销 (Ctrl+Z)");
+            ToolTipService.SetToolTip(BtnRedo, _state.CanRedo && !string.IsNullOrEmpty(redoName)
+                ? "重做：" + redoName + " (Ctrl+Y)"
+                : "重做 (Ctrl+Y)");
+            string dirty = _state.IsDirty ? " *" : "";
+            Title = "班级排座系统" + dirty;
+            DirtyDot.Visibility = _state.IsDirty ? Visibility.Visible : Visibility.Collapsed;
+            ToolTipService.SetToolTip(BtnSave, _state.IsDirty
+                ? "保存当前班级（有未保存修改）(Ctrl+S)"
+                : "保存班级 (Ctrl+S)");
+            UpdateNavHeader(_currentPageTag);
+            UpdateTabHeaders();
+        }
+
+        #endregion
+
+        #region 快捷键 / 拖放 / 关闭
+
+        private void AddKeyboardAccelerators()
+        {
+            AddAccelerator(VirtualKey.N, VirtualKeyModifiers.Control, () => { BtnNew_Click(null, null); });
+            AddAccelerator(VirtualKey.O, VirtualKeyModifiers.Control, () => { BtnOpen_Click(null, null); });
+            AddAccelerator(VirtualKey.S, VirtualKeyModifiers.Control, () => { SaveCurrent(false); });
+            AddAccelerator(VirtualKey.S, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+                () => { BtnSaveAs_Click(null, null); });
+            AddAccelerator(VirtualKey.R, VirtualKeyModifiers.Control, () => { BtnRecent_Click(null, null); });
+            AddAccelerator(VirtualKey.P, VirtualKeyModifiers.Control, () => { BtnPrint_Click(null, null); });
+            AddAccelerator(VirtualKey.F, VirtualKeyModifiers.Control, FocusCurrentSearch);
+            AddAccelerator(VirtualKey.F2, VirtualKeyModifiers.None, EditSelectedStudent, true);
+            AddAccelerator(VirtualKey.Delete, VirtualKeyModifiers.None, DeleteSelectedStudent, true);
+            AddAccelerator(VirtualKey.Escape, VirtualKeyModifiers.None, HandleEscapeShortcut);
+            AddAccelerator(VirtualKey.Number1, VirtualKeyModifiers.Control, () => NavigateTo("seating"));
+            AddAccelerator(VirtualKey.Number2, VirtualKeyModifiers.Control, () => NavigateTo("students"));
+            AddAccelerator(VirtualKey.Number3, VirtualKeyModifiers.Control, () => NavigateTo("classroom"));
+            AddAccelerator(VirtualKey.Number4, VirtualKeyModifiers.Control, () => NavigateTo("rules"));
+            AddAccelerator(VirtualKey.Number5, VirtualKeyModifiers.Control, () => NavigateTo("stats"));
+            AddAccelerator(VirtualKey.Number6, VirtualKeyModifiers.Control, () => NavigateTo("settings"));
+            AddAccelerator(VirtualKey.Number7, VirtualKeyModifiers.Control, () => NavigateTo("library"));
+            AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () => { _state.Undo(); }, true);
+            AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () => { _state.Redo(); }, true);
+            AddAccelerator(VirtualKey.F5, VirtualKeyModifiers.None, () => { BtnArrange_Click(null, null); }, true);
+            AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control, () =>
+            {
+                _ = Helpers.DialogHelper.RunGuardedAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "新建标签页", async () => { await NewTabAsync(); });
+            });
+            AddAccelerator(VirtualKey.W, VirtualKeyModifiers.Control, () => { CloseActiveTab(); });
+            AddAccelerator(VirtualKey.Tab, VirtualKeyModifiers.Control, () =>
+            {
+                _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "切换标签页", async () => { await CycleTabAsync(1); });
+            });
+            AddAccelerator(VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () =>
+            {
+                _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "切换标签页", async () => { await CycleTabAsync(-1); });
+            });
+        }
+
+        private void FocusCurrentSearch()
+        {
+            if (!_pages.TryGetValue(_currentPageTag, out FrameworkElement page)) return;
+            switch (page)
+            {
+                case StudentsPage students: students.FocusSearch(); break;
+                case RulesPage rules: rules.FocusSearch(); break;
+                case SettingsPage settings: settings.FocusSearch(); break;
+                case SeatingPage seating: seating.FocusSearch(); break;
+            }
+        }
+
+        private void EditSelectedStudent()
+        {
+            if (_currentPageTag != "students") return;
+            if (_pages.TryGetValue("students", out FrameworkElement page) && page is StudentsPage students)
+                _ = students.EditSelectedForShortcut();
+        }
+
+        private void DeleteSelectedStudent()
+        {
+            if (_currentPageTag != "students") return;
+            if (_pages.TryGetValue("students", out FrameworkElement page) && page is StudentsPage students)
+                _ = students.DeleteSelectedForShortcut();
+        }
+
+        private void HandleEscapeShortcut()
+        {
+            if (_presentation != null && _presentation.IsActive)
+            {
+                _presentation.Exit();
+                return;
+            }
+            StartupInfo.IsOpen = false;
+        }
+
+        private bool IsTextInputFocused()
+        {
+            try
+            {
+                DependencyObject current = FocusManager.GetFocusedElement(this.Content.XamlRoot) as DependencyObject;
+                while (current != null)
+                {
+                    if (current is TextBox || current is PasswordBox || current is RichEditBox
+                        || current is AutoSuggestBox || current is NumberBox)
+                        return true;
+                    if (current is ComboBox combo && combo.IsEditable) return true;
+                    current = VisualTreeHelper.GetParent(current);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+            return false;
+        }
+
+        private void AddAccelerator(VirtualKey key, VirtualKeyModifiers modifiers, Action action,
+            bool skipInTextInput = false)
+        {
+            KeyboardAccelerator acc = new()
+            {
+                Key = key,
+                Modifiers = modifiers
+            };
+            acc.Invoked += (KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) =>
+            {
+                // 文本框里 Ctrl+Z / Ctrl+Y 应交给文本自身处理，不能撤销整个座位表。
+                if (skipInTextInput && IsTextInputFocused()) return;
+                args.Handled = true;
+                action();
+            };
+            RootGrid.KeyboardAccelerators.Add(acc);
+        }
+
+        private void RootGrid_DragOver(object sender, DragEventArgs e)
+        {
+            if (e.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                e.AcceptedOperation = DataPackageOperation.Copy;
+                e.DragUIOverride.Caption = "打开班级文件";
+            }
+        }
+
+        private async void RootGrid_Drop(object sender, DragEventArgs e)
+        {
+            await Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                "打开拖入的班级文件", async () =>
+            {
+                if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+                List<string> seats = [];
+                List<string> ignored = [];
+                try
+                {
+                    IReadOnlyList<Windows.Storage.IStorageItem> items = await e.DataView.GetStorageItemsAsync();
+                    foreach (Windows.Storage.IStorageItem item in items)
+                    {
+                        if (item == null) continue;
+                        if (item is Windows.Storage.StorageFolder)
+                        {
+                            ignored.Add("文件夹“" + item.Name + "”");
+                            continue;
+                        }
+                        Windows.Storage.StorageFile file = item as Windows.Storage.StorageFile;
+                        if (file == null)
+                        {
+                            ignored.Add(item.Name);
+                            continue;
+                        }
+                        if (file.Name.EndsWith(".seat", StringComparison.OrdinalIgnoreCase)) seats.Add(file.Path);
+                        else ignored.Add(file.Name);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShowStartupInfo("读取拖入内容失败：" + ex.Message);
+                    return;
+                }
+
+                foreach (string path in seats)
+                {
+                    if (!await OpenFileAsync(path)) break;
+                }
+
+                if (ignored.Count > 0)
+                {
+                    StringBuilder sb = new();
+                    sb.Append(seats.Count > 0 ? "已忽略 " + ignored.Count + " 个非 .seat 项：" : "仅支持拖入 .seat 班级文件：");
+                    for (int i = 0; i < ignored.Count && i < 5; i++)
+                        sb.Append(i == 0 ? "" : "、").Append(ignored[i]);
+                    if (ignored.Count > 5) sb.Append(" 等");
+                    ShowStartupInfo(sb.ToString());
+                }
+            });
+        }
+
+        private bool _closePromptPending;
+
+        private void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+        {
+            if (_closingConfirmed) return;
+            if (_state.IsArranging)
+            {
+                // 允许退出时取消正在进行的排座，而不是强制用户等待长计算结束。
+                _state.CancelArrange();
+            }
+            // 演示模式会改窗口边框/尺寸，关闭前先恢复，避免保存到异常的窗口状态。
+            if (_presentation != null && _presentation.IsActive) _presentation.Exit();
+            // 规则编辑器中尚未点击“应用”的草稿不在文档模型里，退出前必须像关闭标签页一样让用户选择；
+            // 已保存文档的未保存修改由 SaveExitState 自动落盘（或写恢复副本），不在此处重复打断。
+            if (_closePromptPending)
+            {
+                args.Cancel = true;
+                return;
+            }
+            if (HasUnsavedRuleDraft())
+            {
+                args.Cancel = true;
+                _closePromptPending = true;
+                DispatcherQueue.TryEnqueue(async () =>
+                {
+                    bool canClose = false;
+                    try
+                    {
+                        canClose = await ConfirmRuleDraftBeforeLeaveAsync();
+                        if (canClose && HasUnsavedRuleDraft())
+                        {
+                            _state.RaiseStatus("规则草稿尚未保存，已取消退出");
+                            canClose = false;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _state.RaiseStatus("关闭前确认规则草稿失败，已取消退出：" + ex.Message);
+                        canClose = false;
+                    }
+                    finally
+                    {
+                        _closePromptPending = false;
+                    }
+                    if (canClose) this.Close();
+                });
+                return;
+            }
+            _closingConfirmed = true;
+            if (!SaveExitState())
+            {
+                // 保存失败时取消退出，保留异常标记，避免下次启动误以为数据已完整落盘。
+                _closingConfirmed = false;
+                args.Cancel = true;
+                return;
+            }
+            CrashGuard.MarkCleanExit();
+        }
+
+        private bool HasUnsavedRuleDraft()
+        {
+            return _pages.TryGetValue("rules", out FrameworkElement page)
+                && page is RulesPage rules && rules.HasUnsavedDraft;
+        }
+
+        private bool SaveExitState()
+        {
+            try
+            {
+                if (!PersistActiveTab()) return false;
+                if (!SaveSessionState())
+                {
+                    ShowStartupInfo("退出前保存标签会话失败，已取消退出。请检查数据目录写入权限。");
+                    return false;
+                }
+                // 退出时强制写一次：关闭前已取消正在进行的排座，IsArranging 可能还没复位，
+                // 非 force 的 FlushAutoSave 会因“排座中”返回 false，导致无法退出。
+                if (_state.Class != null && !_state.FlushAutoSave(true))
+                {
+                    ShowStartupInfo("退出前自动保存失败，已取消退出："
+                        + (_state.LastAutoSaveError ?? "无法写入自动保存文件"));
+                    return false;
+                }
+                if (!SaveSessionState())
+                {
+                    ShowStartupInfo("退出前更新自动保存标签身份失败，已取消退出。");
+                    return false;
+                }
+                if (!string.IsNullOrEmpty(_state.FilePath))
+                    _state.Settings.LastClassFile = _state.FilePath;
+                SaveWindowBounds();
+                if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
+                {
+                    ShowStartupInfo("退出前保存设置失败：" + (error ?? "无法写入配置文件"));
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ShowStartupInfo("退出前保存失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        private void MainWindow_Closed(object sender, WindowEventArgs args)
+        {
+            // 正常关闭已由 AppWindow_Closing 处理；这里只兜底保存。
+            if (_closingConfirmed) return;
+            _closingConfirmed = true;
+            if (SaveExitState()) CrashGuard.MarkCleanExit();
+        }
+
+        #endregion
+    }
+}

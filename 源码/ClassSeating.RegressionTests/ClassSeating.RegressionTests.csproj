@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <DefineConstants>$(DefineConstants);WINUI</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\ClassSeating\Models\*.cs" Exclude="..\ClassSeating\Models\AppSettings.cs" Link="Models\%(Filename)%(Extension)" />
+    <Compile Include="..\ClassSeating\Services\ClassFileService.cs" Link="Services\ClassFileService.cs" />
+    <Compile Include="..\ClassSeating\Services\RuleEngine.cs" Link="Services\RuleEngine.cs" />
+    <Compile Include="..\ClassSeating\Services\RuleEvaluationCache.cs" Link="Services\RuleEvaluationCache.cs" />
+    <Compile Include="..\ClassSeating\Services\ParetoPopulation.cs" Link="Services\ParetoPopulation.cs" />
+    <Compile Include="..\ClassSeating\Services\GeneticSeatingSearch.cs" Link="Services\GeneticSeatingSearch.cs" />
+    <Compile Include="..\ClassSeating\Services\SeatingSolver.cs" Link="Services\SeatingSolver.cs" />
+    <Compile Include="..\ClassSeating\Services\SolutionSpaceEstimator.cs" Link="Services\SolutionSpaceEstimator.cs" />
+    <Compile Include="..\WinUI\Helpers\RulePresets.cs" Link="Helpers\RulePresets.cs" />
+    <Compile Include="..\WinUI\Helpers\StudentImportParser.cs" Link="Helpers\StudentImportParser.cs" />
+    <Compile Include="..\WinUI\Helpers\CrossClassClipboard.cs" Link="Helpers\CrossClassClipboard.cs" />
+    <Compile Include="..\WinUI\Helpers\SeatingReportHtml.cs" Link="Helpers\SeatingReportHtml.cs" />
+    <Compile Include="..\WinUI\Helpers\SeatingDiagnosis.cs" Link="Helpers\SeatingDiagnosis.cs" />
+    <Compile Include="..\WinUI\Helpers\SeatingSnapshotQuery.cs" Link="Helpers\SeatingSnapshotQuery.cs" />
+    <Compile Include="..\WinUI\Helpers\StudentSortHelper.cs" Link="Helpers\StudentSortHelper.cs" />
+    <Compile Include="..\WinUI\Helpers\StudentFieldCopier.cs" Link="Helpers\StudentFieldCopier.cs" />
+    <Compile Include="..\WinUI\Helpers\StudentImportPlanner.cs" Link="Helpers\StudentImportPlanner.cs" />
+    <Compile Include="..\WinUI\Helpers\CrashLog.cs" Link="Helpers\CrashLog.cs" />
+    <Compile Include="..\WinUI\Helpers\AtomicFile.cs" Link="Helpers\AtomicFile.cs" />
+    <Compile Include="..\WinUI\Helpers\UndoSavePoint.cs" Link="Helpers\UndoSavePoint.cs" />
+    <Compile Include="..\WinUI\Helpers\PageRefreshGate.cs" Link="Helpers\PageRefreshGate.cs" />
+    <Compile Include="..\WinUI\Helpers\AsyncOperationGate.cs" Link="Helpers\AsyncOperationGate.cs" />
+    <Compile Include="..\WinUI\Helpers\AutoSaveProvenance.cs" Link="Helpers\AutoSaveProvenance.cs" />
+    <Compile Include="..\WinUI\Helpers\LiveReferenceResolver.cs" Link="Helpers\LiveReferenceResolver.cs" />
+    <Compile Include="..\WinUI\Helpers\ExportBudget.cs" Link="Helpers\ExportBudget.cs" />
+    <Compile Include="..\WinUI\Helpers\ResultHistoryPolicy.cs" Link="Helpers\ResultHistoryPolicy.cs" />
+    <Compile Include="..\WinUI\Helpers\SeatViewportWindow.cs" Link="Helpers\SeatViewportWindow.cs" />
+    <Compile Include="..\WinUI\Helpers\LaunchArgumentHelper.cs" Link="Helpers\LaunchArgumentHelper.cs" />
+    <Compile Include="..\WinUI\Helpers\ClipboardText.cs" Link="Helpers\ClipboardText.cs" />
+    <Compile Include="..\WinUI\Helpers\RulePresetApplicator.cs" Link="Helpers\RulePresetApplicator.cs" />
+    <Compile Include="..\WinUI\Services\ClassLibraryService.cs" Link="Services\ClassLibraryService.cs" />
+    <Compile Include="..\WinUI\Services\FairnessAnalyzer.cs" Link="Services\FairnessAnalyzer.cs" />
+    <Compile Include="..\WinUI\Services\FairnessModels.cs" Link="Services\FairnessModels.cs" />
+  </ItemGroup>
+</Project>

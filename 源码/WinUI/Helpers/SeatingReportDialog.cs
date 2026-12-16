@@ -1,0 +1,376 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+using ClassSeating.Models;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+
+namespace ClassSeating.WinUI.Helpers
+{
+    /// <summary>
+    /// 排座报告对话框：摘要、违规（可定位）、诊断、预检提示，支持导出 HTML 与复制。
+    /// </summary>
+    public static class SeatingReportDialog
+    {
+        public static async Task ShowAsync(XamlRoot root, IntPtr hwnd, SeatingResult result,
+            ClassGroup cls, bool timedOut, Action<int, int> locate, Action<string> status)
+        {
+            if (result == null) return;
+            List<string> diagnosis = SeatingDiagnosis.Build(result, cls, timedOut);
+            List<RuleViolation> violations = SeatingReportHtml.OrderedViolations(result);
+            ContentDialog owner = null;
+
+            StackPanel panel = new()
+            {
+                Spacing = 10,
+                Width = 680
+            };
+
+            panel.Children.Add(MakeText(result.GetSummary(), 13, true));
+            panel.Children.Add(MakeText((result.Message ?? "") + " · "
+                + (result.UsedHistory ? "已参考历史快照" : "无可用历史快照")
+                + " · 迭代 " + result.Iterations + " 次", 12, false));
+            panel.Children.Add(MakeSectionTitle("求解指标与目标分层"));
+            panel.Children.Add(MakeText(GetSearchSettingsText(result), 12, false));
+            panel.Children.Add(MakeText(GetSearchMetricsText(result), 12, false));
+            panel.Children.Add(MakeText("评估次数：" + result.Evaluations
+                + " · 全量评估：" + result.FullEvaluations
+                + " · 增量评估：" + result.IncrementalEvaluations
+                + " · 重启：" + result.RestartCount
+                + " · 重热：" + result.ReheatingCount, 12, false));
+            foreach (RulePriority priority in PriorityOrder)
+            {
+                ObjectiveLevelSummary level = FindObjectiveLevel(result, priority);
+                panel.Children.Add(MakeBullet(PriorityLabel(priority) + "：未满足 " + level.UnmetCount
+                    + " · 偏差总和 " + FormatMetric(level.DeviationSum)
+                    + " · 最坏偏差 " + FormatMetric(level.WorstDeviation), false));
+            }
+
+            List<RuleAnalysis> graded = [];
+            if (result.RuleAnalyses != null)
+                foreach (RuleAnalysis analysis in result.RuleAnalyses)
+                    if (analysis != null && analysis.IsGraded) graded.Add(analysis);
+            if (graded.Count > 0)
+            {
+                panel.Children.Add(MakeSectionTitle("宽泛规则满足程度"));
+                foreach (RuleAnalysis analysis in graded)
+                {
+                    string text = (analysis.Description ?? "") + "：满足程度 "
+                        + analysis.SatisfactionPercentage.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+                    string metric = analysis.GetMetricText();
+                    if (!string.IsNullOrEmpty(metric)) text += "（" + metric + "）";
+                    if (!string.IsNullOrEmpty(analysis.Explanation)) text += " · " + analysis.Explanation;
+                    panel.Children.Add(MakeBullet(text, false));
+                }
+            }
+
+            if (diagnosis.Count > 0)
+            {
+                panel.Children.Add(MakeSectionTitle("诊断"));
+                foreach (string item in diagnosis)
+                    panel.Children.Add(MakeBullet(item, true));
+            }
+
+            panel.Children.Add(MakeSectionTitle("未满足的规则（" + violations.Count + "）"));
+            if (violations.Count == 0)
+            {
+                panel.Children.Add(MakeText("没有未满足的规则。", 12, false));
+            }
+            else
+            {
+                int shown = 0;
+                foreach (RuleViolation v in violations)
+                {
+                    Border card = new()
+                    {
+                        CornerRadius = new CornerRadius(6),
+                        BorderThickness = new Thickness(1),
+                        BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 210, 210, 210)),
+                        Padding = new Thickness(10, 8, 10, 8)
+                    };
+                    StackPanel stack = new()
+                    {
+                        Spacing = 3
+                    };
+
+                    Grid head = new() { ColumnSpacing = 6 };
+                    head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    TextBlock title = MakeText((v.IsHard ? "【硬】" : "【软】") + (v.Description ?? ""),
+                        13, true);
+                    Grid.SetColumn(title, 0);
+                    head.Children.Add(title);
+                    if (v.Seats != null && v.Seats.Count > 0 && locate != null)
+                    {
+                        SeatRef first = v.Seats[0];
+                        HyperlinkButton go = new()
+                        {
+                            Content = "定位",
+                            HorizontalAlignment = HorizontalAlignment.Right,
+                            VerticalAlignment = VerticalAlignment.Top,
+                            Padding = new Thickness(6, 0, 0, 0)
+                        };
+                        go.Click += (_, _) =>
+                        {
+                            owner?.Hide();
+                            // 先关闭对话框再切换页面定位，避免对话框打开时同步导航导致重入。
+                            Microsoft.UI.Dispatching.DispatcherQueue queue =
+                                Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+                            if (queue != null) queue.TryEnqueue(() => { locate(first.Row, first.Column); });
+                            else locate(first.Row, first.Column);
+                        };
+                        Grid.SetColumn(go, 1);
+                        head.Children.Add(go);
+                    }
+                    stack.Children.Add(head);
+
+                    string detail = "罚分 " + v.Penalty.ToString("0", CultureInfo.InvariantCulture) + " · 满足程度 "
+                        + v.SatisfactionPercentage.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+                    if (!string.IsNullOrEmpty(v.Reason)) detail += " · " + v.Reason;
+                    stack.Children.Add(MakeText(detail, 11, false));
+
+                    string seats = DescribeSeats(v, cls);
+                    if (!string.IsNullOrEmpty(seats))
+                        stack.Children.Add(MakeText(seats, 11, false));
+
+                    card.Child = stack;
+                    panel.Children.Add(card);
+                    shown++;
+                    if (shown >= 80)
+                    {
+                        panel.Children.Add(MakeText("… 其余违规请导出报告查看。", 11, false));
+                        break;
+                    }
+                }
+            }
+
+            if (result.PreflightMessages != null && result.PreflightMessages.Count > 0)
+            {
+                panel.Children.Add(MakeSectionTitle("预检提示"));
+                foreach (string item in result.PreflightMessages)
+                    panel.Children.Add(MakeBullet(item, false));
+            }
+
+            if (result.SkipStats != null && result.SkipStats.Count > 0)
+            {
+                panel.Children.Add(MakeSectionTitle("字段缺失（自动跳过）"));
+                panel.Children.Add(MakeText("以下学生因关键字段未填或缺省值，已自动跳过对应规则约束，自由排座：", 11, false));
+                foreach (var kv in result.SkipStats)
+                    panel.Children.Add(MakeBullet(kv.Key + "：跳过 " + kv.Value + " 名学生", false));
+            }
+
+            ScrollViewer scroll = new()
+            {
+                Content = panel,
+                MaxHeight = 540,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+
+            ContentDialog dialog = new()
+            {
+                XamlRoot = root,
+                Title = "排座报告",
+                Content = scroll,
+                PrimaryButtonText = "导出 HTML",
+                SecondaryButtonText = "复制报告",
+                CloseButtonText = "关闭",
+                DefaultButton = ContentDialogButton.Close
+            };
+            owner = dialog;
+
+            ContentDialogResult r = await DialogHelper.ShowAsync(dialog);
+            if (r == ContentDialogResult.Primary)
+            {
+                string html = BuildHtml(result, cls, diagnosis);
+                FileDialogResult picked = FileDialogHelper.SaveTextFile(hwnd,
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    "排座报告.html", "HTML 报告 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0\0", "html");
+                if (!picked.Ok)
+                {
+                    if (!picked.Canceled && status != null)
+                        status("打开导出对话框失败：" + picked.Error);
+                    return;
+                }
+                string path = picked.Path;
+                if (!string.IsNullOrEmpty(path))
+                {
+                    try
+                    {
+                        // 报告导出目标由用户选择，不应在用户目录留下 .bak 旧版本副本。
+                        AtomicFile.WriteAllText(path, html, new UTF8Encoding(true), createBackup: false);
+                        status?.Invoke("排座报告已导出：" + path);
+                    }
+                    catch (Exception ex)
+                    {
+                        status?.Invoke("导出报告失败：" + ex.Message);
+                    }
+                }
+            }
+            else if (r == ContentDialogResult.Secondary)
+            {
+                if (ClipboardHelper.SetText(BuildPlainText(result, cls, diagnosis)))
+                {
+                    status?.Invoke("排座报告已复制到剪贴板");
+                }
+                else status?.Invoke("复制报告失败：无法访问剪贴板");
+            }
+        }
+
+        private static readonly RulePriority[] PriorityOrder =
+        [
+            RulePriority.Hard, RulePriority.High, RulePriority.Medium, RulePriority.Low
+        ];
+
+        private static ObjectiveLevelSummary FindObjectiveLevel(SeatingResult result, RulePriority priority)
+        {
+            List<ObjectiveLevelSummary> levels = result.BestObjective?.Levels ?? result.ObjectiveLevels;
+            if (levels != null)
+            {
+                foreach (ObjectiveLevelSummary level in levels)
+                    if (level != null && level.Priority == priority) return level;
+            }
+            return new ObjectiveLevelSummary { Priority = priority };
+        }
+
+        private static string PriorityLabel(RulePriority priority)
+        {
+            return priority switch
+            {
+                RulePriority.Hard => "Hard",
+                RulePriority.High => "High",
+                RulePriority.Medium => "Medium",
+                _ => "Low"
+            };
+        }
+
+        private static string FormatMetric(double value)
+        {
+            return double.IsNaN(value) || double.IsInfinity(value)
+                ? "—" : value.ToString("0.###", CultureInfo.InvariantCulture);
+        }
+
+        private static string GetSearchSettingsText(SeatingResult result)
+        {
+            return "遗传算法：" + (result.UsedGeneticAlgorithm ? "开启" : "关闭")
+                + " · Pareto 种群：" + (result.UsedParetoPopulation ? "开启" : "关闭")
+                + " · 随机程度：" + Math.Clamp(result.Randomness, 0, 100)
+                + " · 偏差容差：0.001";
+        }
+
+        private static string GetSearchMetricsText(SeatingResult result)
+        {
+            return "GA 代数：" + result.GaGenerations
+                + " · GA 评估：" + result.GaEvaluations
+                + " · GA 改进：" + result.GaImprovements
+                + " · Pareto 峰值：" + result.ParetoPeak
+                + " · LNS：" + result.LnsAttempts + " 次/" + result.LnsImprovements + " 改进/"
+                + result.LnsRulesTargeted + " 规则";
+        }
+
+        private static string BuildHtml(SeatingResult result, ClassGroup cls, List<string> diagnosis)
+        {
+            string html = SeatingReportHtml.BuildHtml(result, cls, diagnosis);
+            StringBuilder section = new();
+            section.AppendLine("<h2>求解指标与目标分层</h2>");
+            section.AppendLine("<p>" + GetSearchSettingsText(result) + "</p>");
+            section.AppendLine("<p>" + GetSearchMetricsText(result) + "</p>");
+            section.AppendLine("<table><thead><tr><th>优先级</th><th>未满足数</th><th>偏差总和</th><th>最坏偏差</th></tr></thead><tbody>");
+            foreach (RulePriority priority in PriorityOrder)
+            {
+                ObjectiveLevelSummary level = FindObjectiveLevel(result, priority);
+                section.AppendLine("<tr><td>" + PriorityLabel(priority) + "</td><td>"
+                    + level.UnmetCount + "</td><td>" + FormatMetric(level.DeviationSum)
+                    + "</td><td>" + FormatMetric(level.WorstDeviation) + "</td></tr>");
+            }
+            section.AppendLine("</tbody></table>");
+            section.AppendLine("<p>评估次数：" + result.Evaluations
+                + " · 全量评估：" + result.FullEvaluations
+                + " · 增量评估：" + result.IncrementalEvaluations
+                + " · 重启：" + result.RestartCount
+                + " · 重热：" + result.ReheatingCount + "</p>");
+            int bodyEnd = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
+            return bodyEnd >= 0
+                ? html.Insert(bodyEnd, section.ToString())
+                : html + section.ToString();
+        }
+
+        private static string BuildPlainText(SeatingResult result, ClassGroup cls, List<string> diagnosis)
+        {
+            StringBuilder sb = new(SeatingReportHtml.BuildPlainText(result, cls, diagnosis));
+            sb.AppendLine();
+            sb.AppendLine("【求解指标与目标分层】");
+            sb.AppendLine(GetSearchSettingsText(result));
+            sb.AppendLine(GetSearchMetricsText(result));
+            foreach (RulePriority priority in PriorityOrder)
+            {
+                ObjectiveLevelSummary level = FindObjectiveLevel(result, priority);
+                sb.AppendLine("- " + PriorityLabel(priority) + "：未满足 " + level.UnmetCount
+                    + "，偏差总和 " + FormatMetric(level.DeviationSum)
+                    + "，最坏偏差 " + FormatMetric(level.WorstDeviation));
+            }
+            sb.AppendLine("评估次数：" + result.Evaluations
+                + " · 全量评估：" + result.FullEvaluations
+                + " · 增量评估：" + result.IncrementalEvaluations
+                + " · 重启：" + result.RestartCount
+                + " · 重热：" + result.ReheatingCount);
+            return sb.ToString();
+        }
+
+        private static TextBlock MakeText(string text, double size, bool semibold)
+        {
+            TextBlock block = new()
+            {
+                Text = text ?? "",
+                FontSize = size,
+                TextWrapping = TextWrapping.Wrap
+            };
+            if (semibold) block.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            return block;
+        }
+
+        private static TextBlock MakeSectionTitle(string text)
+        {
+            TextBlock block = MakeText(text, 14, true);
+            block.Margin = new Thickness(0, 8, 0, 0);
+            return block;
+        }
+
+        private static TextBlock MakeBullet(string text, bool warning)
+        {
+            TextBlock block = MakeText("· " + text, 12, false);
+            if (warning) block.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 176, 89, 0));
+            return block;
+        }
+
+        private static string DescribeSeats(RuleViolation v, ClassGroup cls)
+        {
+            if (v.Seats == null || v.Seats.Count == 0) return "";
+            StringBuilder sb = new();
+            sb.Append("座位：");
+            int shown = 0;
+            foreach (SeatRef seat in v.Seats)
+            {
+                if (shown > 0) sb.Append("、");
+                sb.Append("第" + (seat.Row + 1) + "排第" + (seat.Column + 1) + "列");
+                string name = FindName(cls, seat.StudentId);
+                if (!string.IsNullOrEmpty(name)) sb.Append("(" + name + ")");
+                if (++shown >= 10) break;
+            }
+            if (v.Seats.Count > shown) sb.Append(" 等 " + v.Seats.Count + " 处");
+            return sb.ToString();
+        }
+
+        private static string FindName(ClassGroup cls, string id)
+        {
+            if (cls == null || string.IsNullOrEmpty(id)) return "";
+            foreach (Student s in cls.Students)
+                if (s != null && s.Id == id) return s.Name;
+            return "";
+        }
+    }
+}

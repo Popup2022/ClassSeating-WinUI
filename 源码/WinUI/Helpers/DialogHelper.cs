@@ -1,0 +1,213 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+
+namespace ClassSeating.WinUI.Helpers
+{
+    /// <summary>确认对话框结果：区分“用户选择取消”与“对话框显示失败”。</summary>
+    public sealed class ConfirmResult
+    {
+        public bool Ok { get; set; }
+        /// <summary>非空表示对话框未能显示（而不是用户取消）。</summary>
+        public string Error { get; set; }
+    }
+
+    /// <summary>ContentDialog 封装：提示、确认、文本输入。</summary>
+    public static class DialogHelper
+    {
+        // WinUI 同一时刻只允许一个 ContentDialog；排队避免叠开时抛 E_ASYNC_OPERATION_NOT_STARTED。
+        private static readonly SemaphoreSlim Gate = new(1, 1);
+
+        private static async Task<ContentDialogResult> ShowSerializedAsync(ContentDialog dialog,
+            Action<string> onError)
+        {
+            await Gate.WaitAsync();
+            try
+            {
+                return await dialog.ShowAsync();
+            }
+            catch (Exception ex)
+            {
+                // 不再把显示失败伪装成“用户取消”，调用方可通过 onError 给出明确提示。
+                onError?.Invoke(ex.Message);
+                return ContentDialogResult.None;
+            }
+            finally
+            {
+                Gate.Release();
+            }
+        }
+        /// <summary>串行显示自定义 ContentDialog（供需要自定义按钮逻辑的调用方使用）。</summary>
+        public static Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
+        {
+            return ShowSerializedAsync(dialog, null);
+        }
+
+        /// <summary>串行显示自定义 ContentDialog；显示失败时通过 onError 报告原因。</summary>
+        public static Task<ContentDialogResult> ShowAsync(ContentDialog dialog, Action<string> onError)
+        {
+            return ShowSerializedAsync(dialog, onError);
+        }
+
+        public static async Task ShowMessageAsync(XamlRoot root, string title, string message, string closeText = "确定")
+        {
+            ContentDialog dialog = new()
+            {
+                XamlRoot = root,
+                Title = title,
+                CloseButtonText = closeText,
+                DefaultButton = ContentDialogButton.Close,
+                Content = CreateMessageContent(message)
+            };
+            await ShowSerializedAsync(dialog, null);
+        }
+
+        public static async Task<bool> ConfirmAsync(XamlRoot root, string title, string message,
+            string primaryText = "确定", bool destructive = false)
+        {
+            ConfirmResult result = await ConfirmWithErrorAsync(root, title, message, primaryText, destructive);
+            return result.Ok;
+        }
+
+        /// <summary>确认对话框；若对话框本身无法显示，Error 会给出原因而不是静默当作取消。</summary>
+        public static async Task<ConfirmResult> ConfirmWithErrorAsync(XamlRoot root, string title, string message,
+            string primaryText = "确定", bool destructive = false)
+        {
+            ContentDialog dialog = new()
+            {
+                XamlRoot = root,
+                Title = title,
+                Content = CreateMessageContent(message),
+                PrimaryButtonText = primaryText,
+                CloseButtonText = "取消"
+            };
+            if (destructive)
+            {
+                dialog.PrimaryButtonStyle = Application.Current.Resources["DangerButtonStyle"] as Style;
+                // 破坏性操作默认聚焦“取消”，避免回车误触。
+                dialog.DefaultButton = ContentDialogButton.Close;
+            }
+            else
+            {
+                dialog.DefaultButton = ContentDialogButton.Primary;
+            }
+            string error = null;
+            ContentDialogResult result = await ShowSerializedAsync(dialog, (string message2) => { error = message2; });
+            ConfirmResult outcome = new()
+            {
+                Ok = result == ContentDialogResult.Primary,
+                Error = error
+            };
+            return outcome;
+        }
+
+        private static TextBlock CreateMessageContent(string message)
+        {
+            return new TextBlock
+            {
+                Text = message ?? "",
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 520
+            };
+        }
+
+        // async void 事件入口用同一操作名防重入，避免反复点击重复弹窗或重复写入。
+        private static readonly HashSet<string> ActiveActions = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// 受保护地执行 async void 事件逻辑：异常写入崩溃日志并提示用户，
+        /// 而不是让异常逃逸到 XAML 未处理异常边界。不做重入限制，适合需要逐次响应的事件。
+        /// </summary>
+        public static async Task RunSafeAsync(XamlRoot root, string actionName, Func<Task> action)
+        {
+            if (action == null) return;
+            try
+            {
+                await action();
+            }
+            catch (Exception ex)
+            {
+                await ReportActionErrorAsync(root, actionName, ex);
+            }
+        }
+
+        private static async Task ReportActionErrorAsync(XamlRoot root, string actionName, Exception ex)
+        {
+            try
+            {
+                string logPath = CrashLog.Write(ex, actionName);
+                string message = "操作失败：" + DescribeError(ex);
+                if (!string.IsNullOrEmpty(logPath))
+                    message += "\n\n错误日志已保存到：\n" + logPath;
+                await ShowMessageAsync(root, actionName ?? "操作失败", message);
+            }
+            catch (Exception noteEx)
+            {
+                // 提示失败时绝不能再次抛出异常；至少留下日志。
+                CrashLog.Note("ReportActionErrorAsync", noteEx?.ToString() ?? "");
+            }
+        }
+
+        private static string DescribeError(Exception ex)
+        {
+            if (ex == null) return "未知错误";
+            if (ex is System.IO.IOException or UnauthorizedAccessException
+                or System.IO.DirectoryNotFoundException or System.IO.FileNotFoundException
+                or System.IO.PathTooLongException)
+                return ClassSeating.Services.ClassFileService.DescribeFileError(ex, "完成操作");
+            return string.IsNullOrWhiteSpace(ex.Message) ? "未知错误" : ex.Message;
+        }
+
+        /// <summary>
+        /// 受保护地执行 async void 事件逻辑：同一操作重入直接忽略，异常写入崩溃日志并提示用户，
+        /// 而不是让异常逃逸到 XAML 未处理异常边界。
+        /// </summary>
+        public static async Task RunGuardedAsync(XamlRoot root, string actionName, Func<Task> action)
+        {
+            if (action == null) return;
+            string key = actionName ?? "";
+            lock (ActiveActions)
+            {
+                if (!ActiveActions.Add(key)) return;
+            }
+            try
+            {
+                await RunSafeAsync(root, actionName, action);
+            }
+            finally
+            {
+                lock (ActiveActions)
+                {
+                    ActiveActions.Remove(key);
+                }
+            }
+        }
+
+        public static async Task<string> InputAsync(XamlRoot root, string title, string label, string initial)
+        {
+            TextBox box = new()
+            {
+                Text = initial ?? "",
+                Header = label,
+                MinWidth = 320
+            };
+
+            ContentDialog dialog = new()
+            {
+                XamlRoot = root,
+                Title = title,
+                Content = box,
+                PrimaryButtonText = "确定",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            ContentDialogResult result = await ShowSerializedAsync(dialog, null);
+            if (result != ContentDialogResult.Primary) return null;
+            return box.Text;
+        }
+    }
+}

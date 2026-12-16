@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="ClassSeating.WinUI.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid x:Name="RootGrid" AllowDrop="True" DragOver="RootGrid_DragOver" Drop="RootGrid_Drop"
+          Background="Transparent">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 文档标签页贴近标题栏，全局命令条位于其下，符合文档应用的常规层级。 -->
+        <TabView x:Name="DocTabs" Grid.Row="0" Height="46" VerticalAlignment="Top"
+                 IsAddTabButtonVisible="True" CanReorderTabs="True" TabWidthMode="SizeToContent"
+                 AddTabButtonClick="DocTabs_AddTabButtonClick"
+                 TabCloseRequested="DocTabs_TabCloseRequested"
+                 TabDragCompleted="DocTabs_TabDragCompleted"
+                 SelectionChanged="DocTabs_SelectionChanged"
+                 Background="Transparent" />
+
+        <CommandBar x:Name="TopBar" Grid.Row="1" DefaultLabelPosition="Right"
+                    IsDynamicOverflowEnabled="True" Background="Transparent"
+                    HorizontalAlignment="Stretch">
+            <CommandBar.Content>
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                            Margin="8,0,16,0">
+                    <TextBlock x:Name="BarTitle" FontSize="14" FontWeight="SemiBold"
+                               VerticalAlignment="Center" MaxWidth="300"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="BarDirtyText" Text="未保存" FontSize="11"
+                               Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                               VerticalAlignment="Center" Visibility="Collapsed" />
+                    <TextBlock x:Name="BarSubtitle" FontSize="12"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               VerticalAlignment="Center" MaxWidth="360"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </CommandBar.Content>
+            <AppBarButton x:Name="BtnNew" Icon="Add" Label="新建" ToolTipService.ToolTip="新建班级 (Ctrl+N)" Click="BtnNew_Click" />
+            <AppBarButton x:Name="BtnOpen" Icon="OpenFile" Label="打开" ToolTipService.ToolTip="打开班级文件 (Ctrl+O)" Click="BtnOpen_Click" />
+            <AppBarButton x:Name="BtnSave" Icon="Save" Label="保存" ToolTipService.ToolTip="保存班级 (Ctrl+S)" Click="BtnSave_Click" />
+            <AppBarSeparator />
+            <AppBarButton x:Name="BtnUndo" Icon="Undo" Label="撤销" ToolTipService.ToolTip="撤销 (Ctrl+Z)" Click="BtnUndo_Click" />
+            <AppBarButton x:Name="BtnRedo" Icon="Redo" Label="重做" ToolTipService.ToolTip="重做 (Ctrl+Y)" Click="BtnRedo_Click" />
+            <AppBarSeparator />
+            <AppBarButton x:Name="BtnArrange" Label="自动排座" ToolTipService.ToolTip="按规则自动排座" Click="BtnArrange_Click">
+                <AppBarButton.Icon>
+                    <SymbolIcon Symbol="Sort" />
+                </AppBarButton.Icon>
+            </AppBarButton>
+            <AppBarSeparator />
+            <AppBarButton x:Name="BtnPrint" Label="打印" ToolTipService.ToolTip="打印座位表（大班级自动分页）" Click="BtnPrint_Click">
+                <AppBarButton.Icon>
+                    <FontIcon Glyph="&#xE749;" />
+                </AppBarButton.Icon>
+            </AppBarButton>
+            <CommandBar.SecondaryCommands>
+                <AppBarButton x:Name="BtnSaveAs" Icon="SaveLocal" Label="另存为…"
+                              ToolTipService.ToolTip="班级另存为 (Ctrl+Shift+S)"
+                              KeyboardAcceleratorTextOverride="Ctrl+Shift+S" Click="BtnSaveAs_Click" />
+                <AppBarButton x:Name="BtnRecent" Label="最近打开"
+                              ToolTipService.ToolTip="最近打开的班级文件 (Ctrl+R)"
+                              KeyboardAcceleratorTextOverride="Ctrl+R" Click="BtnRecent_Click">
+                    <AppBarButton.Icon>
+                        <FontIcon Glyph="&#xE81C;" />
+                    </AppBarButton.Icon>
+                </AppBarButton>
+                <AppBarButton x:Name="BtnClassInfo" Label="班级信息…"
+                              ToolTipService.ToolTip="编辑班级名称、年级和备注" Click="BtnClassInfo_Click">
+                    <AppBarButton.Icon>
+                        <FontIcon Glyph="&#xE946;" />
+                    </AppBarButton.Icon>
+                </AppBarButton>
+                <AppBarSeparator />
+                <AppBarButton x:Name="BtnAbout" Label="帮助 / 关于"
+                              ToolTipService.ToolTip="使用帮助与版本信息" Click="BtnAbout_Click">
+                    <AppBarButton.Icon>
+                        <FontIcon Glyph="&#xE897;" />
+                    </AppBarButton.Icon>
+                </AppBarButton>
+            </CommandBar.SecondaryCommands>
+        </CommandBar>
+
+        <InfoBar x:Name="StartupInfo" Grid.Row="2" IsOpen="False" Severity="Warning"
+                 Title="提示" IsClosable="True" Margin="24,12,24,0" />
+
+        <NavigationView x:Name="Nav" Grid.Row="3" IsSettingsVisible="False" IsBackButtonVisible="Collapsed"
+                        PaneDisplayMode="Auto" OpenPaneLength="200" CompactPaneLength="48"
+                        IsPaneOpen="True" IsPaneToggleButtonVisible="True" Background="Transparent"
+                        SelectionChanged="Nav_SelectionChanged" ItemInvoked="Nav_ItemInvoked">
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="座位图" Tag="seating" IsSelected="True">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE80F;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="学生管理" Tag="students">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE716;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="教室布局" Tag="classroom">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7C3;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="排座规则" Tag="rules">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8FD;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="座位统计" Tag="stats">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE9D2;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+            <!-- 全局入口固定在导航栏底部，与班级模块区分开。 -->
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem Content="班级库" Tag="library"
+                                    ToolTipService.ToolTip="班级库（全局）：收藏、最近打开的班级文件与数据目录">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8F1;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="设置" Tag="settings"
+                                    ToolTipService.ToolTip="全局设置与当前班级设置">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
+            <Grid x:Name="PageHost" />
+        </NavigationView>
+
+        <Border x:Name="StatusBar" Grid.Row="4" Background="{ThemeResource LayerFillColorDefaultBrush}" Padding="24,6,24,6"
+                BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <Ellipse x:Name="DirtyDot" Width="6" Height="6"
+                             Fill="{ThemeResource SystemFillColorCautionBrush}"
+                             VerticalAlignment="Center" Visibility="Collapsed"
+                             ToolTipService.ToolTip="有未保存到班级文件的修改" />
+                    <TextBlock x:Name="StatusClassText" FontSize="12" VerticalAlignment="Center" />
+                    <TextBlock x:Name="StatusStudentText" FontSize="12" VerticalAlignment="Center" />
+                    <TextBlock x:Name="StatusSeatText" FontSize="12" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock x:Name="StatusText" Grid.Column="1" FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           AutomationProperties.LiveSetting="Polite"
+                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"
+                           VerticalAlignment="Center" />
+                <TextBlock x:Name="AutoSaveText" Grid.Column="2" FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ProgressRing x:Name="BusyRing" Grid.Column="3" IsActive="False" Width="14" Height="14" />
+            </Grid>
+        </Border>
+
+        <!-- 演示模式：独立承载座位图，避免隐藏 NavigationView 时连同 PageHost 一起被隐藏。 -->
+        <Grid x:Name="PresentationHost" Grid.RowSpan="5" Visibility="Collapsed"
+              Background="{ThemeResource ChartCanvasBrush}" Padding="24">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid x:Name="PresentationChartHost" />
+            <TextBlock Grid.Row="1" Margin="0,12,0,0" HorizontalAlignment="Center"
+                       Style="{StaticResource QuietTextStyle}"
+                       Text="演示模式 · 按 Esc 或右下角按钮退出" />
+        </Grid>
+
+        <Button x:Name="BtnExitPresentation" Content="退出演示 (Esc)" Grid.RowSpan="5"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,28,28"
+                Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}"
+                Click="BtnExitPresentation_Click" />
+    </Grid>
+</Window>

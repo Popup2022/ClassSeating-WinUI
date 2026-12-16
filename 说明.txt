@@ -1,0 +1,49 @@
+班级排座系统（WinUI 3 版） v0.3.0
+打包时间：2026-12-15
+
+目录说明
+--------
+程序\
+    可直接运行的发布版本，双击 ClassSeating.WinUI.exe 启动。
+    内含：使用教程.html、示例班级.seat、更新日志.md。
+
+源码\WinUI\
+    WinUI 3 工程（ClassSeating.WinUI.csproj、页面、控件、设置等）。
+
+源码\ClassSeating\
+    WinUI 工程编译时复用的共享源码：
+    - Models\                 数据模型（学生、教室、座位、规则、快照等）
+    - Services\ClassFileService.cs   .seat 文件读写
+    - Services\RuleEngine.cs         规则评估
+    - Services\SeatingSolver.cs      排座求解器
+    （WinForms 专用文件未包含在此目录）
+
+源码\ClassSeating.RegressionTests\
+    直接链接生产源码的回归测试项目。
+
+工作区目录
+----------
+历史版本\    已停止维护的 WinForms 版本。
+工具与诊断\  基准工具、历史自测程序与基准 JSON。
+验证资料\     WinUI 截图、界面冒烟脚本与最终基准报告。
+其它与备份\  原有备份目录，未改动。
+
+运行要求
+--------
+Windows 10 1809（17763）及以上，x64；需安装 .NET 11 桌面运行时。
+
+重新构建
+--------
+在“源码\WinUI”目录执行：
+    dotnet build ClassSeating.WinUI.csproj -c Release
+    dotnet publish ClassSeating.WinUI.csproj -c Release -r win-x64 -o <输出目录>
+发布后可执行文件位于 <输出目录>\ClassSeating.WinUI.exe。
+
+数据目录与文件关联
+------------------
+自动保存文件默认写入程序所在目录；程序目录不可写（如安装在 Program Files）时
+自动改用 %LOCALAPPDATA%\ClassSeating，可在“设置 → 自动保存”中修改，
+实际路径见“设置 → 关于”。配置文件与崩溃日志固定位于
+%LOCALAPPDATA%\ClassSeating\。
+程序不注册 .seat 文件关联；可通过“打开”按钮、拖入窗口或命令行参数打开。
+自动保存文件仅用于意外退出后的恢复，不能代替正式的 .seat 备份。

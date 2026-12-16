@@ -1,0 +1,315 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="ClassSeating.WinUI.Pages.RulesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid Style="{StaticResource PageRootStyle}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ==================== 页头 ==================== -->
+        <StackPanel Spacing="2">
+            <TextBlock Text="排座规则" Style="{StaticResource PageTitleStyle}" />
+            <TextBlock Style="{StaticResource PageSubtitleStyle}"
+                       Text="用规则组把多条规则组合成规则链；被勾选的子规则只在所属规则组内生效。" />
+        </StackPanel>
+
+        <Grid Grid.Row="1" ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="380" MinWidth="340" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+        <!-- ==================== 左栏：规则层级列表 ==================== -->
+        <Border x:Name="RulesListCard" Style="{StaticResource CardStyle}" Padding="14"
+                SizeChanged="RulesListCard_SizeChanged">
+            <ScrollViewer x:Name="RulesListScroll" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="规则列表" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock x:Name="LblRuleCount" Style="{StaticResource QuietTextStyle}" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="6">
+                        <Grid>
+                            <TextBox x:Name="TxtRuleSearch" PlaceholderText="搜索规则名称 / 说明 / 类型…"
+                                     TextChanged="RuleSearch_TextChanged" />
+                            <Button x:Name="BtnClearRuleSearch" Content="✕" Width="28" Height="28" Padding="0"
+                                    FontSize="11" Style="{StaticResource QuietButtonStyle}"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0"
+                                    Visibility="Collapsed" ToolTipService.ToolTip="清空搜索"
+                                    Click="BtnClearRuleSearch_Click" />
+                        </Grid>
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="CboFilter" HorizontalAlignment="Stretch"
+                                      ToolTipService.ToolTip="按启用状态筛选"
+                                      SelectionChanged="Filter_SelectionChanged" />
+                            <ComboBox x:Name="CboTypeFilter" Grid.Column="1" HorizontalAlignment="Stretch"
+                                      ToolTipService.ToolTip="按规则类型筛选"
+                                      SelectionChanged="Filter_SelectionChanged" />
+                            <ComboBox x:Name="CboSortRules" Grid.Column="2" HorizontalAlignment="Stretch"
+                                      ToolTipService.ToolTip="同级规则的排列顺序"
+                                      SelectionChanged="RuleSort_SelectionChanged" />
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="LblRuleFilterSummary" Style="{StaticResource QuietTextStyle}"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <Button x:Name="BtnClearRuleFilters" Grid.Column="1" Content="清除筛选"
+                                    Style="{StaticResource QuietButtonStyle}" Click="BtnClearRuleFilters_Click" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Grid x:Name="RulesListHost" Height="260">
+                        <ListView x:Name="ListRules" SelectionMode="Single"
+                                  SelectionChanged="ListRules_SelectionChanged"
+                                  DoubleTapped="ListRules_DoubleTapped"
+                                  HorizontalContentAlignment="Stretch"
+                                  ScrollViewer.HorizontalScrollMode="Disabled"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                  BorderThickness="0" Background="Transparent">
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Padding" Value="4,2" />
+                                </Style>
+                            </ListView.ItemContainerStyle>
+                        </ListView>
+                        <StackPanel x:Name="RulesEmptyState" Style="{StaticResource EmptyStatePanelStyle}"
+                                    Visibility="Collapsed">
+                            <TextBlock x:Name="RulesEmptyTitle" Text="还没有规则" FontSize="14" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" />
+                            <TextBlock x:Name="RulesEmptyHint" Text="点击“新增规则”开始配置，或先新建规则组。"
+                                       Style="{StaticResource CaptionTextStyle}" TextAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- 列表操作：图标按钮保持单行，避免 960 宽窗口下按钮被裁切 -->
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button Content="新增规则" Style="{StaticResource AccentButtonStyle}" Click="BtnNewRule_Click" />
+                        <Button Content="新建规则组" ToolTipService.ToolTip="规则组再组合成规则链"
+                                Click="BtnNewGroup_Click" />
+                        <Button Width="34" Height="32" Padding="0" Click="BtnDuplicateRule_Click"
+                                AutomationProperties.Name="复制当前规则"
+                                ToolTipService.ToolTip="复制当前规则">
+                            <FontIcon Glyph="&#xE8C8;" FontSize="14" />
+                        </Button>
+                        <Button Width="34" Height="32" Padding="0" Style="{StaticResource DangerButtonStyle}"
+                                Click="BtnDeleteRule_Click"
+                                AutomationProperties.Name="删除当前规则"
+                                ToolTipService.ToolTip="删除当前规则（可撤销）">
+                            <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                        </Button>
+                        <Button Width="34" Height="32" Padding="0"
+                                AutomationProperties.Name="更多规则操作"
+                                ToolTipService.ToolTip="更多操作">
+                            <Button.Flyout>
+                                <MenuFlyout Opening="MoreRulesMenu_Opening">
+                                    <MenuFlyoutItem Text="复制规则（含子规则）" Click="MenuCopyRules_Click" />
+                                    <MenuFlyoutItem Text="粘贴规则" Click="MenuPasteRules_Click" />
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutSubItem x:Name="MenuPresets" Text="应用预设" />
+                                </MenuFlyout>
+                            </Button.Flyout>
+                            <FontIcon Glyph="&#xE712;" FontSize="14" />
+                        </Button>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button Width="34" Height="32" Padding="0" Click="BtnMoveUp_Click"
+                                AutomationProperties.Name="上移规则" ToolTipService.ToolTip="上移">
+                            <FontIcon Glyph="&#xE70E;" FontSize="14" />
+                        </Button>
+                        <Button Width="34" Height="32" Padding="0" Click="BtnMoveDown_Click"
+                                AutomationProperties.Name="下移规则" ToolTipService.ToolTip="下移">
+                            <FontIcon Glyph="&#xE70D;" FontSize="14" />
+                        </Button>
+                        <Button Content="设为独立生效" Click="BtnMakeStandalone_Click"
+                                ToolTipService.ToolTip="把当前子规则移出规则组，单独生效" />
+                    </StackPanel>
+
+                    <TextBlock x:Name="LblRulesHint" Style="{StaticResource QuietTextStyle}"
+                               Text="点击规则在右侧修改，右键更多操作；勾选左侧开关可临时停用某条规则。" />
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- ==================== 右栏：规则设置 ==================== -->
+        <Border Grid.Column="1" Style="{StaticResource CardStyle}" Padding="14">
+            <Grid RowSpacing="10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Spacing="2">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <TextBlock Text="规则设置" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock x:Name="LblEditorState" Style="{StaticResource QuietTextStyle}" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <TextBlock x:Name="LblHierarchy" Style="{StaticResource QuietTextStyle}" />
+                </StackPanel>
+
+                <ScrollViewer x:Name="EditorScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="10" Padding="0,0,10,0">
+
+                        <!-- 规则类型 -->
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8"
+                                BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Padding="12">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="规则类型" Style="{StaticResource SubsectionTitleStyle}" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="0.4*" />
+                                        <ColumnDefinition Width="0.6*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="CboRuleCategory" Header="分类"
+                                              HorizontalAlignment="Stretch" />
+                                    <ComboBox x:Name="CboRuleType" Grid.Column="1" Header="动作（正向描述）"
+                                              HorizontalAlignment="Stretch"
+                                              SelectionChanged="CboRuleType_SelectionChanged" />
+                                </Grid>
+                                <TextBlock x:Name="LblTypeHelp" Style="{StaticResource ParagraphHintStyle}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 条件：作用对象 + 方向 + 座位范围 + 参数 -->
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8"
+                                BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Padding="12">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="条件" Style="{StaticResource SubsectionTitleStyle}" />
+                                <TextBlock x:Name="LblTargetHint" Style="{StaticResource ParagraphHintStyle}"
+                                           Visibility="Collapsed" />
+
+                                <StackPanel x:Name="TargetFieldsHost" Spacing="10">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="CboSelector" Header="作用对象"
+                                                  HorizontalAlignment="Stretch"
+                                                  SelectionChanged="CboSelector_SelectionChanged" />
+                                    </Grid>
+                                    <StackPanel x:Name="SelectorValueHost" Spacing="6" />
+                                    <StackPanel x:Name="PolarityHost" Orientation="Horizontal" Spacing="14">
+                                        <TextBlock Text="方向" Style="{StaticResource CaptionTextStyle}"
+                                                   VerticalAlignment="Center" />
+                                        <RadioButton x:Name="RdoPositive" Content="必须满足" GroupName="Polarity" />
+                                        <RadioButton x:Name="RdoNegative" Content="禁止出现" GroupName="Polarity" />
+                                        <TextBlock x:Name="LblPolarityHint" Style="{StaticResource QuietTextStyle}"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- 座位位置规则的主对象是座位，不随“作用对象”字段一起隐藏 -->
+                                <StackPanel x:Name="SeatRangeHost" Spacing="6" Visibility="Collapsed">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox x:Name="CboSeatRangeType" Header="座位范围类型"
+                                                  HorizontalAlignment="Stretch"
+                                                  SelectionChanged="CboSeatRangeType_SelectionChanged" />
+                                        <TextBox x:Name="TxtSeatRangeValue" Grid.Column="1" Header="范围值" />
+                                        <Button x:Name="BtnPickSeats" Grid.Column="2" Content="从座位图选择…"
+                                                VerticalAlignment="Bottom" Click="BtnPickSeats_Click" />
+                                    </Grid>
+                                    <TextBlock x:Name="LblSeatRangeHint" Style="{StaticResource ParagraphHintStyle}" />
+                                </StackPanel>
+
+                                <StackPanel x:Name="ParamsSection" Spacing="6">
+                                    <TextBlock Text="参数" Style="{StaticResource CaptionTextStyle}" FontWeight="SemiBold" />
+                                    <CheckBox x:Name="ChkPairAll" Content="要求所有配对均满足" Visibility="Collapsed"
+                                              ToolTipService.ToolTip="取消勾选时，只要有一对满足即视为达成；勾选后每一对都必须满足。" />
+                                    <StackPanel x:Name="ParamsHost" Spacing="6" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 子规则（仅规则组） -->
+                        <Border x:Name="SecComposite" Visibility="Collapsed"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8"
+                                BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Padding="12">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="子规则" Style="{StaticResource SubsectionTitleStyle}" />
+                                <TextBlock Text="勾选要组合的规则。子规则也可以再是规则组，从而形成规则链；被勾选的规则只随本组生效。"
+                                           Style="{StaticResource ParagraphHintStyle}" />
+                                <ListView x:Name="ListChildren" Height="190" SelectionMode="None"
+                                          BorderThickness="1"
+                                          BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                          CornerRadius="6" />
+                                <TextBlock Text="规则链预览" Style="{StaticResource CaptionTextStyle}" FontWeight="SemiBold" />
+                                <Border Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                        CornerRadius="6" Padding="8">
+                                    <TextBlock x:Name="LblChainPreview" FontFamily="Consolas" FontSize="12"
+                                               TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 其他设置 -->
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8"
+                                BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Padding="12">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="其他设置" Style="{StaticResource SubsectionTitleStyle}" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="CboPriority" Header="优先级（唯一强度）"
+                                              HorizontalAlignment="Stretch"
+                                              ToolTipService.ToolTip="优先级越高越先被满足；不再单独设置强度。" />
+                                    <ComboBox x:Name="CboUsage" Grid.Column="1" Header="参与方式"
+                                              HorizontalAlignment="Stretch" />
+                                    <TextBox x:Name="TxtName" Grid.Column="2" Header="名称（可选）" />
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <TextBlock x:Name="LblGroupPath" Style="{StaticResource QuietTextStyle}"
+                                               VerticalAlignment="Center" />
+                                    <Button x:Name="BtnGoParent" Content="打开所属规则组" Visibility="Collapsed"
+                                            Click="BtnGoParent_Click" />
+                                </StackPanel>
+                                <TextBox x:Name="TxtDescription" Header="说明（可选）" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="BtnApply" Content="保存规则" Style="{StaticResource AccentButtonStyle}"
+                            Click="BtnApply_Click" />
+                    <Button x:Name="BtnCancelEdit" Content="取消编辑" Click="BtnCancelEdit_Click" />
+                    <TextBlock Text="保存后立即参与排座评价。" FontSize="11" Opacity="0.6"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+        </Border>
+        </Grid>
+    </Grid>
+</UserControl>

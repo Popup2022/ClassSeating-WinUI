@@ -1,0 +1,195 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Threading;
+using ClassSeating.WinUI.Helpers;
+
+namespace ClassSeating.WinUI.Services
+{
+    /// <summary>班级库中的一个 .seat 文件。</summary>
+    public class LibraryItem
+    {
+        public string Path { get; set; }
+        public string FileName { get; set; }
+        public string ClassName { get; set; }
+        public string Grade { get; set; }
+        public int Rows { get; set; }
+        public int Columns { get; set; }
+        public int SnapshotCount { get; set; }
+        public DateTime Modified { get; set; }
+        public bool Favorite { get; set; }
+        public bool Exists { get; set; }
+        public string Source { get; set; }
+        /// <summary>文件出现在“最近打开”列表中（即使它也来自收藏或扫描目录）。</summary>
+        public bool ListedAsRecent { get; set; }
+        /// <summary>文件由扫描目录发现（即使它同时也是收藏或最近打开）。</summary>
+        public bool ListedFromDirectory { get; set; }
+
+        public string Title
+        {
+            get
+            {
+                string name = string.IsNullOrEmpty(ClassName) ? FileName : ClassName;
+                return Favorite ? "★ " + name : name;
+            }
+        }
+
+        public string Subtitle
+        {
+            get
+            {
+                StringBuilder sb = new StringBuilder();
+                if (!string.IsNullOrEmpty(Grade)) sb.Append(Grade + " · ");
+                if (Rows > 0) sb.Append(Rows + " 排 × " + Columns + " 列 · ");
+                else if (!Exists) sb.Append("文件不存在 · ");
+                sb.Append("快照 " + SnapshotCount + " · ");
+                if (Modified != DateTime.MinValue)
+                    sb.Append(Modified.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+    }
+
+    /// <summary>班级库扫描：流式读取元数据和完整快照区，不反序列化班级对象。</summary>
+    public static class ClassLibraryService
+    {
+        private const int MaxScanPerFolder = 300;
+
+        public static LibraryItem ReadInfo(string path, bool favorite,
+            CancellationToken token = default(CancellationToken))
+        {
+            LibraryItem item = new LibraryItem();
+            item.Path = path;
+            item.FileName = Path.GetFileName(path);
+            item.Favorite = favorite;
+            item.Exists = File.Exists(path);
+            if (!item.Exists) return item;
+            try
+            {
+                FileInfo info = new FileInfo(path);
+                item.Modified = info.LastWriteTime;
+                if (info.Length > 64L * 1024 * 1024) return item;
+                string section = "";
+                using (StreamReader reader = new StreamReader(path, Encoding.UTF8, true))
+                {
+                    string line;
+                    while (!token.IsCancellationRequested && (line = reader.ReadLine()) != null)
+                    {
+                        string trimmed = line.Trim();
+                        if (trimmed.Length == 0) continue;
+                        if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                        {
+                            section = trimmed.Substring(1, trimmed.Length - 2);
+                            continue;
+                        }
+                        int eq = trimmed.IndexOf('=');
+                        if (eq <= 0) continue;
+                        string key = trimmed.Substring(0, eq).Trim();
+                        string value = trimmed.Substring(eq + 1).Trim();
+                        if (section == "Class")
+                        {
+                            if (key == "Name") item.ClassName = Unescape(value);
+                            else if (key == "Grade") item.Grade = Unescape(value);
+                        }
+                        else if (section == "Classroom")
+                        {
+                            if (key == "Rows") item.Rows = ParseInt(value);
+                            else if (key == "Columns") item.Columns = ParseInt(value);
+                        }
+                        else if (section == "Snapshots" && key == "Snapshot")
+                        {
+                            item.SnapshotCount++;
+                        }
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (DecoderFallbackException) { }
+            return item;
+        }
+
+        public static List<LibraryItem> ScanFolder(string folder, List<string> favorites,
+            string search, string source, CancellationToken token = default(CancellationToken))
+        {
+            List<LibraryItem> result = [];
+            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return result;
+            try
+            {
+                string[] files = Directory.GetFiles(folder, "*.seat", SearchOption.TopDirectoryOnly);
+                List<FileInfo> infos = [];
+                foreach (string file in files)
+                {
+                    if (token.IsCancellationRequested) return result;
+                    string name = Path.GetFileName(file);
+                    if (string.Equals(name, "自动保存.seat", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)) continue;
+                    try { infos.Add(new FileInfo(file)); }
+                    catch { }
+                }
+                infos.Sort((FileInfo a, FileInfo b) =>
+                {
+                    return b.LastWriteTime.CompareTo(a.LastWriteTime);
+                });
+                int count = 0;
+                foreach (FileInfo info in infos)
+                {
+                    if (token.IsCancellationRequested) return result;
+                    if (count >= MaxScanPerFolder) break;
+                    LibraryItem item = ReadInfo(info.FullName, IsFavorite(favorites, info.FullName), token);
+                    if (token.IsCancellationRequested) return result;
+                    item.Source = source;
+                    // 上限约束“命中的结果数”，否则按关键词搜索时目标可能排在第 301 个之后被漏掉。
+                    if (!Matches(item, search)) continue;
+                    count++;
+                    result.Add(item);
+                }
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("ClassLibraryService.ScanFolder", folder + " :: " + ex);
+            }
+            return result;
+        }
+
+        public static bool IsFavorite(List<string> favorites, string path)
+        {
+            if (favorites == null) return false;
+            foreach (string p in favorites)
+                if (string.Equals(p, path, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        public static bool Matches(LibraryItem item, string search)
+        {
+            if (string.IsNullOrEmpty(search)) return true;
+            string q = search.Trim();
+            if (q.Length == 0) return true;
+            return Contains(item.FileName, q) || Contains(item.ClassName, q)
+                || Contains(item.Grade, q) || Contains(item.Path, q);
+        }
+
+        private static bool Contains(string text, string q)
+        {
+            return !string.IsNullOrEmpty(text)
+                && text.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static int ParseInt(string value)
+        {
+            int n;
+            return int.TryParse(value, out n) ? n : 0;
+        }
+
+        private static string Unescape(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return value;
+            // 与 ClassFileService.Escape 对应：先还原特殊字符，最后还原 %25。
+            return value.Replace("%0A", "\n").Replace("%0D", "\r").Replace("%3B", ";")
+                .Replace("%3D", "=").Replace("%7C", "|").Replace("%25", "%");
+        }
+    }
+}

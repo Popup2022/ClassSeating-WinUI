@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>班级排座系统 - 使用教程（WinUI 3 版）</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Microsoft YaHei', 'SimSun', sans-serif; line-height: 1.8; color: #333; background: #f5f7fa; }
+        .container { max-width: 1000px; margin: 0 auto; padding: 20px; }
+        header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 40px; border-radius: 12px; margin-bottom: 30px; text-align: center; }
+        header h1 { font-size: 2.5em; margin-bottom: 10px; }
+        header p { opacity: 0.9; font-size: 1.1em; }
+        nav { background: white; padding: 20px; border-radius: 12px; margin-bottom: 30px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        nav h2 { color: #667eea; margin-bottom: 15px; font-size: 1.3em; }
+        nav ul { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+        nav a { color: #555; text-decoration: none; padding: 8px 12px; display: block; border-radius: 6px; transition: all 0.3s; }
+        nav a:hover { background: #667eea; color: white; }
+        section { background: white; padding: 30px; border-radius: 12px; margin-bottom: 25px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+        h2 { color: #667eea; font-size: 1.8em; margin-bottom: 20px; padding-bottom: 10px; border-bottom: 2px solid #667eea; }
+        h3 { color: #764ba2; font-size: 1.4em; margin: 25px 0 15px; }
+        h4 { color: #555; font-size: 1.1em; margin: 20px 0 10px; }
+        p { margin-bottom: 15px; color: #555; }
+        ul, ol { margin-left: 25px; margin-bottom: 15px; }
+        li { margin-bottom: 8px; color: #555; }
+        .highlight { background: #fff3cd; padding: 15px; border-radius: 8px; border-left: 4px solid #ffc107; margin: 15px 0; }
+        .tip { background: #d1ecf1; padding: 15px; border-radius: 8px; border-left: 4px solid #17a2b8; margin: 15px 0; }
+        .warning { background: #f8d7da; padding: 15px; border-radius: 8px; border-left: 4px solid #dc3545; margin: 15px 0; }
+        .success { background: #d4edda; padding: 15px; border-radius: 8px; border-left: 4px solid #28a745; margin: 15px 0; }
+        code { background: #f4f4f4; padding: 2px 6px; border-radius: 4px; font-family: 'Consolas', monospace; color: #e83e8c; }
+        pre { background: #2d2d2d; color: #f8f8f2; padding: 20px; border-radius: 8px; overflow-x: auto; margin: 15px 0; }
+        pre code { background: none; color: inherit; padding: 0; }
+        table { width: 100%; border-collapse: collapse; margin: 15px 0; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #eee; vertical-align: top; }
+        th { background: #667eea; color: white; font-weight: normal; }
+        tr:hover { background: #f8f9fa; }
+        .step { display: flex; align-items: flex-start; margin: 20px 0; }
+        .step-num { background: #667eea; color: white; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-right: 15px; flex-shrink: 0; font-weight: bold; }
+        .step-content { flex: 1; }
+        .feature-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 20px; margin: 20px 0; }
+        .feature-card { background: #f8f9fa; padding: 20px; border-radius: 10px; border: 1px solid #eee; }
+        .feature-card h4 { color: #667eea; margin-top: 0; }
+        .kbd { background: #333; color: white; padding: 3px 8px; border-radius: 4px; font-family: monospace; font-size: 0.9em; }
+        .rule-example { background: #f8f9fa; padding: 15px; border-radius: 8px; margin: 10px 0; border-left: 3px solid #667eea; }
+        footer { text-align: center; padding: 30px; color: #999; font-size: 0.9em; }
+        @media print { body { background: white; } section { box-shadow: none; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>班级排座系统</h1>
+            <p>智能排座 · 规则灵活 · 操作简单</p>
+            <p style="font-size: 0.9em; margin-top: 10px;">使用教程 · WinUI 3 版 v0.3.0</p>
+        </header>
+
+        <nav>
+            <h2>📖 目录</h2>
+            <ul>
+                <li><a href="#quickstart">🚀 快速入门</a></li>
+                <li><a href="#file">💾 文件 / 自动保存</a></li>
+                <li><a href="#students">👥 学生管理</a></li>
+                <li><a href="#import">📥 名单导入格式</a></li>
+                <li><a href="#classroom">🏫 教室布局</a></li>
+                <li><a href="#rules">📋 排座规则与预设</a></li>
+                <li><a href="#custom">🧩 自定义学生范围（参数表）</a></li>
+                <li><a href="#seating">🎯 开始排座</a></li>
+                <li><a href="#manual">✋ 手动调整</a></li>
+                <li><a href="#snapshot">📸 快照管理</a></li>
+                <li><a href="#export">🖨️ 报告 / 导出 / 打印</a></li>
+                <li><a href="#settings">⚙️ 系统设置</a></li>
+                <li><a href="#library">🗂️ 班级库与单实例</a></li>
+                <li><a href="#faq">❓ 常见问题</a></li>
+            </ul>
+        </nav>
+
+        <section id="quickstart">
+            <h2>🚀 快速入门</h2>
+            <p>班级排座系统（WinUI 3 版）使用模拟退火算法，在遵守硬性约束的前提下尽量满足各类软性规则，生成合理的班级座位表。</p>
+
+            <h3>第一次使用（5 分钟上手）</h3>
+            <div class="step">
+                <div class="step-num">1</div>
+                <div class="step-content">
+                    <h4>新建班级</h4>
+                    <p>点击顶栏「新建」，在座位图页填写班级名称。也可以点击「打开」选择已有的 <code>.seat</code> 班级文件，或从「最近打开」中快速继续。</p>
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-num">2</div>
+                <div class="step-content">
+                    <h4>录入学生</h4>
+                    <p>左侧导航进入「学生管理」，逐个「添加学生」；人数较多时可通过「更多 → 导入名单…」批量导入（格式见<a href="#import">名单导入格式</a>）。</p>
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-num">3</div>
+                <div class="step-content">
+                    <h4>设置教室</h4>
+                    <p>进入「教室布局」，设置排数、每排列数、讲台方向，按需开启同桌模式并调整同桌分组，点击「应用布局」。</p>
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-num">4</div>
+                <div class="step-content">
+                    <h4>添加规则</h4>
+                    <p>进入「排座规则」添加规则；也可以在「更多」菜单中一键应用内置预设（公平轮换、区域轮换、视力保护、同桌均衡、纪律优先）。需要按属性精确圈定学生时，用<a href="#custom">自定义条件</a>。</p>
+                </div>
+            </div>
+            <div class="step">
+                <div class="step-num">5</div>
+                <div class="step-content">
+                    <h4>排座与微调</h4>
+                    <p>点击顶栏「自动排座」生成方案，再在座位图上拖拽微调；满意后「保存」并「保存当前布局」为快照，方便日后对比与历史规则参考。</p>
+                </div>
+            </div>
+
+            <div class="tip">
+                <strong>💡 小贴士：</strong>程序启动会恢复上次的班级和窗口位置；排座结果、停止原因和随机种子都会写入「排座报告」，便于复盘。
+            </div>
+        </section>
+
+        <section id="file">
+            <h2>💾 文件 / 自动保存</h2>
+
+            <h3>班级文件（.seat）</h3>
+            <p>一个 <code>.seat</code> 文件包含完整数据：学生名单、教室布局、同桌分组、排座规则（含自定义条件）、历史快照与班级级设置。可多开标签页同时编辑多个班级。</p>
+            <ul>
+                <li><strong>新建 / 打开 / 保存 / 另存为：</strong>顶栏按钮，快捷键 <span class="kbd">Ctrl+N</span> / <span class="kbd">Ctrl+O</span> / <span class="kbd">Ctrl+S</span> / <span class="kbd">Ctrl+Shift+S</span>。</li>
+                <li><strong>最近打开：</strong>顶栏「更多 → 最近打开」，快捷键 <span class="kbd">Ctrl+R</span>。</li>
+                <li><strong>拖放打开：</strong>把 <code>.seat</code> 文件直接拖入窗口即可打开；一次拖入多个会依次打开，非 <code>.seat</code> 文件会被忽略并提示。</li>
+                <li><strong>文件关联：</strong>程序不注册系统文件关联。双击 <code>.seat</code> 文件若未关联，可右键选择「打开方式 → 选择其他应用」并指定 <code>ClassSeating.WinUI.exe</code>；也可通过命令行把文件路径作为参数传入。</li>
+            </ul>
+
+            <h3>自动保存与恢复</h3>
+            <p>编辑班级后系统会按设置的时间间隔自动保存到数据目录下的自动保存文件，状态栏会显示自动保存状态。数据目录默认为程序所在目录；若程序目录不可写（例如安装在 Program Files），则自动改用 <code>%LOCALAPPDATA%\ClassSeating</code>，也可在「设置 → 自动保存」中修改。当前实际路径可在「设置 → 关于」中查看。意外退出后重新启动，系统会检测并提示恢复上次会话。</p>
+            <div class="success">
+                <strong>✅ 数据安全机制：</strong>
+                <ul style="margin-bottom:0;">
+                    <li>保存、自动保存、导出均采用“临时文件 + 原子替换”方式，写入中断不会留下半截文件；保存与自动保存还会保留一份 <code>.bak</code> 备份，面向用户的导出文件（CSV / PNG / HTML）不生成 <code>.bak</code>。</li>
+                    <li>自动保存会记录来源路径、标签页、写入时间与正文哈希；只有当自动保存确实新于目标磁盘文件、来源匹配且元数据与正文一致时才恢复，复制标签页/另存为新文档会生成独立的班级文件身份，避免旧自动保存回退或串写。命令行或拖放打开带未保存恢复副本的班级时会优先恢复该标签副本；活动标签自己的恢复副本若比全局自动保存更新，启动时也会优先采用较新的恢复副本。</li>
+                    <li>“实时自动保存”开关控制编辑期间是否按延迟写入：关闭后仅暂停实时写入，正常退出仍会保存工作现场；若异常退出，可能恢复到关闭前最近一次已写入的自动保存，或优先恢复到活动标签更新的恢复副本。需要确保修改落盘时请手动“保存”。</li>
+                    <li>打开不完整（缺少结尾标记）的班级文件会明确报错，而不是静默加载一半数据。</li>
+                    <li>文件中出现越界座位、重复编号等问题时会给出警告并自动修正，不影响打开。</li>
+                    <li>自动保存进行中若又发生修改，会在当前写入结束后补写一次，避免最后一刻编辑丢失。</li>
+                </ul>
+            </div>
+
+            <h3>标签页与退出</h3>
+            <ul>
+                <li>每个标签页对应一个班级文件，标签上带 <strong>•</strong> 表示有未保存修改。</li>
+                <li>关闭有修改的标签页时，尚未关联文件的会询问保存、不保存或取消；已关联文件的会自动保存到原文件；保存失败时会中止关闭，不会丢失修改。</li>
+                <li>切换标签页/班级前，规则编辑器中尚未点击“应用”的草稿会弹出确认，可选择“保存并应用”“放弃修改”或“取消”，不再静默丢失未应用的修改。</li>
+                <li>同一时间只处理一个标签页切换/打开/关闭流程，快速连续点击不会互相覆盖；隐藏页面不立即全量刷新，切回时再合并补刷新。</li>
+                <li>复制标签页前会先保存当前标签内容；若保存失败会取消复制并提示，避免复制出旧内容；复制出的班级会生成独立身份，载入失败时自动回滚新标签。</li>
+                <li>退出程序时，已关联文件的标签页会自动保存未保存修改；未关联文件的标签页会写入恢复副本，下次启动可恢复。若保存或会话写入失败会取消退出并提示，不会静默丢失修改。规则编辑器中尚未点击“应用”的草稿在关闭窗口前也会弹出确认，可选择“保存并应用”“放弃修改”或“取消”。</li>
+            </ul>
+        </section>
+
+        <section id="students">
+            <h2>👥 学生管理</h2>
+
+            <h3>添加与编辑</h3>
+            <p>「学生管理」页支持搜索、筛选、排序、多选、批量设为班干部、复制姓名或详细信息等操作；复制详细信息时单元格内的制表符与换行会自动清理，粘贴到表格不会串行。</p>
+            <table>
+                <tr><th>属性</th><th>说明</th><th>是否必填</th></tr>
+                <tr><td>姓名</td><td>学生姓名</td><td>✅ 必填</td></tr>
+                <tr><td>学号</td><td>学号 / 编号</td><td>可选</td></tr>
+                <tr><td>性别</td><td>男 / 女 / 其他</td><td>可选</td></tr>
+                <tr><td>身高</td><td>单位厘米（约 100–250），用于身高规则</td><td>可选</td></tr>
+                <tr><td>视力</td><td>数值（如 4.6、5.0），低于 4.8 视为需要前排</td><td>可选</td></tr>
+                <tr><td>小组</td><td>所属小组名称，用于小组分散规则</td><td>可选</td></tr>
+                <tr><td>班干部</td><td>是否班干部，用于班干部位置规则</td><td>可选</td></tr>
+                <tr><td>成绩</td><td>0–100 分，用于成绩相关规则</td><td>可选</td></tr>
+                <tr><td>备注</td><td>其他说明，列表中过长会自动省略</td><td>可选</td></tr>
+                <tr><td>自定义属性</td><td>可在批量编辑 / 导入时添加任意“属性名-值”，可被<a href="#custom">自定义条件</a>引用</td><td>可选</td></tr>
+            </table>
+
+            <h3>学生属性动态列</h3>
+            <p>学生列表的列可以自由控制。点击「列…」可勾选学号、性别、身高、视力、小组、班干部、成绩、备注、座位，或一键「显示全部信息列」；当前班级的自定义属性列会自动加入。设置页中的学生属性开关仍可作为默认列配置。导出 CSV 时只包含当前显示的列。</p>
+            <p>窄窗口和高 DPI 下工具栏会自动换行；纵向滚轮滚动学生行，表头保持固定，宽表格使用底部横向滚动条查看。</p>
+            <div class="tip">
+                <strong>💡 建议：</strong>平时只显示常用列（如姓名、学号、座位），需要检查视力或身高分布时再临时打开对应列，界面更清爽。
+            </div>
+
+            <h3>导出名单</h3>
+            <p>「更多 → 导出名单…」可将学生数据导出为 CSV（UTF-8 with BOM，Excel 可直接打开），列与当前显示列一致；导出内容遵循当前筛选与排序结果，与界面“显示 M 名”保持同步。</p>
+        </section>
+
+        <section id="import">
+            <h2>📥 名单导入格式</h2>
+            <p>「学生管理 → 更多 → 导入名单…」选择 CSV / TXT 文件（支持 UTF-8 与 UTF-16，Excel「Unicode 文本」可直接导入）。</p>
+
+            <h3>带表头（推荐）</h3>
+            <p>首行包含“姓名”列即视为表头，列顺序随意，未出现的属性留空即可；表头前若有“高三(1)班学生名单”等班级标题行会自动跳过；额外的列会作为<strong>自定义属性</strong>导入，可被自定义条件引用：</p>
+            <pre><code>姓名,学号,性别,身高,视力,小组,班干部,成绩,备注,家庭住址
+张三,2024001,男,165,4.8,一组,否,85,,海淀区
+李四,2024002,女,158,4.3,二组,是,92,需要靠前,朝阳区
+王五,2024003,男,172,5.0,一组,否,78,,海淀区</code></pre>
+            <p>支持的列名别名示例：姓名（学生姓名 / 名字 / Name）、学号（编号 / No / ID）、性别（Gender）、身高（Height）、视力（Vision）、小组 / 组别（Group）、班干部（干部 / Leader）、成绩（分数 / Grade / Score）、备注（Notes）。</p>
+
+            <h3>不带表头</h3>
+            <p>没有可识别的表头时按位置解析，第一列必须是姓名；也可以每行只写一个姓名。</p>
+            <pre><code>张三
+李四
+王五</code></pre>
+
+            <h3>分隔符与注意事项</h3>
+            <ul>
+                <li>自动识别 Tab 或逗号分隔（按前几行统计确定，全文保持一致）。</li>
+                <li>支持带引号的字段（字段内含逗号时请用英文双引号包裹）。</li>
+                <li>导入前会显示预览与逐行提示：身高/成绩越界、视力格式异常、性别无法识别（按“未填写”导入并提示）、重复姓名、引号未闭合等情况会标黄提示，可选择跳过问题行。</li>
+            </ul>
+        </section>
+
+        <section id="classroom">
+            <h2>🏫 教室布局</h2>
+
+            <h3>基本设置</h3>
+            <ul>
+                <li><strong>排数 / 每排列数：</strong>1–60，修改后点击「应用布局」。</li>
+                <li><strong>讲台方向：</strong>上方 / 下方 / 左方 / 右方，影响“前后排”“左右列”的判定与座位图展示。</li>
+                <li><strong>讲台宽度：</strong>仅影响座位图上讲台的视觉宽度，最多不超过列数（0 为自动约 60%）。</li>
+                <li><strong>同桌模式：</strong>开启后按“每桌人数”（2–6 人）把相邻座位编为同组。3–6 人同桌时，任一学生与组内<strong>所有其他成员</strong>互为同桌，同桌类规则、历史重复统计与统计页均按完整同桌组判定。</li>
+            </ul>
+
+            <h3>自定义同桌分组</h3>
+            <p>打开「编辑同桌关系」后，可在座位图上直接合并/拆分相邻座位，支持不规则组合，例如 6 列教室配置为单桌—双人桌—双人桌—单桌。</p>
+            <div class="rule-example">
+                <strong>标准同桌（6 列）：</strong>[1,2] [3,4] [5,6]<br>
+                <strong>左右单桌、中间同桌（6 列）：</strong>[1] [2,3] [4,5] [6]<br>
+                <strong>混合模式（8 列）：</strong>[1] [2,3] [4] [5,6] [7,8]
+            </div>
+            <p>点击「恢复默认连续分组」可还原为按“每桌人数”自动分组（需先应用当前布局参数）。</p>
+
+            <h3>座位启用 / 停用</h3>
+            <p>在座位图上可切换座位的启用状态（停用座位显示为灰色，不参与排座与同桌/公平统计）。适用于有柱子的教室、需要留过道或临时减少座位。布局页提供「全部启用」「全部停用」按钮。若历史或异常数据中停用座位仍留有学生，排座报告的座位图会显示姓名并标注“（已停用）”，不会隐藏该学生。</p>
+        </section>
+
+        <section id="rules">
+            <h2>📋 排座规则与预设</h2>
+            <p>规则分为<strong>硬性约束</strong>（必须满足）和<strong>软性约束</strong>（按优先级尽量满足：高 / 中 / 低）。每条规则由“规则类型 + 作用对象 + 座位范围 + 参数”组成，支持<strong>正向</strong>（必须满足）与<strong>反向</strong>（禁止出现）两种极性。</p>
+            <div class="tip">
+                <strong>💡 规则草稿保护：</strong>规则编辑器里尚未点击“应用”的修改，在切换标签页、切换班级、关闭窗口、新建/打开/关闭/复制标签页前会弹出确认，可选择“保存并应用”或“放弃修改”，也可取消留在当前编辑；不会静默丢失草稿。
+            </div>
+
+            <h3>规则预设（一键应用）</h3>
+            <p>在规则页「更多」菜单中可选择内置场景预设，对话框会列出将要添加的规则，可选择“追加”或“清空后替换”（替换为危险操作，默认按钮为取消）：</p>
+            <table>
+                <tr><th>预设</th><th>包含规则</th><th>适用场景</th></tr>
+                <tr><td>公平轮换</td><td>最近几轮不重复座位；最近几轮不重复同桌；同桌重复上限；前后排次数均衡</td><td>需要长期轮换、避免学生总坐固定区域</td></tr>
+                <tr><td>区域轮换</td><td>不坐上次同一区域（半径 3，对比最近 2 轮）；不连续坐四条边；最近 3 轮坐过最后一排的学生本轮前移</td><td>避免学生连续多轮被安排在教室同一角落或同一边</td></tr>
+                <tr><td>视力保护</td><td>视力优先前排；视力低于 4.8 的学生必须坐前两排</td><td>班级近视学生较多，需要重点照顾</td></tr>
+                <tr><td>同桌均衡</td><td>同桌成绩互补；性别分散；小组分散</td><td>希望同桌间成绩互补、避免小团体扎堆</td></tr>
+                <tr><td>纪律优先</td><td>不连续坐后排；班干部靠前（前 3 排）</td><td>需要控制后排纪律、发挥班干部带头作用</td></tr>
+            </table>
+            <p>应用后可在列表中继续微调参数或调整优先级。每次应用都会深拷贝预设规则并生成新 Id；选择“追加”时会自动跳过当前班级中条件相同的规则，重复点击同一预设不会产生重复规则或共享对象。</p>
+
+            <h3>规则类型概览</h3>
+            <div class="feature-grid">
+                <div class="feature-card">
+                    <h4>位置约束</h4>
+                    <p>固定位置、必须在某范围、不能在某范围（如前 N 排、后 N 排、某列、矩形区域等）。</p>
+                </div>
+                <div class="feature-card">
+                    <h4>历史对比</h4>
+                    <p>不能连续 N 次坐某范围（选后1排/前1排即最后一排/第一排连续上限）、不能连续 N 次同一同桌、不能与前 N 次同排/同列/同座、同桌重复上限、前后排次数均衡。</p>
+                </div>
+                <div class="feature-card">
+                    <h4>排序与分布</h4>
+                    <p>身高排序、视力优先、男女分散、成绩分层、小组分散、班干部位置、同桌成绩互补。</p>
+                </div>
+                <div class="feature-card">
+                    <h4>相邻与距离</h4>
+                    <p>必须/不能相邻或同桌；必须/不能同排、同列；两人间最小/最大距离（曼哈顿距离）。</p>
+                </div>
+                <div class="feature-card">
+                    <h4>规则组合</h4>
+                    <p>用“新建规则组”把多条规则组合为 且 / 或 / 异或 逻辑，再统一生效；支持嵌套（最多 8 层）。</p>
+                </div>
+                <div class="feature-card">
+                    <h4>整理规则</h4>
+                    <p>支持上移/下移排序、复制（含子规则）、粘贴、设为独立生效；列表可搜索、按类型/极性筛选。</p>
+                </div>
+            </div>
+
+            <h3>作用对象选择器</h3>
+            <p>每条规则可指定“作用于哪些学生”：所有学生、手动指定、<strong>排除指定学生</strong>、按性别、按小组、按班干部、按视力/身高/成绩范围、按当前所在区域，以及<strong>自定义条件</strong>（见下一节）。历史类规则还可指定“对比最近 N 次快照”。</p>
+            <p>保存规则与排座预检会校验作用对象取值：按小组必须填写小组名且小组必须存在于当前班级（空班级除外），按所在区域须为“前2排”“后2排”或“第2-4排”格式且不得超过教室实际总排数（起止排写反也可识别），视力/成绩/身高范围须为单值或“下限-上限”且端点严格有效；取值无法识别或超界时不会静默失效，而是直接提示。输入支持全角标点/数字、首尾空白与倒序范围（如“１７５～１５０”）自动规范化。</p>
+            <p>座位范围同样在保存与预检/诊断中校验：单座、行列、多排/多列列表、矩形区域必须格式正确且不超过实际行列；“奇/偶排”“奇/偶列”无需填写取值；超出范围或无效格式会在对应路径给出一致提示。规则名单（手动指定、排除指定及旧版显式名单）不允许包含已不存在的学生；载入文件时纯重复引用会去重而不再把规则永久标为无效，孤立子规则会恢复独立生效；跨班粘贴规则会清理自引用、循环引用、重复子规则与目标班不存在的规则架。</p>
+            <p>“同桌重复上限”在多人同桌时按<strong>同一名同桌</strong>分别累计次数，不同同桌的历史轮次不会合并计次；历史边/角规则按“全部/任一”对比模式判定。</p>
+            <p>同桌性别搭配的不可行预检按当前启用座位与同桌分组（兼容 3–6 人多人桌、单人桌与停用座位）保守估算，仅在规则覆盖全体学生且性别明确、按当前结构必然形成计入统计的同桌时提示单一性别或比例上限，不会对被同桌上未选中学生影响结果的子集选择器或可分散入座的情况误报。</p>
+
+            <div class="warning">
+                <strong>⚠️ 注意：</strong>“两人关系”类规则会完整检查全部相关学生的两两组合，不再截断前 30 人；人数较多时预检会提示计算量较大，可适当精简范围或提高计算时长。
+            </div>
+
+            <div class="tip">
+                <strong>💡 规则徽标：</strong>规则列表右侧会显示当前座位对每条规则的满足情况（人数 / 偏差）；启用历史规则时按快照记录的历史同桌分组评估，与统计页、排座结果保持一致。
+            </div>
+        </section>
+
+        <section id="custom">
+            <h2>🧩 自定义学生范围（自定义条件）</h2>
+            <p>在「排座规则」中把作用对象选为<strong>「自定义条件（属性=值）」</strong>，即可用一条表达式精确圈定学生范围。编辑框下方会<strong>实时校验语法</strong>，显示“✓ 条件语法有效”或具体错误；点击「填入示例」可快速填入一条样例。</p>
+            <p>条件的基本形式是 <code>属性 运算符 值</code>，多个条件可组合。下面是完整可用的参数清单（与程序内置解析器一致）。</p>
+
+            <h3>一、可用属性（参数）</h3>
+            <p>属性名<strong>不区分大小写、可忽略空格</strong>（如 <code>Student Number</code> 等价于 <code>studentnumber</code>）；中文名与英文名均可使用。</p>
+            <table>
+                <tr><th>属性</th><th>可用写法（别名）</th><th>类型</th><th>说明</th></tr>
+                <tr><td><code>name</code></td><td>姓名、名字、name</td><td>文本</td><td>学生姓名</td></tr>
+                <tr><td><code>studentnumber</code></td><td>学号、编号、studentnumber</td><td>文本</td><td>学号 / 编号（按文本比较，不按数字）</td></tr>
+                <tr><td><code>gender</code></td><td>性别、gender</td><td>枚举</td><td>取值：男 / 男生 / Male、女 / 女生 / Female、其他 / Other（大小写不敏感）</td></tr>
+                <tr><td><code>height</code></td><td>身高、height</td><td>数值</td><td>身高（厘米），支持比较</td></tr>
+                <tr><td><code>vision</code></td><td>视力、vision</td><td>数值</td><td>视力数值（如 4.8），支持比较</td></tr>
+                <tr><td><code>visiontext</code></td><td>visiontext</td><td>文本</td><td>视力原始文本（如“左 4.6 右 4.8”），适合用 <code>~</code> 正则匹配</td></tr>
+                <tr><td><code>group</code></td><td>小组、组别、group</td><td>文本</td><td>所属小组</td></tr>
+                <tr><td><code>isleader</code></td><td>班干部、干部、isleader</td><td>布尔</td><td>取值：真 / True / 1 / 是 / 班干部；假 / False / 0 / 否 / 非班干部</td></tr>
+                <tr><td><code>grade</code></td><td>成绩、分数、grade</td><td>数值</td><td>成绩，支持比较</td></tr>
+                <tr><td><code>notes</code></td><td>备注、notes</td><td>文本</td><td>备注</td></tr>
+                <tr><td><em>自定义属性</em></td><td>导入 / 批量编辑中添加的任意属性名</td><td>文本</td><td>属性名需与录入时一致（比较时忽略大小写与空格）。例如导入了“家庭住址”列，即可写 <code>家庭住址 ~ 海淀</code>。找不到对应属性时该条件不命中。</td></tr>
+            </table>
+
+            <h3>二、运算符</h3>
+            <table>
+                <tr><th>运算符</th><th>含义</th><th>适用</th></tr>
+                <tr><td><code>=</code></td><td>等于</td><td>全部属性。文本比较忽略大小写；数值按数值比较</td></tr>
+                <tr><td><code>!=</code></td><td>不等于</td><td>全部属性</td></tr>
+                <tr><td><code>&gt;</code> / <code>&gt;=</code> / <code>&lt;</code> / <code>&lt;=</code></td><td>大于 / 大于等于 / 小于 / 小于等于</td><td>数值属性（height、vision、grade）按数值比较；其他属性按文本字典序</td></tr>
+                <tr><td><code>~</code></td><td>右侧作为<strong>正则表达式</strong>匹配</td><td>文本属性。正则设置了 50ms 超时，超时视为不匹配，不会卡死</td></tr>
+                <tr><td><code>!~</code></td><td>正则不匹配</td><td>文本属性</td></tr>
+            </table>
+            <div class="tip">
+                <strong>💡 包含 / 开头 / 结尾怎么写？</strong>没有单独的 contains/startsWith 关键字，用正则实现即可：包含用 <code>~ 海淀</code>，开头用 <code>~ ^张</code>，结尾用 <code>~ 组$</code>。
+            </div>
+
+            <h3>三、组合：与 / 或</h3>
+            <ul>
+                <li><code>&amp;&amp;</code> 或 <code>;</code>（分号）表示<strong>“且”</strong>。</li>
+                <li><code>||</code> 表示<strong>“或”</strong>，优先级低于“且”：整体是“(条件组1) 或 (条件组2) …”。</li>
+                <li>不支持括号 <code>()</code>，也不支持 <code>AND</code> / <code>OR</code> 关键字或前缀 <code>!</code>。需要“排除某类学生”时，用 <code>!=</code> / <code>!~</code> 对单个判断取反，或把规则极性设为「禁止出现」。</li>
+            </ul>
+
+            <h3>四、示例</h3>
+            <div class="rule-example">
+                <p><strong>成绩 ≥80 且 小组为第 1~3 组（正则）：</strong></p>
+                <pre><code>Grade &gt;= 80 &amp;&amp; Group ~ ^第[一二三]组$</code></pre>
+            </div>
+            <div class="rule-example">
+                <p><strong>女生 且 视力低于 4.8：</strong></p>
+                <pre><code>Gender = 女 &amp;&amp; Vision &lt; 4.8</code></pre>
+            </div>
+            <div class="rule-example">
+                <p><strong>班干部 或 成绩 ≥90：</strong></p>
+                <pre><code>IsLeader = 是 || Grade &gt;= 90</code></pre>
+            </div>
+            <div class="rule-example">
+                <p><strong>不是张三 且 备注里包含“靠前”：</strong></p>
+                <pre><code>Name != 张三 &amp;&amp; Notes ~ 靠前</code></pre>
+            </div>
+            <div class="rule-example">
+                <p><strong>身高大于 170，或学号以 2024 开头：</strong></p>
+                <pre><code>Height &gt; 170 || StudentNumber ~ ^2024</code></pre>
+            </div>
+            <div class="rule-example">
+                <p><strong>引用导入的自定义属性“家庭住址”：</strong></p>
+                <pre><code>家庭住址 ~ 海淀区</code></pre>
+            </div>
+
+            <h3>五、常见错误</h3>
+            <ul>
+                <li>条件不能为空；每个 <code>||</code> 分隔出的片段里至少要有一个有效条件。</li>
+                <li>运算符两边不能缺属性名或取值，例如 <code>Grade &gt;=</code> 会报错“运算符右边缺少取值”。</li>
+                <li><code>~</code> / <code>!~</code> 右侧必须是合法正则；无效时会提示“正则表达式无效”。</li>
+                <li>数值比较（<code>&gt;</code> 等）右侧若不是数字，该条件不命中（不会报错，但不会选中任何学生）。</li>
+            </ul>
+        </section>
+
+        <section id="seating">
+            <h2>🎯 开始排座</h2>
+
+            <h3>自动排座</h3>
+            <p>点击顶栏「自动排座」，系统在设定时间上限内用模拟退火算法优化座位。排座期间状态栏显示进度。完成后「排座报告」会说明结果：是否满足全部硬约束、停止原因（达到时间上限 / 达到迭代上限 / 长时间无改进 / 无座位可移动 等）、各类规则的偏差，以及本次使用的随机种子。</p>
+            <div class="tip">
+                <strong>💡 可随时中止：</strong>计算耗时较长时，再次点击「自动排座」会取消上一次计算并立即开始新一次；也可以直接关闭窗口（退出时会取消正在进行的计算，而不必等它跑完）。
+            </div>
+            <div class="tip">
+                <strong>💡 求解搜索增强：</strong>均衡/强力档的破坏—重建（LNS）在重新落座遇到死路时，会先做轻量换位回溯修复再判断是否接受，提高重建成功率并保持搜索稳定；固定数据与固定种子的可复现基准会同时输出评估次数、迭代次数、LNS 统计与布局指纹（耗时仅作本机参考）。
+            </div>
+
+            <h3>可复现的结果</h3>
+            <p>「设置 → 排座算法 → 随机种子」可固定随机种子：相同数据、规则与种子会得到完全相同的结果，便于对比不同规则方案。种子也会写入排座报告。</p>
+
+            <div class="tip">
+                <strong>💡 关于结果的多样性：</strong>默认「搜索随机程度」为 100，即使数据与种子相同，多次自动排座也会得到<strong>不同但质量相当</strong>的布局——求解器会在多条等优路径中随机选择，避免每次都排出一模一样的座位。若希望结果完全可复现，把「设置 → 排座算法 → 搜索随机程度」调到 0，即可在固定种子下得到完全相同的布局。想避免学生连续多轮坐同一区域，可在规则页应用「区域轮换」预设（详见<a href="#rules">规则预设</a>）。
+            </div>
+
+            <div class="highlight">
+                <strong>⚠️ 关于“成功”：</strong>若没有配置任何硬性约束，报告会提示“排座完成（当前没有硬约束）”，不会声称“所有硬约束均已满足”。软约束之间的冲突由优先级决定取舍。
+            </div>
+
+            <h3>可行方案有多少</h3>
+            <p>每次自动排座前，程序会按硬性约束（固定座位、座位范围、前后排限制等）估算<strong>满足全部硬约束的排座方案总数</strong>，并在预检提示与结果摘要中给出数量级，例如“硬约束可行方案：约 10^46.6 种（非常充足）”。数量级越高，可选的排法越多；若显示“有限”或“紧张”，说明约束叠加后剩下的排法已经很少——多次排座结果自然较为接近，这时可考虑放宽部分非必要的硬约束，而不是调高随机度。同桌配对等成对约束未计入估算，实际方案数可能更少。</p>
+
+            <h3>宽泛规则的“最低满足度”</h3>
+            <p>视力/身高排序、性别搭配、前后排均衡这类<strong>宽泛规则</strong>很难严格 100% 达标（例如全班按视力排序，总会有一两对相邻学生逆序）。每条宽泛规则都有<strong>「最低满足度 %」</strong>参数（默认 <strong>90%</strong>）：实际满足程度达到该值就视为“已满足”，结果统计（如“软约束 5/5”）、违规列表和报告不再把这类规则列为未满足。规则页的满足程度徽章仍显示<strong>真实百分比</strong>（如“满足程度 96.3% · 96/423 对比较逆序”），达标时以绿色显示，方便判断还有多少提升空间。</p>
+            <ul>
+                <li>想恢复旧的严格判定，把该参数填 <strong>100</strong> 即可。</li>
+                <li>该参数只对<strong>宽泛规则</strong>生效：固定座位、指定同桌、座位范围、前后排强制等<strong>精确规则</strong>不显示该参数，始终逐人严格判定——12 人班有 1 人违规坐禁区就是未满足，不会被阈值“稀释”。</li>
+                <li>宽泛规则即使设为<strong>硬约束</strong>，也按最低满足度判定（如硬性视力排序默认 90% 达标即可）；只有填 100% 才要求完全满足。</li>
+                <li>阈值判定也会让求解器“适可而止”：所有宽泛规则都达到最低满足度后即停止深入搜索，排座更快，也为随机布局留出空间。</li>
+            </ul>
+
+            <div class="tip">
+                <strong>💡 硬约束冲突早知道：</strong>“指定同桌”“同排/同列/相邻/距离”这类<strong>两人之间</strong>的硬约束如果与固定座位、范围限制互相矛盾（例如两人被固定在相距很远的座位，却要求同桌），排座前就会直接提示“允许座位内不存在任何可行组合”，不用等排座结束才发现。硬约束确实无法全部满足时，程序也会在剩余空间内尽量把软约束做得最好，而不是放弃优化。
+            </div>
+
+            <h3>座位统计</h3>
+            <p>「座位统计」页汇总当前座位的各项指标（如前后排分布、视力分布、同桌重复次数等），可「复制统计结果」或查看「结果详情」；复制前会按当前座位重新计算，避免在刷新节流延迟期间复制到旧统计。页首的<strong>「最近排座结果」</strong>卡片常驻展示最近一次排座的硬/软约束、罚分、耗时与种子，点「查看排座报告」即可查看完整报告——不必回到排座完成时的弹窗；会话内还会保留最近排座结果的列表（小班级最多 20 次；大班级按学生/座位规模自动减少，3600 人满座保留最近 3 条，并在列表下方提示当前上限），每条结果都附带当时布局的轻量班级快照，逐条查看报告时座位图与违规位置保持一致，仅点击时仍对应当前布局的结果提供「定位」跳转。班级重命名不会清空最近一次排座结果，历史结果快照中的班级名会同步更新；学生被移除或座位被停用后，历史结果仍按当时快照完整展示，当前布局的统计/报告则按最新状态重新计算。</p>
+
+            <h3>违规标注</h3>
+            <p>自动排座后，座位图会用角标标出未满足规则涉及的座位（座位图顶栏的<strong>「违规标注」</strong>开关控制显示）。不需要时可随时关闭开关清除标注；手动调整布局后标注也会自动消失，避免残留过时信息。点击报告里的「定位」会切换到座位图并聚焦对应座位。</p>
+        </section>
+
+        <section id="manual">
+            <h2>✋ 手动调整</h2>
+
+            <h3>拖拽交换</h3>
+            <ul>
+                <li>把学生拖到空座位：移动。</li>
+                <li>把学生拖到有人的座位：两人交换。</li>
+                <li>拖动时被固定规则锁定的座位会被限制，无法放入。</li>
+            </ul>
+
+            <h3>右键菜单</h3>
+            <p>右键点击座位可查看学生信息、移动到指定座位、与指定座位交换、清空座位、设为固定位置等。</p>
+
+            <h3>撤销 / 重做</h3>
+            <ul>
+                <li><span class="kbd">Ctrl+Z</span> 撤销，<span class="kbd">Ctrl+Y</span> 重做。</li>
+                <li>撤销步数上限可在「设置 → 窗口与交互 → 撤销步数上限」中调整。</li>
+                <li>撤销/重做正好回到最近一次保存时的状态时，未保存标记会自动清除，标题栏不再显示 <code>*</code>；再次保存后旧保存点会自动失效。</li>
+                <li>学生增删改、教室布局与座位启停、规则编辑、排座结果、快照操作、班级级设置修改都会进入同一撤销栈，可用 <span class="kbd">Ctrl+Z</span> 撤销。</li>
+            </ul>
+
+            <h3>演示模式</h3>
+            <p>座位图页「演示模式」以全屏大字号展示座位表，适合教室投影；按 <span class="kbd">Esc</span> 或点击「退出演示」返回。</p>
+
+            <h3>高亮与定位</h3>
+            <p>在学生管理中选中学生后点击「高亮到座位图」，座位图会自动定位并高亮该学生；排座报告中的“定位”也会跳回座位图对应座位。</p>
+        </section>
+
+        <section id="snapshot">
+            <h2>📸 快照管理</h2>
+            <p>快照记录某一时刻的完整座位布局（含同桌分组），保存在班级文件中，用于对比方案、历史规则参考和恢复。</p>
+            <ul>
+                <li><strong>保存当前布局：</strong>为当前座位创建快照。</li>
+                <li><strong>恢复此快照：</strong>回到快照中的座位安排；若部分座位因布局变更已不存在，会统计并提示无法还原的数量。</li>
+                <li><strong>重命名 / 删除 / 清空全部：</strong>支持搜索（可用正则）与按时间排序。</li>
+            </ul>
+            <div class="tip">
+                <strong>💡 历史规则：</strong>“不能连续 N 次…”等历史规则依赖快照。建议每次排座后保存快照，并保留最近 3–5 次；最大快照数量可在设置中调整，超出后自动删除最旧的快照。
+            </div>
+        </section>
+
+        <section id="export">
+            <h2>🖨️ 报告 / 导出 / 打印</h2>
+            <ul>
+                <li><strong>排座报告：</strong>座位图页「排座报告」，展示硬约束满足情况、停止原因、随机种子、规则偏差明细；可复制为文本或导出为 HTML。</li>
+                <li><strong>导出 CSV：</strong>导出当前座位表为表格（UTF-8 with BOM，Excel 可直接打开）。</li>
+                <li><strong>导出 PNG：</strong>导出座位图图片（文件名使用导出开始时的班级信息，并限制单边长度、倍率与总像素避免内存峰值过高）；导出进行中再次点击会提示稍候，避免共用渲染画布互相覆盖；若渲染结果为空白会明确提示失败而不是保存空白图。</li>
+                <li><strong>打印：</strong>顶栏「打印」调用系统打印界面，大班级自动分页；无打印机或打印失败时会说明原因，并自动改为导出可打印网页；也可在打印菜单中直接选择“导出可打印网页”。</li>
+                <li><strong>导出可打印网页：</strong>生成带打印样式的 HTML（表头跨页重复、行不跨页、页边距自适应），适合去打印店排版打印。</li>
+            </ul>
+            <div class="tip">
+                <strong>💡 写入安全：</strong>所有导出（CSV / PNG / HTML）都先在内存或临时文件中完整生成，再原子替换到目标位置；即使导出过程被中断，也不会破坏已有的同名文件，且不会在用户导出目录留下 <code>.bak</code> 副本。
+            </div>
+        </section>
+
+        <section id="settings">
+            <h2>⚙️ 系统设置</h2>
+            <p>设置页左侧按分类浏览，也可直接搜索；所有修改<strong>立即生效</strong>并自动写入配置文件。设置分为<strong>全局设置</strong>（对所有班级生效）与<strong>班级级设置</strong>（仅当前班级，优先级更高，如求解强度、均衡档计算时长、随机种子、搜索增强、自动保存快照、最多快照数）。班级级设置修改会记入当前班级的撤销栈，可用 <span class="kbd">Ctrl+Z</span> 撤销；全局设置直接写入本机配置，不进入撤销栈。</p>
+            <table>
+                <tr><th>分类</th><th>主要内容</th></tr>
+                <tr><td>常规</td><td>学生属性显示（控制学生列表与 CSV 的列）；窗口与交互（清空座位前确认、关闭最后一个标签页的行为、自动排座后保存快照、撤销步数上限、界面主题）；单实例说明。</td></tr>
+                <tr><td>座位图</td><td>座位图上显示的内容（如班干部标记）与座位最大宽度。</td></tr>
+                <tr><td>自动保存</td><td>启用实时自动保存、自动保存延迟、保留自动备份数量、最近文件数量上限、自动保存目录等。</td></tr>
+                <tr><td>排座算法</td><td>求解强度（快速 / 均衡 / 强力）、均衡档计算时长、最多保留快照数量、随机种子；搜索增强（启用遗传算法、启用 Pareto 种群、搜索随机程度）。</td></tr>
+                <tr><td>数据与文件</td><td>新建班级时自动创建班级文件、数据目录、恢复默认设置等。</td></tr>
+            </table>
+
+            <h3>关于卡片</h3>
+            <p>设置页底部的「关于」卡片显示：程序版本、数据目录、配置文件路径、日志目录、上次是否异常退出，并提供「打开日志目录」「打开配置目录」按钮。反馈问题时请附上日志目录中的 <code>crash-*.log</code>。</p>
+
+            <div class="warning">
+                <strong>⚠️ 配置文件：</strong>配置文件位于 <code>%LOCALAPPDATA%\ClassSeating\settings.ini</code>。若配置文件损坏，程序会将其备份为 <code>settings.ini.corrupt-时间戳</code> 后使用默认设置启动，并在启动时提示。设置保存失败（如文件只读）时会在设置页显示具体原因。
+            </div>
+        </section>
+
+        <section id="library">
+            <h2>🗂️ 班级库与单实例</h2>
+
+            <h3>班级库</h3>
+            <p>「班级库」页可添加多个存放 <code>.seat</code> 文件的目录，自动列出其中的班级（显示文件名、班级名、年级、修改时间），支持搜索、收藏、打开、在文件夹中显示、复制路径。</p>
+
+            <h3>单实例运行</h3>
+            <p>程序同一时间只运行一个窗口：</p>
+            <ul>
+                <li>再次双击程序图标：不会打开第二个窗口，而是把已运行的窗口带到前台。</li>
+                <li>双击 <code>.seat</code> 文件（已关联时）或从命令行传入文件路径：由已运行的窗口打开该班级，作为新标签页。</li>
+                <li>同时打开多个 <code>.seat</code> 文件（例如选中多个后回车）会全部依次打开，不会互相覆盖丢失。</li>
+            </ul>
+
+            <h3>快捷键速查</h3>
+            <table>
+                <tr><th>快捷键</th><th>功能</th></tr>
+                <tr><td><span class="kbd">Ctrl+N</span> / <span class="kbd">Ctrl+O</span> / <span class="kbd">Ctrl+S</span></td><td>新建 / 打开 / 保存</td></tr>
+                <tr><td><span class="kbd">Ctrl+Shift+S</span> / <span class="kbd">Ctrl+R</span></td><td>另存为 / 最近打开</td></tr>
+                <tr><td><span class="kbd">Ctrl+Z</span> / <span class="kbd">Ctrl+Y</span></td><td>撤销 / 重做</td></tr>
+                <tr><td><span class="kbd">F5</span></td><td>自动排座</td></tr>
+                <tr><td><span class="kbd">Ctrl+P</span></td><td>打印 / 导出座位表</td></tr>
+                <tr><td><span class="kbd">Ctrl+F</span></td><td>聚焦当前页搜索框</td></tr>
+                <tr><td><span class="kbd">Ctrl+1</span> ～ <span class="kbd">Ctrl+7</span></td><td>切换座位图、学生、教室、规则、统计、设置、班级库</td></tr>
+                <tr><td><span class="kbd">Ctrl+Tab</span> / <span class="kbd">Ctrl+Shift+Tab</span></td><td>切换到下一个 / 上一个班级标签</td></tr>
+                <tr><td><span class="kbd">Ctrl+A</span></td><td>学生列表全选</td></tr>
+                <tr><td><span class="kbd">F2</span> / <span class="kbd">Delete</span></td><td>编辑选中学生 / 删除选中学生</td></tr>
+                <tr><td><span class="kbd">Esc</span></td><td>退出演示模式 / 关闭顶部提示</td></tr>
+            </table>
+        </section>
+
+        <section id="faq">
+            <h2>❓ 常见问题</h2>
+
+            <h4>Q1：150% / 200% 缩放下窗口或列表不完整怎么办？</h4>
+            <p>A：窗口最小尺寸会按当前显示器工作区自动收敛，不会要求一个大于屏幕的窗口；学生工具栏会自动换行，列表表头固定，纵向滚轮滚动学生行，宽表格使用底部横向滚动条。跨显示器移动窗口时会重新计算 DPI 与最小尺寸。</p>
+
+            <h4>Q2：排座时间太长怎么办？</h4>
+            <p>A：减少规则数量或降低软约束优先级；在「设置 → 排座算法 → 求解强度 → 均衡档计算时长」中调整上限（快速档约使用一半，强力档约使用两倍，最高 120 秒）。达到时长上限时报告会注明“达到均衡档计算时长上限”，此时结果仍是当前最优解。也可以再次点击「自动排座」或直接关闭窗口来中止当前计算。</p>
+
+            <h4>Q2：为什么有些规则没有满足？</h4>
+            <p>A：硬性约束会尽量全部满足；若两条硬约束互相矛盾（如两人既必须同桌又必须不同排且教室只有一排），报告会显示未满足项。软约束按优先级取舍。可查看「排座报告」中的偏差明细。</p>
+
+            <h4>Q3：历史对比规则不生效？</h4>
+            <p>A：历史规则需要快照。确认之前保存过快照且数量足够（“不能连续 3 次”需要至少 2 份历史快照），并检查规则中“对比最近 N 次”的设置。</p>
+
+            <h4>Q4：自定义条件提示语法错误？</h4>
+            <p>A：对照<a href="#custom">自定义条件参数表</a>：运算符只能是 <code>= != &gt; &lt; &gt;= &lt;= ~ !~</code>；“且”用 <code>&amp;&amp;</code> 或 <code>;</code>，“或”用 <code>||</code>；不支持括号与 AND/OR 关键字。<code>~</code> 右侧需为合法正则。</p>
+
+            <h4>Q5：打开班级文件提示“文件不完整”？</h4>
+            <p>A：说明文件缺少结尾标记，通常由保存中断或文件被截断导致。程序不会加载半截数据；可从数据目录的自动保存文件或 <code>.bak</code> 备份恢复。</p>
+
+            <h4>Q6：如何备份数据？</h4>
+            <p>A：定期「保存」或「另存为」<code>.seat</code> 文件即可；也可在「班级库」中添加常用目录便于集中管理。自动保存文件不能代替正式备份。</p>
+
+            <h4>Q7：学生列表少了某些列？</h4>
+            <p>A：学生属性列由「设置 → 学生属性显示」控制。打开对应开关后列会立即出现；导出的 CSV 也只包含当前显示的列。</p>
+
+            <h4>Q8：第二次启动没有反应？</h4>
+            <p>A：这是单实例设计，程序会把已运行的窗口切到前台。若想同时编辑两个班级，请在同一个窗口中新建标签页。</p>
+
+            <h4>Q9：程序异常退出后怎么办？</h4>
+            <p>A：重新启动会提示恢复上次会话；若未能恢复，可先查看「设置 → 关于」中的数据目录，自动保存文件位于该目录；崩溃日志 <code>crash-*.log</code> 与非致命日志 <code>notes.log</code> 位于 <code>%LOCALAPPDATA%\ClassSeating\</code>。反馈问题时请附上日志。</p>
+        </section>
+
+        <footer>
+            <p>班级排座系统 v0.3.0 · WinUI 3 版 | 使用教程</p>
+            <p>如有问题或建议，请联系开发者</p>
+        </footer>
+    </div>
+</body>
+</html>

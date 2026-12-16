@@ -1,0 +1,2094 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using ClassSeating.Models;
+using ClassSeating.WinUI.Helpers;
+using Microsoft.UI.Input;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
+
+namespace ClassSeating.WinUI.Pages
+{
+    public sealed partial class StudentsPage : UserControl, IPageLifecycle
+    {
+        private readonly AppState _state;
+        private readonly DeferredRefreshGate _refreshGate = new();
+        private bool _pendingClassChange;
+        private bool _pendingSeatingChange;
+        private readonly IntPtr _hwnd;
+        private readonly bool _ready;
+        private List<Student> _filtered = [];
+        private readonly Dictionary<int, TextBlock> _sortArrows = [];
+        private bool _suppressSelection;
+        private bool _suppressSortRefresh;
+        private bool _suppressFilters;
+        private bool _sortAscending = true;
+        private sealed class SortKey
+        {
+            public int Field;
+            public bool Ascending;
+        }
+        private readonly List<SortKey> _secondarySort = [];
+        private sealed class ListColumn
+        {
+            public string Key;
+            public string Header;
+            public GridLength Width;
+            public double MinWidth;
+            public int SortIndex;   // -1 表示该列不可排序
+        }
+        private List<ListColumn> _columns = [];
+        private string _columnSignature;
+        private double _tableMinWidth;
+        private double _tableWidth;
+        private bool _syncingScroll;
+        private ScrollViewer _subscribedListScroll;
+        private readonly Dictionary<string, bool> _columnOverrides = [];
+        private double _minHeight = double.NaN;
+        private double _maxHeight = double.NaN;
+        private double _minGrade = double.NaN;
+        private double _maxVision = double.NaN;
+        private NumberBox _numMinHeight;
+        private NumberBox _numMaxHeight;
+        private NumberBox _numMinGrade;
+        private NumberBox _numMaxVision;
+        private Flyout _advancedFlyout;
+        private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _searchTimer;
+        private const string AllGroups = "全部小组";
+        private const string Ungrouped = "（未分组）";
+
+        public StudentsPage(AppState state, IntPtr hwnd)
+        {
+            _state = state;
+            _hwnd = hwnd;
+            InitializeComponent();
+
+            CboSort.Items.Add("按姓名");
+            CboSort.Items.Add("按学号");
+            CboSort.Items.Add("按小组");
+            CboSort.Items.Add("按成绩");
+            CboSort.Items.Add("按身高");
+            CboSort.Items.Add("按视力");
+            CboSort.Items.Add("按座位");
+            CboSort.SelectedIndex = 0;
+
+            CboGenderFilter.Items.Add("全部性别");
+            CboGenderFilter.Items.Add("男生");
+            CboGenderFilter.Items.Add("女生");
+            CboGenderFilter.Items.Add("其他");
+            CboGenderFilter.SelectedIndex = 0;
+
+            CboSeatFilter.Items.Add("全部座位状态");
+            CboSeatFilter.Items.Add("已入座");
+            CboSeatFilter.Items.Add("未入座");
+            CboSeatFilter.Items.Add("需前排");
+            CboSeatFilter.Items.Add("班干部");
+            CboSeatFilter.SelectedIndex = 0;
+
+            CboGroupFilter.Items.Add(AllGroups);
+            CboGroupFilter.SelectedIndex = 0;
+            BuildAdvancedFilter();
+            _columns = BuildColumns();
+            _columnSignature = ColumnSignature(_columns);
+            ApplyColumnLayout();
+            BuildHeader();
+            UpdateSortUi();
+
+            ListStudents.KeyDown += ListStudents_KeyDown;
+            ListStudents.RightTapped += ListStudents_RightTapped;
+            ListStudents.Loaded += (_, _) =>
+            {
+                ScrollViewer scroll = GetListScrollViewer();
+                if (scroll == null || ReferenceEquals(_subscribedListScroll, scroll)) return;
+                _subscribedListScroll = scroll;
+                scroll.HorizontalScrollMode = ScrollMode.Auto;
+                scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+                scroll.VerticalScrollMode = ScrollMode.Auto;
+                scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                scroll.ViewChanged += (sender, _) =>
+                {
+                    UpdateListWidth();
+                    SyncHorizontalScroll(((ScrollViewer)sender).HorizontalOffset);
+                };
+            };
+
+            _ready = true;
+
+            _state.ClassChanged += OnClassChanged;
+            // 安排/交换座位只触发 SeatingChanged，学生列表的“座位”列需要同步刷新。
+            _state.SeatingChanged += OnSeatingChanged;
+            _searchTimer = DispatcherQueue.CreateTimer();
+            _searchTimer.Interval = TimeSpan.FromMilliseconds(200);
+            _searchTimer.IsRepeating = false;
+            _searchTimer.Tick += (_, _) =>
+            {
+                _searchTimer.Stop();
+                if (!_refreshGate.CanRefreshNow())
+                {
+                    _pendingSeatingChange = true;
+                    return;
+                }
+                RefreshList();
+            };
+            RefreshList();
+        }
+
+        public sealed class StudentViewState
+        {
+            public string Search = "";
+            public int GenderFilter;
+            public int SeatFilter;
+            public string GroupFilter = AllGroups;
+            public int SortIndex;
+            public bool SortAscending = true;
+            public List<KeyValuePair<int, bool>> SecondarySort = [];
+            public double MinHeight = double.NaN;
+            public double MaxHeight = double.NaN;
+            public double MinGrade = double.NaN;
+            public double MaxVision = double.NaN;
+            public Dictionary<string, bool> ColumnOverrides = [];
+            public double VerticalOffset;
+            public double HorizontalOffset;
+        }
+
+        public StudentViewState CaptureViewState()
+        {
+            ScrollViewer scroll = GetListScrollViewer();
+            return new StudentViewState
+            {
+                Search = TxtSearch.Text ?? "",
+                GenderFilter = Math.Max(0, CboGenderFilter.SelectedIndex),
+                SeatFilter = Math.Max(0, CboSeatFilter.SelectedIndex),
+                GroupFilter = CboGroupFilter.SelectedItem as string ?? AllGroups,
+                SortIndex = Math.Max(0, CboSort.SelectedIndex),
+                SortAscending = _sortAscending,
+                SecondarySort = _secondarySort.Select(k => new KeyValuePair<int, bool>(k.Field, k.Ascending)).ToList(),
+                MinHeight = _minHeight,
+                MaxHeight = _maxHeight,
+                MinGrade = _minGrade,
+                MaxVision = _maxVision,
+                ColumnOverrides = new Dictionary<string, bool>(_columnOverrides),
+                VerticalOffset = scroll?.VerticalOffset ?? 0,
+                HorizontalOffset = scroll?.HorizontalOffset ?? 0
+            };
+        }
+
+        public void RestoreViewState(StudentViewState state)
+        {
+            _suppressFilters = true;
+            _suppressSortRefresh = true;
+            _searchTimer?.Stop();
+            TxtSearch.Text = state?.Search ?? "";
+            CboGenderFilter.SelectedIndex = Math.Max(0, Math.Min(CboGenderFilter.Items.Count - 1, state?.GenderFilter ?? 0));
+            CboSeatFilter.SelectedIndex = Math.Max(0, Math.Min(CboSeatFilter.Items.Count - 1, state?.SeatFilter ?? 0));
+            RefreshGroupFilter();
+            string group = state?.GroupFilter ?? AllGroups;
+            int groupIndex = CboGroupFilter.Items.IndexOf(group);
+            CboGroupFilter.SelectedIndex = groupIndex >= 0 ? groupIndex : 0;
+            CboSort.SelectedIndex = Math.Max(0, Math.Min(CboSort.Items.Count - 1, state?.SortIndex ?? 0));
+            _sortAscending = state?.SortAscending ?? true;
+            _secondarySort.Clear();
+            if (state?.SecondarySort != null)
+                foreach (KeyValuePair<int, bool> key in state.SecondarySort)
+                    _secondarySort.Add(new SortKey { Field = key.Key, Ascending = key.Value });
+            _minHeight = state?.MinHeight ?? double.NaN;
+            _maxHeight = state?.MaxHeight ?? double.NaN;
+            _minGrade = state?.MinGrade ?? double.NaN;
+            _maxVision = state?.MaxVision ?? double.NaN;
+            if (_numMinHeight != null) _numMinHeight.Value = _minHeight;
+            if (_numMaxHeight != null) _numMaxHeight.Value = _maxHeight;
+            if (_numMinGrade != null) _numMinGrade.Value = _minGrade;
+            if (_numMaxVision != null) _numMaxVision.Value = _maxVision;
+            _columnOverrides.Clear();
+            if (state?.ColumnOverrides != null)
+                foreach (KeyValuePair<string, bool> key in state.ColumnOverrides)
+                    _columnOverrides[key.Key] = key.Value;
+            _suppressFilters = false;
+            _suppressSortRefresh = false;
+            RefreshColumns();
+            UpdateSortUi();
+            RefreshList();
+            double vertical = state?.VerticalOffset ?? 0;
+            double horizontal = state?.HorizontalOffset ?? 0;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                GetListScrollViewer()?.ChangeView(horizontal, vertical, null, true);
+                ListScroll?.ChangeView(horizontal, null, null, true);
+            });
+        }
+
+        public void ResetViewState()
+        {
+            RestoreViewState(new StudentViewState());
+        }
+
+        public void FocusSearch()
+        {
+            TxtSearch.Focus(FocusState.Programmatic);
+            TxtSearch.SelectAll();
+        }
+
+        public Task EditSelectedForShortcut()
+        {
+            return EditSelectedAsync();
+        }
+
+        public Task DeleteSelectedForShortcut()
+        {
+            return DeleteSelectedAsync();
+        }
+
+        private void BtnColumns_Click(object sender, RoutedEventArgs e)
+        {
+            MenuFlyout flyout = new();
+            (string Key, string Header)[] builtIns =
+            [
+                ("#", "序号"), ("name", "姓名"), ("number", "学号"), ("gender", "性别"),
+                ("height", "身高"), ("vision", "视力"), ("group", "小组"), ("leader", "干部"),
+                ("grade", "成绩"), ("notes", "备注"), ("seat", "座位")
+            ];
+            foreach ((string key, string header) in builtIns)
+            {
+                string columnKey = key;
+                ToggleMenuFlyoutItem item = new()
+                {
+                    Text = header,
+                    IsChecked = _columns.Exists(c => c.Key == columnKey)
+                };
+                item.Click += (_, _) =>
+                {
+                    _columnOverrides[columnKey] = item.IsChecked;
+                    RefreshColumns();
+                    RefreshList();
+                };
+                flyout.Items.Add(item);
+            }
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            MenuFlyoutItem all = new() { Text = "显示全部信息列" };
+            all.Click += (_, _) =>
+            {
+                foreach ((string key, _) in builtIns) _columnOverrides[key] = true;
+                RefreshColumns();
+                RefreshList();
+                _state.RaiseStatus("已显示全部学生信息列，自定义属性列会自动加入");
+            };
+            flyout.Items.Add(all);
+            MenuFlyoutItem reset = new() { Text = "恢复默认列" };
+            reset.Click += (_, _) =>
+            {
+                _columnOverrides.Clear();
+                RefreshColumns();
+                RefreshList();
+            };
+            flyout.Items.Add(reset);
+            List<string> customKeys = GetCustomPropertyKeys();
+            if (customKeys.Count > 0)
+            {
+                flyout.Items.Add(new MenuFlyoutSeparator());
+                MenuFlyoutItem custom = new()
+                {
+                    Text = "自定义属性（自动显示）：" + string.Join("、", customKeys.ToArray()),
+                    IsEnabled = false
+                };
+                flyout.Items.Add(custom);
+            }
+            flyout.ShowAt(BtnColumns);
+        }
+
+        public void OnPageDeactivated()
+        {
+            _refreshGate.Deactivate();
+            _searchTimer?.Stop();
+        }
+
+        public void OnPageActivated()
+        {
+            if (!_refreshGate.Activate()) return;
+            if (_pendingClassChange)
+            {
+                _pendingClassChange = false;
+                _pendingSeatingChange = false;
+                if (_state.Class == null)
+                {
+                    RefreshList();
+                }
+                else
+                {
+                    RefreshGroupFilter();
+                    RefreshColumns();
+                    RefreshList();
+                }
+            }
+            else if (_pendingSeatingChange)
+            {
+                _pendingSeatingChange = false;
+                if (_state.Class != null) RefreshColumns();
+                RefreshList();
+            }
+        }
+
+        private void OnClassChanged()
+        {
+            if (!_refreshGate.CanRefreshNow())
+            {
+                _pendingClassChange = true;
+                return;
+            }
+            ApplyClassChanged();
+        }
+
+        private void ApplyClassChanged()
+        {
+            if (_state.Class == null)
+            {
+                RefreshList();
+                return;
+            }
+            RefreshGroupFilter();
+            RefreshColumns();
+            RefreshList();
+        }
+
+        private void OnSeatingChanged()
+        {
+            if (!_ready) return;
+            if (!_refreshGate.CanRefreshNow())
+            {
+                _pendingSeatingChange = true;
+                return;
+            }
+            // 设置页切换“学生属性显示”只触发 SeatingChanged；列签名变化时重建表头与列表。
+            RefreshColumns();
+            RefreshList();
+        }
+
+        /// <summary>内置列按设置显示，自定义属性列自动加入当前班级。</summary>
+        private List<ListColumn> BuildColumns()
+        {
+            AppSettings settings = _state.Settings;
+            List<ListColumn> columns = [];
+            AddBuiltInColumn(columns, NewColumn("#", "#", 40, 40, -1), true);
+            AddBuiltInColumn(columns, NewColumn("name", "姓名", 160, 160, 0), true);
+            AddBuiltInColumn(columns, NewColumn("number", "学号", 80, 80, 1), settings.ShowStudentNumber);
+            AddBuiltInColumn(columns, NewColumn("gender", "性别", 50, 50, -1), settings.ShowGender);
+            AddBuiltInColumn(columns, NewColumn("height", "身高", 70, 70, 4), settings.ShowHeight);
+            AddBuiltInColumn(columns, NewColumn("vision", "视力", 80, 80, 5), settings.ShowVision);
+            AddBuiltInColumn(columns, NewColumn("group", "小组", 80, 80, 2), settings.ShowGroup);
+            AddBuiltInColumn(columns, NewColumn("leader", "干部", 50, 50, -1), settings.ShowLeader);
+            AddBuiltInColumn(columns, NewColumn("grade", "成绩", 55, 55, 3), settings.ShowGrade);
+            AddBuiltInColumn(columns, NewColumn("notes", "备注", 150, 110, -1), settings.ShowNotes);
+            AddBuiltInColumn(columns, NewColumn("seat", "座位", 100, 100, 6), true);
+            foreach (string key in GetCustomPropertyKeys())
+                columns.Add(NewColumn("custom:" + key, key, 130, 100, -1));
+            return columns;
+        }
+
+        private void AddBuiltInColumn(List<ListColumn> columns, ListColumn column, bool defaultVisible)
+        {
+            bool visible = _columnOverrides.TryGetValue(column.Key, out bool overridden)
+                ? overridden : defaultVisible;
+            if (visible) columns.Add(column);
+        }
+
+        private List<string> GetCustomPropertyKeys()
+        {
+            HashSet<string> keys = new(StringComparer.OrdinalIgnoreCase);
+            if (_state.Class?.Students != null)
+            {
+                foreach (Student student in _state.Class.Students)
+                {
+                    if (student?.CustomProperties == null) continue;
+                    foreach (string key in student.CustomProperties.Keys)
+                        if (!string.IsNullOrWhiteSpace(key)) keys.Add(key.Trim());
+                }
+            }
+            List<string> result = [.. keys];
+            result.Sort(StringComparer.CurrentCultureIgnoreCase);
+            return result;
+        }
+
+        private static string GetCustomPropertyValue(Student student, string key)
+        {
+            if (student?.CustomProperties == null || string.IsNullOrWhiteSpace(key)) return "";
+            foreach (KeyValuePair<string, string> property in student.CustomProperties)
+            {
+                if (string.Equals((property.Key ?? "").Trim(), key.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return property.Value ?? "";
+            }
+            return "";
+        }
+
+        private void RefreshColumns()
+        {
+            List<ListColumn> columns = BuildColumns();
+            string signature = ColumnSignature(columns);
+            if (signature == _columnSignature) return;
+            _columns = columns;
+            _columnSignature = signature;
+            ApplyColumnLayout();
+            BuildHeader();
+        }
+
+        private static ListColumn NewColumn(string key, string header, double width,
+            double minWidth, int sortIndex)
+        {
+            return NewColumn(key, header, new GridLength(width), minWidth, sortIndex);
+        }
+
+        private static ListColumn NewColumn(string key, string header, GridLength width,
+            double minWidth, int sortIndex)
+        {
+            ListColumn column = new()
+            {
+                Key = key,
+                Header = header,
+                Width = width,
+                MinWidth = minWidth,
+                SortIndex = sortIndex
+            };
+            return column;
+        }
+
+        private static string ColumnSignature(List<ListColumn> columns)
+        {
+            StringBuilder sb = new();
+            foreach (ListColumn column in columns) sb.Append(column.Key).Append('|');
+            return sb.ToString();
+        }
+
+        private void ApplyColumnLayout()
+        {
+            if (HeaderGrid == null) return;
+            _tableMinWidth = 0;
+            foreach (ListColumn column in _columns)
+                _tableMinWidth += column.Width.IsAbsolute || column.Width.IsAuto
+                    ? Math.Max(column.Width.Value, column.MinWidth) : column.MinWidth;
+            HeaderGrid.MinWidth = Math.Max(600, _tableMinWidth);
+            UpdateListWidth();
+        }
+
+        private void ListScroll_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            UpdateListWidth();
+        }
+
+        /// <summary>列宽总和小于视口时把表格撑满，避免右侧留下一条空白。</summary>
+        private void UpdateListWidth()
+        {
+            if (HeaderGrid == null || ListStudents == null) return;
+            ScrollViewer list = GetListScrollViewer();
+            double listViewport = list?.ViewportWidth ?? ListStudents.ActualWidth;
+            double headerViewport = ListScroll?.ViewportWidth ?? listViewport;
+            if (listViewport <= 0 && headerViewport <= 0) return;
+            double rowWidth = Math.Max(_tableMinWidth, listViewport);
+            double headerWidth = Math.Max(_tableMinWidth, headerViewport);
+            if (_tableMinWidth > listViewport)
+                headerWidth += Math.Max(0, headerViewport - listViewport);
+            _tableWidth = rowWidth;
+            if (double.IsNaN(HeaderGrid.Width) || Math.Abs(HeaderGrid.Width - headerWidth) > 0.5)
+                HeaderGrid.Width = headerWidth;
+            foreach (object entry in ListStudents.Items)
+                if (entry is ListViewItem item) item.MinWidth = rowWidth;
+        }
+
+        private ScrollViewer GetListScrollViewer()
+        {
+            return FindDescendant<ScrollViewer>(ListStudents);
+        }
+
+        private static T FindDescendant<T>(DependencyObject root) where T : DependencyObject
+        {
+            if (root == null) return null;
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(root, i);
+                if (child is T match) return match;
+                T nested = FindDescendant<T>(child);
+                if (nested != null) return nested;
+            }
+            return null;
+        }
+
+        private void SyncHorizontalScroll(double offset)
+        {
+            if (_syncingScroll) return;
+            _syncingScroll = true;
+            try
+            {
+                ScrollViewer list = GetListScrollViewer();
+                if (list == null || ListScroll == null) return;
+                double listMax = Math.Max(0, list.ExtentWidth - list.ViewportWidth);
+                double headerMax = Math.Max(0, ListScroll.ExtentWidth - ListScroll.ViewportWidth);
+                double target = Math.Max(0, Math.Min(offset, Math.Min(listMax, headerMax)));
+                list.ChangeView(target, null, null, false);
+                ListScroll.ChangeView(target, null, null, false);
+                double actual = Math.Min(list.HorizontalOffset, ListScroll.HorizontalOffset);
+                if (Math.Abs(list.HorizontalOffset - actual) > 0.5)
+                    list.ChangeView(actual, null, null, false);
+                if (Math.Abs(ListScroll.HorizontalOffset - actual) > 0.5)
+                    ListScroll.ChangeView(actual, null, null, false);
+            }
+            finally { _syncingScroll = false; }
+        }
+
+        #region 列表
+
+        private void RefreshList()
+        {
+            if (!_ready || _state.Class == null) return;
+            double previousOffset = GetListScrollViewer()?.VerticalOffset ?? 0;
+
+            Dictionary<string, string> seats = [];
+            Dictionary<string, int[]> seatIndex = [];
+            Classroom room = _state.Class.Classroom;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null)
+                    {
+                        seats[room.Seats[r, c].Student.Id] = (r + 1) + "排" + (c + 1) + "列";
+                        seatIndex[room.Seats[r, c].Student.Id] = new int[] { r, c };
+                    }
+
+            string keyword = (TxtSearch.Text ?? "").Trim();
+            string[] tokens = keyword.Length == 0 ? new string[0]
+                : keyword.Split(new char[] { ' ', '\t', '\u3000' }, StringSplitOptions.RemoveEmptyEntries);
+            int genderFilter = Math.Max(0, CboGenderFilter.SelectedIndex);
+            int seatFilter = Math.Max(0, CboSeatFilter.SelectedIndex);
+            string groupFilter = CboGroupFilter.SelectedItem as string;
+            bool groupFiltered = !string.IsNullOrEmpty(groupFilter) && groupFilter != AllGroups;
+            bool ungroupedOnly = groupFilter == Ungrouped;
+
+            List<Student> list = [];
+            foreach (Student s in _state.Class.Students)
+            {
+                if (tokens.Length > 0 && !MatchesKeywords(s, tokens)) continue;
+                if (genderFilter == 1 && s.Gender != Gender.Male) continue;
+                if (genderFilter == 2 && s.Gender != Gender.Female) continue;
+                if (genderFilter == 3 && s.Gender != Gender.Other) continue;
+                if (seatFilter == 1 && !seats.ContainsKey(s.Id)) continue;
+                if (seatFilter == 2 && seats.ContainsKey(s.Id)) continue;
+                if (seatFilter == 3 && !s.NeedsFrontRow) continue;
+                if (seatFilter == 4 && !s.IsLeader) continue;
+                if (!double.IsNaN(_minHeight) && (!s.HasHeight || s.Height < _minHeight)) continue;
+                if (!double.IsNaN(_maxHeight) && (!s.HasHeight || s.Height > _maxHeight)) continue;
+                if (!double.IsNaN(_minGrade) && (!s.HasGrade || s.Grade < _minGrade)) continue;
+                if (!double.IsNaN(_maxVision) && (!s.HasVision || s.Vision > _maxVision)) continue;
+                if (groupFiltered)
+                {
+                    string group = (s.Group ?? "").Trim();
+                    if (ungroupedOnly)
+                    {
+                        if (group.Length > 0) continue;
+                    }
+                    else if (!string.Equals(group, groupFilter, StringComparison.CurrentCultureIgnoreCase))
+                    {
+                        continue;
+                    }
+                }
+                list.Add(s);
+            }
+
+            List<SortKey> sortKeys = ActiveSortKeys();
+            list.Sort((Student a, Student b) =>
+            {
+                foreach (SortKey key in sortKeys)
+                {
+                    int result = StudentSortHelper.CompareByField(key.Field, a, b, seatIndex, key.Ascending);
+                    if (result != 0) return result;
+                }
+                return string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
+            });
+            _filtered = list;
+
+            // 重建列表后恢复原来的选中项，避免自动保存/座位变化把选择清空。
+            List<string> selectedIds = [];
+            foreach (object obj in ListStudents.SelectedItems)
+            {
+                ListViewItem selectedItem = obj as ListViewItem;
+                Student selectedStudent = selectedItem == null ? null : selectedItem.Tag as Student;
+                if (selectedStudent != null) selectedIds.Add(selectedStudent.Id);
+            }
+
+            _suppressSelection = true;
+            ListStudents.Items.Clear();
+            List<ListViewItem> items = [];
+            for (int i = 0; i < list.Count; i++)
+            {
+                ListViewItem item = BuildItem(i + 1, list[i], seats);
+                ListStudents.Items.Add(item);
+                items.Add(item);
+            }
+            if (selectedIds.Count > 0)
+            {
+                HashSet<string> keep = [.. selectedIds];
+                foreach (ListViewItem item in items)
+                {
+                    Student student = item.Tag as Student;
+                    if (student != null && keep.Contains(student.Id)) item.IsSelected = true;
+                }
+            }
+            _suppressSelection = false;
+
+            LblFilterSummary.Text = BuildFilterSummary(keyword, genderFilter, seatFilter, groupFiltered ? groupFilter : null)
+                + AdvancedFilterSummary();
+            bool advancedActive = AdvancedFilterActive();
+            BtnClearFilters.IsEnabled = keyword.Length > 0 || genderFilter > 0 || seatFilter > 0 || groupFiltered || advancedActive;
+
+            bool filtering = keyword.Length > 0 || genderFilter > 0 || seatFilter > 0 || groupFiltered || advancedActive;
+            bool empty = list.Count == 0;
+            ListEmptyState.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            if (empty)
+            {
+                EmptyTitle.Text = filtering ? "没有符合条件的学生" : "还没有学生";
+                EmptyHint.Text = filtering
+                    ? "调整或清除筛选条件后再试。"
+                    : "点击“添加学生”或从“更多”中导入名单。";
+            }
+            UpdateSelectionUi();
+            UpdateListWidth();
+            DispatcherQueue.TryEnqueue(UpdateListWidth);
+            if (previousOffset > 0.5)
+                DispatcherQueue.TryEnqueue(() => { GetListScrollViewer()?.ChangeView(null, previousOffset, null, true); });
+        }
+
+        private string BuildFilterSummary(string keyword, int gender, int seat, string group)
+        {
+            List<string> parts = [];
+            if (keyword.Length > 0) parts.Add("搜索“" + keyword + "”");
+            if (gender == 1) parts.Add("男生");
+            else if (gender == 2) parts.Add("女生");
+            else if (gender == 3) parts.Add("其他");
+            if (seat == 1) parts.Add("已入座");
+            else if (seat == 2) parts.Add("未入座");
+            else if (seat == 3) parts.Add("需前排");
+            else if (seat == 4) parts.Add("班干部");
+            if (group != null) parts.Add(group);
+            if (parts.Count == 0) return "";
+            return "筛选：" + string.Join(" · ", parts);
+        }
+
+        private void UpdateSelectionUi()
+        {
+            if (_state.Class == null) return;
+            int selected = ListStudents.SelectedItems.Count;
+            BtnDeleteStudent.IsEnabled = selected > 0;
+            BtnDeleteStudent.Content = selected > 1 ? "删除选中（" + selected + "）" : "删除选中";
+            MenuEditSelected.IsEnabled = selected == 1;
+            MenuSetLeader.IsEnabled = selected > 0;
+            MenuUnsetLeader.IsEnabled = selected > 0;
+            MenuMoveGroup.IsEnabled = selected > 0;
+            LblCount.Text = string.Format("共 {0} 名学生 · 显示 {1} 名{2}",
+                _state.Class.Students.Count, _filtered.Count,
+                selected > 0 ? " · 已选 " + selected + " 名" : "");
+        }
+
+        private List<Student> GetSelectedStudents()
+        {
+            List<Student> list = [];
+            foreach (object obj in ListStudents.SelectedItems)
+            {
+                ListViewItem item = obj as ListViewItem;
+                Student student = item == null ? null : item.Tag as Student;
+                if (student != null) list.Add(student);
+            }
+            return list;
+        }
+
+        private ListViewItem BuildItem(int index, Student s, Dictionary<string, string> seats)
+        {
+            SeatPalette palette = Visuals.Palette(this);
+            Grid grid = new() { Padding = new Thickness(10, 6, 10, 6) };
+            for (int i = 0; i < _columns.Count; i++)
+                grid.ColumnDefinitions.Add(new ColumnDefinition
+                {
+                    Width = _columns[i].Width,
+                    MinWidth = _columns[i].MinWidth
+                });
+
+            for (int i = 0; i < _columns.Count; i++)
+            {
+                ListColumn column = _columns[i];
+                switch (column.Key)
+                {
+                    case "#":
+                        AddCell(grid, i, index.ToString(), false);
+                        break;
+                    case "name":
+                        AddCell(grid, i, s.Name, true);
+                        break;
+                    case "number":
+                        AddCell(grid, i, s.StudentNumber, false);
+                        break;
+                    case "gender":
+                        AddCell(grid, i, s.HasGender ? Visuals.GenderText(s.Gender) : "", false);
+                        break;
+                    case "height":
+                        AddCell(grid, i, s.HeightText, false);
+                        break;
+                    case "vision":
+                        {
+                            TextBlock vision = AddCell(grid, i, s.VisionText, false);
+                            if (s.NeedsFrontRow)
+                                vision.Foreground = Visuals.Brush(palette.VisionAlert);
+                        }
+                        break;
+                    case "group":
+                        AddCell(grid, i, s.Group, false);
+                        break;
+                    case "leader":
+                        AddCell(grid, i, s.IsLeader ? "是" : "", false);
+                        break;
+                    case "grade":
+                        AddCell(grid, i, s.GradeText, false);
+                        break;
+                    case "notes":
+                        {
+                            TextBlock notes = AddCell(grid, i, s.Notes, false);
+                            notes.TextTrimming = TextTrimming.CharacterEllipsis;
+                        }
+                        break;
+                    case "seat":
+                        {
+                            if (!seats.TryGetValue(s.Id, out string seat)) seat = "未入座";
+                            TextBlock seatText = AddCell(grid, i, seat, false);
+                            if (!seats.ContainsKey(s.Id))
+                                seatText.Foreground = Visuals.Brush(palette.SeatSubText);
+                        }
+                        break;
+                    default:
+                        {
+                            if (!column.Key.StartsWith("custom:", StringComparison.Ordinal)) break;
+                            string propertyKey = column.Key[7..];
+                            AddCell(grid, i, GetCustomPropertyValue(s, propertyKey), false);
+                        }
+                        break;
+                }
+            }
+
+            ListViewItem item = new()
+            {
+                Content = grid,
+                Tag = s,
+                MinWidth = _tableWidth > 0 ? _tableWidth : 600,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            item.RightTapped += StudentItem_RightTapped;
+            AutomationProperties.SetName(item, s.Name ?? "");
+            AutomationProperties.SetHelpText(item, "双击编辑，右键查看更多操作");
+            return item;
+        }
+
+        private static TextBlock AddCell(Grid grid, int column, string text, bool bold)
+        {
+            TextBlock block = new()
+            {
+                Text = text ?? "",
+                FontSize = 13,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            if (bold) block.FontWeight = FontWeights.SemiBold;
+            Grid.SetColumn(block, column);
+            grid.Children.Add(block);
+            return block;
+        }
+
+        private Student GetSelected()
+        {
+            ListViewItem item = ListStudents.SelectedItem as ListViewItem;
+            return item == null ? null : item.Tag as Student;
+        }
+
+        #endregion
+
+        #region 操作
+
+        private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            BtnClearSearch.Visibility = string.IsNullOrEmpty(TxtSearch.Text)
+                ? Visibility.Collapsed : Visibility.Visible;
+            // 快速输入时合并刷新，避免每个字符都重建整张列表。
+            _searchTimer?.Start();
+        }
+
+        private void BtnClearSearch_Click(object sender, RoutedEventArgs e)
+        {
+            TxtSearch.Text = "";
+            TxtSearch.Focus(FocusState.Programmatic);
+        }
+
+        private void ListStudents_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressSelection || !_ready) return;
+            UpdateSelectionUi();
+        }
+
+        private void CboSort_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_ready) return;
+            UpdateSortUi();
+            if (_suppressSortRefresh) return;
+            RefreshList();
+        }
+
+        private async void BtnAdd_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "添加学生", AddStudentAsync);
+        }
+
+        private async Task AddStudentAsync()
+        {
+            ClassGroup group = _state.Class;
+            if (group == null) return;
+            Student student = await StudentEditorDialog.ShowAsync(this.XamlRoot, new Student(), group.Students);
+            if (student == null) return;
+            if (!ReferenceEquals(_state.Class, group))
+            {
+                _state.RaiseStatus("班级已切换，本次添加已取消");
+                return;
+            }
+            if (!_state.PushUndo("添加学生")) return;
+            group.Students.Add(student);
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            RefreshGroupFilter();
+            RefreshList();
+            _state.RaiseStatus("已添加学生：" + student.Name);
+        }
+
+        private async void BtnEdit_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
+        }
+
+        private async void ListStudents_DoubleTapped(object sender, Microsoft.UI.Xaml.Input.DoubleTappedRoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", async () =>
+            {
+                // 双击列表空白处时 e.OriginalSource 不是行，不能沿用上一次选中的学生。
+                ListViewItem item = Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
+                if (item == null) return;
+                Student student = item.Tag as Student;
+                if (student == null) return;
+                ListStudents.SelectedItem = item;
+                await EditSelectedAsync();
+            });
+        }
+
+        private async Task EditSelectedAsync()
+        {
+            ClassGroup group = _state.Class;
+            Student student = GetSelected();
+            if (student == null || group == null)
+            {
+                _state.RaiseStatus("请先选择一名学生");
+                return;
+            }
+            // 编辑器在副本上校验，取消时不会改动原对象；保存成功后才记录撤销点。
+            Student edited = await StudentEditorDialog.ShowAsync(this.XamlRoot, student, group.Students);
+            if (edited == null) return;
+            Student liveStudent = _state.ResolveLiveStudent(student);
+            if (!ReferenceEquals(_state.Class, group) || liveStudent == null)
+            {
+                _state.RaiseStatus("班级或学生名单已变化，本次编辑已取消");
+                return;
+            }
+            if (!_state.PushUndo("编辑学生")) return;
+            StudentEditorDialog.CopyEditableFields(edited, liveStudent);
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            RefreshGroupFilter();
+            RefreshList();
+            _state.RaiseStatus("已更新学生：" + liveStudent.Name);
+        }
+
+        private async void BtnDeleteStudent_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
+        }
+
+        private async Task DeleteSelectedAsync()
+        {
+            ClassGroup group = _state.Class;
+            if (group == null) return;
+            List<Student> selected = GetSelectedStudents();
+            if (selected.Count == 0)
+            {
+                _state.RaiseStatus("请先选择学生");
+                return;
+            }
+            string message = selected.Count == 1
+                ? "确定删除学生“" + selected[0].Name + "”吗？该学生会同时从座位、规则和快照中移除。"
+                : "确定删除选中的 " + selected.Count + " 名学生吗？他们会同时从座位、规则和快照中移除。";
+            bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "删除学生", message, "删除", true);
+            if (!ok) return;
+            if (!ReferenceEquals(_state.Class, group))
+            {
+                _state.RaiseStatus("班级已切换，本次删除已取消");
+                return;
+            }
+            // 确认框期间可能发生撤销/重做：按 Id 解析当前名单中的活学生，
+            // 只删除仍然存在的对象并按实际删除人数反馈。
+            List<Student> liveSelected = [];
+            HashSet<string> liveIds = new(StringComparer.Ordinal);
+            foreach (Student oldStudent in selected)
+            {
+                Student liveStudent = _state.ResolveLiveStudent(oldStudent);
+                if (liveStudent != null && liveIds.Add(liveStudent.Id)) liveSelected.Add(liveStudent);
+            }
+            if (liveSelected.Count == 0)
+            {
+                _state.RaiseStatus("选中的学生已不存在，本次删除已取消");
+                RefreshList();
+                return;
+            }
+            selected = liveSelected;
+
+            HashSet<string> ids = [];
+            foreach (Student student in selected) ids.Add(student.Id);
+
+            if (!_state.PushUndo("删除学生")) return;
+            Classroom room = group.Classroom;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null && ids.Contains(room.Seats[r, c].Student.Id))
+                        room.Seats[r, c].Student = null;
+
+            group.Students.RemoveAll((Student s) => { return ids.Contains(s.Id); });
+            // 同步清理规则里对这些学生的引用，否则规则会变成“作用对象为空”的静默永真规则。
+            List<SeatingRule> emptyRules = [];
+            foreach (SeatingRule rule in group.Rules)
+            {
+                if (rule == null) continue;
+                bool touched = false;
+                if (rule.StudentIds != null)
+                {
+                    foreach (string id in rule.StudentIds)
+                    {
+                        if (ids.Contains(id)) { touched = true; break; }
+                    }
+                    rule.StudentIds.RemoveAll((string id) => { return ids.Contains(id); });
+                }
+                if (touched && !rule.IsComposite && rule.StudentSelector == StudentSelectorType.Individual
+                    && (rule.StudentIds == null || rule.StudentIds.Count == 0))
+                    emptyRules.Add(rule);
+            }
+            // “指定学生”规则删空后已无任何作用对象，直接移除并清理其它规则对它们的组合引用。
+            if (emptyRules.Count > 0)
+            {
+                HashSet<string> removedRuleIds = [];
+                foreach (SeatingRule rule in emptyRules)
+                {
+                    group.Rules.Remove(rule);
+                    if (!string.IsNullOrEmpty(rule.Id)) removedRuleIds.Add(rule.Id);
+                }
+                foreach (SeatingRule rule in group.Rules)
+                {
+                    if (rule != null && rule.ChildRuleIds != null && removedRuleIds.Count > 0)
+                        rule.ChildRuleIds.RemoveAll(id => removedRuleIds.Contains(id));
+                }
+            }
+            // 同步清理快照里的座位记录，避免恢复快照时出现“幽灵学生”。
+            // 快照按写时复制共享于撤销栈，必须替换为新副本，不能原地改旧历史对象。
+            for (int i = 0; i < group.Snapshots.Count; i++)
+            {
+                SeatingSnapshot snap = group.Snapshots[i];
+                if (snap == null || snap.Assignments == null) continue;
+                bool touched = false;
+                foreach (StudentSeatPair pair in snap.Assignments)
+                {
+                    if (pair != null && ids.Contains(pair.StudentId)) { touched = true; break; }
+                }
+                if (!touched) continue;
+                SeatingSnapshot copy = AppState.CloneSnapshot(snap);
+                copy.Assignments.RemoveAll((StudentSeatPair p) => p == null || ids.Contains(p.StudentId));
+                group.Snapshots[i] = copy;
+            }
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            RefreshGroupFilter();
+            RefreshList();
+            _state.RaiseStatus(selected.Count == 1
+                ? "已删除学生：" + selected[0].Name
+                : "已删除 " + selected.Count + " 名学生");
+        }
+
+        private void BtnExport_Click(object sender, RoutedEventArgs e)
+        {
+            if (_state.Class == null || _state.Class.Classroom == null)
+            {
+                _state.RaiseStatus("请先打开一个班级");
+                return;
+            }
+            string dir = !string.IsNullOrEmpty(_state.FilePath)
+                ? Path.GetDirectoryName(_state.FilePath) : AppContext.BaseDirectory;
+            string name = SanitizeFileName(_state.Class.Name) + "学生名单.csv";
+            FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
+                "CSV 文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0", "csv");
+            if (!picked.Ok)
+            {
+                if (!picked.Canceled)
+                    _ = DialogHelper.ShowMessageAsync(this.XamlRoot, "导出失败", picked.Error);
+                return;
+            }
+            string path = picked.Path;
+
+            Dictionary<string, string> seats = [];
+            Classroom room = _state.Class.Classroom;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null)
+                        seats[room.Seats[r, c].Student.Id] = (r + 1) + "排" + (c + 1) + "列";
+
+            StringBuilder sb = new();
+            // 导出列与学生列表当前可见列一致（含表头），隐藏的属性列不会写入 CSV。
+            for (int i = 0; i < _columns.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                ListColumn column = _columns[i];
+                // 表头不能以 # 开头：导入端把 # 行当注释，会导致导出文件再次导入时丢失列映射。
+                sb.Append(CsvField(column.Key == "height" ? "身高(cm)"
+                    : column.Key == "#" ? "序号" : column.Header));
+            }
+            sb.AppendLine();
+            // 与界面“显示 M 名”保持一致：按当前筛选与排序结果导出，而不是忽略筛选导出全班。
+            List<Student> exported = [.. _filtered];
+            int index = 0;
+            foreach (Student s in exported)
+            {
+                index++;
+                if (!seats.TryGetValue(s.Id, out string seat)) seat = "";
+                for (int i = 0; i < _columns.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(CsvField(CsvCell(_columns[i], index, s, seat)));
+                }
+                sb.AppendLine();
+            }
+
+            try
+            {
+                // 用户导出文件不生成 .bak 副本，并统一走原子写入避免中途截断。
+                AtomicFile.WriteAllText(path, sb.ToString(), new UTF8Encoding(true), createBackup: false);
+                _state.RaiseStatus("已导出学生名单（当前筛选/排序 " + exported.Count + " 名）：" + path);
+            }
+            catch (Exception ex)
+            {
+                _ = DialogHelper.ShowMessageAsync(this.XamlRoot, "导出失败", ex.Message);
+            }
+        }
+
+        private static string CsvCell(ListColumn column, int index, Student s, string seat)
+        {
+            string key = column.Key;
+            if (key.StartsWith("custom:", StringComparison.Ordinal))
+            {
+                string propertyKey = key[7..];
+                return GetCustomPropertyValue(s, propertyKey);
+            }
+            return key switch
+            {
+                "#" => index.ToString(),
+                "name" => s.Name ?? "",
+                "number" => s.StudentNumber ?? "",
+                "gender" => s.HasGender ? Visuals.GenderText(s.Gender) : "",
+                "height" => s.HasHeight ? s.Height.ToString(System.Globalization.CultureInfo.InvariantCulture) : "",
+                "vision" => s.VisionText,
+                "group" => s.Group ?? "",
+                "leader" => s.IsLeader ? "是" : "否",
+                "grade" => s.GradeText,
+                "notes" => s.Notes ?? "",
+                "seat" => seat,
+                _ => "",
+            };
+        }
+
+        private static string CsvField(string text)
+        {
+            string t = text ?? "";
+            // 防止导出内容被表格软件当作公式执行；
+            // 以单引号开头的文本也补一层引号，否则导入端会把原值里的单引号当成防护前缀吃掉。
+            if (t.Length > 0)
+            {
+                char first = t[0];
+                if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\'')
+                    t = "'" + t;
+            }
+            if (t.IndexOfAny(new char[] { ',', '"', '\n', '\r' }) < 0) return t;
+            return "\"" + t.Replace("\"", "\"\"") + "\"";
+        }
+
+        private static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "班级";
+            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            return name;
+        }
+
+        private async void BtnImport_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "导入名单", ImportFileAsync);
+        }
+
+        private async Task ImportFileAsync()
+        {
+            FileDialogResult picked = FileDialogHelper.OpenTextFile(_hwnd, AppContext.BaseDirectory,
+                "名单文件 (*.txt;*.csv)\0*.txt;*.csv\0所有文件 (*.*)\0*.*\0\0");
+            if (!picked.Ok)
+            {
+                if (!picked.Canceled)
+                    await DialogHelper.ShowMessageAsync(this.XamlRoot, "导入失败", "打开文件对话框失败：" + picked.Error);
+                return;
+            }
+            string path = picked.Path;
+
+            List<StudentImportRow> rows;
+            try
+            {
+                rows = StudentImportParser.ParseFile(path);
+            }
+            catch (Exception ex)
+            {
+                await DialogHelper.ShowMessageAsync(this.XamlRoot, "导入失败", ex.Message);
+                return;
+            }
+            if (rows.Count == 0)
+            {
+                await DialogHelper.ShowMessageAsync(this.XamlRoot, "导入名单",
+                    "没有读到有效学生。请检查格式：姓名,性别,身高,视力,小组,学号（也支持 Tab 分隔与表头）。");
+                return;
+            }
+            await ImportRowsAsync(rows);
+        }
+
+        /// <summary>统一导入入口：先预览冲突策略，再一次性应用（单次撤销）。</summary>
+        private async Task ImportRowsAsync(List<StudentImportRow> rows)
+        {
+            ClassGroup group = _state.Class;
+            if (group == null || rows == null || rows.Count == 0)
+            {
+                _state.RaiseStatus("没有可导入的数据");
+                return;
+            }
+            long revisionAtStart = _state.Revision;
+            StudentImportPlan plan = await ImportPreviewDialog.ShowAsync(this.XamlRoot, rows, group.Students);
+            if (plan == null) return;
+            if (!ReferenceEquals(_state.Class, group))
+            {
+                _state.RaiseStatus("班级已切换，本次导入已取消");
+                return;
+            }
+            // 冲突计划基于打开预览时的名单构建；若期间发生撤销/重做或名单修改，
+            // 冲突判定与改名结果都可能失效，取消本次导入以避免覆盖错人。
+            if (_state.Revision != revisionAtStart)
+            {
+                _state.RaiseStatus("学生名单已变化，请重新导入");
+                RefreshList();
+                return;
+            }
+            if (plan.AddedCount == 0 && plan.OverwrittenCount == 0)
+            {
+                _state.RaiseStatus("没有需要导入的学生");
+                return;
+            }
+            int added = plan.AddedCount;
+            int overwritten = plan.OverwrittenCount;
+            if (!_state.PushUndo("导入学生")) return;
+            StudentImportPlanner.Apply(plan, group.Students);
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            RefreshGroupFilter();
+            RefreshList();
+            _state.RaiseStatus("导入完成：新增 " + added + " 人" + (overwritten > 0 ? "，覆盖 " + overwritten + " 人" : ""));
+        }
+
+        private async Task BulkEditSelectedAsync()
+        {
+            ClassGroup group = _state.Class;
+            List<Student> selected = GetSelectedStudents();
+            if (selected.Count == 0 || group == null)
+            {
+                _state.RaiseStatus("请先选择要修改的学生");
+                return;
+            }
+            BulkEditValues values = await BulkEditDialog.ShowAsync(this.XamlRoot, selected.Count);
+            if (values == null) return;
+            if (!ReferenceEquals(_state.Class, group))
+            {
+                _state.RaiseStatus("班级已切换，本次批量修改已取消");
+                return;
+            }
+            // 按学生 Id 取回当前活跃对象（撤销/重做后旧列表已被替换），避免改到脱钩副本。
+            List<Student> live = [];
+            HashSet<string> liveIds = new(StringComparer.Ordinal);
+            foreach (Student selectedStudent in selected)
+            {
+                Student liveStudent = _state.ResolveLiveStudent(selectedStudent);
+                if (liveStudent == null || !liveIds.Add(liveStudent.Id)) continue;
+                live.Add(liveStudent);
+            }
+            if (live.Count == 0)
+            {
+                _state.RaiseStatus("选中的学生已不存在，本次批量修改已取消");
+                return;
+            }
+            if (!_state.PushUndo("批量修改学生")) return;
+            foreach (Student student in live) BulkEditDialog.Apply(student, values);
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            RefreshGroupFilter();
+            RefreshList();
+            _state.RaiseStatus("已批量修改 " + live.Count + " 名学生");
+        }
+
+        #endregion
+
+        #region 表头排序 / 筛选
+
+        private static bool MatchesKeywords(Student s, string[] tokens)
+        {
+            foreach (string token in tokens)
+            {
+                if ((s.Name ?? "").IndexOf(token, StringComparison.CurrentCultureIgnoreCase) >= 0) continue;
+                if ((s.StudentNumber ?? "").IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if ((s.Group ?? "").IndexOf(token, StringComparison.CurrentCultureIgnoreCase) >= 0) continue;
+                if ((s.Notes ?? "").IndexOf(token, StringComparison.CurrentCultureIgnoreCase) >= 0) continue;
+                if ((s.VisionText ?? "").IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (s.CustomProperties != null)
+                {
+                    bool matched = false;
+                    foreach (KeyValuePair<string, string> property in s.CustomProperties)
+                    {
+                        if ((property.Key ?? "").IndexOf(token, StringComparison.CurrentCultureIgnoreCase) >= 0
+                            || (property.Value ?? "").IndexOf(token, StringComparison.CurrentCultureIgnoreCase) >= 0)
+                        {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (matched) continue;
+                }
+                return false;
+            }
+            return true;
+        }
+
+        private List<SortKey> ActiveSortKeys()
+        {
+            List<SortKey> keys =
+            [
+                new SortKey
+                {
+                    Field = Math.Max(0, CboSort.SelectedIndex),
+                    Ascending = _sortAscending
+                },
+            ];
+            foreach (SortKey key in _secondarySort)
+            {
+                if (key.Field == keys[0].Field) continue;
+                keys.Add(key);
+                if (keys.Count >= 3) break;
+            }
+            return keys;
+        }
+
+        private bool AdvancedFilterActive()
+        {
+            return !double.IsNaN(_minHeight) || !double.IsNaN(_maxHeight)
+                || !double.IsNaN(_minGrade) || !double.IsNaN(_maxVision);
+        }
+
+        private string AdvancedFilterSummary()
+        {
+            string text = "";
+            if (!double.IsNaN(_minHeight)) text += " · 身高≥" + _minHeight + "cm";
+            if (!double.IsNaN(_maxHeight)) text += " · 身高≤" + _maxHeight + "cm";
+            if (!double.IsNaN(_minGrade)) text += " · 成绩≥" + _minGrade;
+            if (!double.IsNaN(_maxVision)) text += " · 视力≤" + _maxVision.ToString("0.0", CultureInfo.InvariantCulture);
+            return text;
+        }
+
+        private void BuildAdvancedFilter()
+        {
+            StackPanel panel = new() { Spacing = 10, MinWidth = 280 };
+
+            TextBlock hint = new()
+            {
+                Text = "填写区间后立即生效，留空表示不限；多个条件同时满足。",
+                Style = Application.Current.Resources["QuietTextStyle"] as Style,
+                TextWrapping = TextWrapping.Wrap
+            };
+            panel.Children.Add(hint);
+
+            Grid ranges = new() { ColumnSpacing = 10, RowSpacing = 8 };
+            ranges.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ranges.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ranges.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            ranges.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            _numMinHeight = MakeRangeBox("身高下限（cm）", 0, 250, 1);
+            _numMaxHeight = MakeRangeBox("身高上限（cm）", 0, 250, 1);
+            _numMinGrade = MakeRangeBox("成绩下限", 0, 100, 1);
+            _numMaxVision = MakeRangeBox("视力上限", 0, 5.3, 0.1);
+            Grid.SetRow(_numMinHeight, 0); Grid.SetColumn(_numMinHeight, 0);
+            Grid.SetRow(_numMaxHeight, 0); Grid.SetColumn(_numMaxHeight, 1);
+            Grid.SetRow(_numMinGrade, 1); Grid.SetColumn(_numMinGrade, 0);
+            Grid.SetRow(_numMaxVision, 1); Grid.SetColumn(_numMaxVision, 1);
+            ranges.Children.Add(_numMinHeight);
+            ranges.Children.Add(_numMaxHeight);
+            ranges.Children.Add(_numMinGrade);
+            ranges.Children.Add(_numMaxVision);
+            panel.Children.Add(ranges);
+
+            TextBlock presetTitle = new()
+            {
+                Text = "常用预设（设置上方筛选框）",
+                Style = Application.Current.Resources["QuietTextStyle"] as Style
+            };
+            panel.Children.Add(presetTitle);
+
+            StackPanel presets = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+            presets.Children.Add(MakePresetButton("未入座", 2));
+            presets.Children.Add(MakePresetButton("视力需关照", 3));
+            presets.Children.Add(MakePresetButton("班干部", 4));
+            panel.Children.Add(presets);
+
+            Button clear = new()
+            {
+                Content = "清除区间条件",
+                Style = Application.Current.Resources["QuietButtonStyle"] as Style
+            };
+            clear.Click += (_, _) => { ClearAdvancedFilter(); };
+            panel.Children.Add(clear);
+
+            _advancedFlyout = new Flyout
+            {
+                Content = panel
+            };
+            BtnAdvancedFilter.Flyout = _advancedFlyout;
+        }
+
+        private NumberBox MakeRangeBox(string header, double min, double max, double smallChange)
+        {
+            NumberBox box = new()
+            {
+                Header = header,
+                Minimum = min,
+                Maximum = max,
+                SmallChange = smallChange,
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+                Value = double.NaN
+            };
+            box.ValueChanged += (_, _) =>
+            {
+                if (!_ready || _suppressFilters) return;
+                _minHeight = _numMinHeight.Value;
+                _maxHeight = _numMaxHeight.Value;
+                _minGrade = _numMinGrade.Value;
+                _maxVision = _numMaxVision.Value;
+                RefreshList();
+            };
+            return box;
+        }
+
+        private Button MakePresetButton(string text, int seatFilterIndex)
+        {
+            Button button = new()
+            {
+                Content = text,
+                Style = Application.Current.Resources["QuietButtonStyle"] as Style
+            };
+            button.Click += (_, _) =>
+            {
+                _suppressFilters = true;
+                CboSeatFilter.SelectedIndex = seatFilterIndex;
+                _suppressFilters = false;
+                RefreshList();
+            };
+            return button;
+        }
+
+        private void ClearAdvancedFilter()
+        {
+            _suppressFilters = true;
+            _numMinHeight?.Value = double.NaN;
+            _numMaxHeight?.Value = double.NaN;
+            _numMinGrade?.Value = double.NaN;
+            _numMaxVision?.Value = double.NaN;
+            _minHeight = double.NaN;
+            _maxHeight = double.NaN;
+            _minGrade = double.NaN;
+            _maxVision = double.NaN;
+            _suppressFilters = false;
+            RefreshList();
+        }
+
+        private void BtnAdvancedFilter_Click(object sender, RoutedEventArgs e)
+        {
+            BtnAdvancedFilter.Flyout?.ShowAt(BtnAdvancedFilter);
+        }
+
+        private void BtnHighlight_Click(object sender, RoutedEventArgs e)
+        {
+            if (_filtered.Count == 0)
+            {
+                _state.RaiseStatus("当前没有可高亮的学生，请先调整筛选条件");
+                return;
+            }
+            HashSet<string> current = _state.HighlightStudentIds;
+            bool same = current != null && current.Count == _filtered.Count;
+            if (same)
+            {
+                foreach (Student s in _filtered)
+                {
+                    if (!current.Contains(s.Id)) { same = false; break; }
+                }
+            }
+            if (same)
+            {
+                _state.SetHighlight(null);
+                _state.RaiseStatus("已取消座位图高亮");
+                return;
+            }
+            List<string> ids = [];
+            foreach (Student s in _filtered) ids.Add(s.Id);
+            _state.SetHighlight(ids);
+            _state.RaiseStatus("已在座位图中高亮 " + ids.Count + " 名学生（再次点击取消）");
+        }
+
+        private void BuildHeader()
+        {
+            HeaderGrid.Children.Clear();
+            HeaderGrid.ColumnDefinitions.Clear();
+            _sortArrows.Clear();
+            for (int i = 0; i < _columns.Count; i++)
+            {
+                ListColumn column = _columns[i];
+                HeaderGrid.ColumnDefinitions.Add(new ColumnDefinition
+                {
+                    Width = column.Width,
+                    MinWidth = column.MinWidth
+                });
+                AddHeaderCell(i, column.Header, column.SortIndex);
+            }
+        }
+
+        private void AddHeaderCell(int column, string text, int sortIndex)
+        {
+            TextBlock label = new()
+            {
+                Text = text,
+                Style = Application.Current.Resources["TableHeaderTextStyle"] as Style,
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            if (sortIndex < 0)
+            {
+                Grid.SetColumn(label, column);
+                HeaderGrid.Children.Add(label);
+                return;
+            }
+
+            TextBlock arrow = new()
+            {
+                Text = "",
+                FontSize = 9,
+                Margin = new Thickness(2, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.75
+            };
+            _sortArrows[sortIndex] = arrow;
+
+            StackPanel content = new() { Orientation = Orientation.Horizontal };
+            content.Children.Add(label);
+            content.Children.Add(arrow);
+
+            Button button = new()
+            {
+                Content = content,
+                Tag = sortIndex,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            button.Click += Header_Click;
+            ToolTipService.SetToolTip(button,
+                "点击按“" + text + "”排序；Shift+点击可追加为次要排序键");
+            Grid.SetColumn(button, column);
+            HeaderGrid.Children.Add(button);
+        }
+
+        private void Header_Click(object sender, RoutedEventArgs e)
+        {
+            Button button = sender as Button;
+            if (button == null) return;
+            int sort = (int)button.Tag;
+
+            if (IsShiftPressed())
+            {
+                if (CboSort.SelectedIndex == sort)
+                {
+                    _sortAscending = !_sortAscending;
+                }
+                else
+                {
+                    SortKey existing = _secondarySort.Find(k => k.Field == sort);
+                    if (existing != null)
+                    {
+                        existing.Ascending = !existing.Ascending;
+                    }
+                    else
+                    {
+                        _secondarySort.Add(new SortKey { Field = sort, Ascending = DefaultSortAscending(sort) });
+                        if (_secondarySort.Count > 2) _secondarySort.RemoveAt(0);
+                    }
+                }
+                UpdateSortUi();
+                RefreshList();
+                _state.RaiseStatus("已追加次要排序键（Shift+单击可再切换方向）");
+                return;
+            }
+
+            _secondarySort.Clear();
+            if (CboSort.SelectedIndex == sort)
+            {
+                _sortAscending = !_sortAscending;
+            }
+            else
+            {
+                _suppressSortRefresh = true;
+                CboSort.SelectedIndex = sort;
+                _suppressSortRefresh = false;
+                _sortAscending = DefaultSortAscending(sort);
+            }
+            UpdateSortUi();
+            RefreshList();
+        }
+
+        private static bool IsShiftPressed()
+        {
+            try
+            {
+                return InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                    .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool DefaultSortAscending(int sort)
+        {
+            // 成绩、身高默认从高到低，其余默认升序。
+            return sort != 3 && sort != 4;
+        }
+
+        private void BtnSortDir_Click(object sender, RoutedEventArgs e)
+        {
+            _sortAscending = !_sortAscending;
+            UpdateSortUi();
+            RefreshList();
+            _state.RaiseStatus("排序方向：" + (_sortAscending ? "升序" : "降序"));
+        }
+
+        private void UpdateSortUi()
+        {
+            BtnSortDir.Content = _sortAscending ? "↑ 升序" : "↓ 降序";
+            int current = CboSort.SelectedIndex;
+            foreach (KeyValuePair<int, TextBlock> pair in _sortArrows)
+                pair.Value.Text = pair.Key == current ? (_sortAscending ? "↑" : "↓") : "";
+            for (int i = 0; i < _secondarySort.Count; i++)
+            {
+                SortKey key = _secondarySort[i];
+                if (key.Field == current) continue;
+                if (!_sortArrows.TryGetValue(key.Field, out TextBlock arrow)) continue;
+                string mark = i == 0 ? "②" : "③";
+                arrow.Text = mark + (key.Ascending ? "↑" : "↓");
+            }
+        }
+
+        private void Filter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_ready || _suppressFilters) return;
+            RefreshList();
+        }
+
+        private void BtnClearFilters_Click(object sender, RoutedEventArgs e)
+        {
+            if (!BtnClearFilters.IsEnabled) return;
+            _suppressFilters = true;
+            TxtSearch.Text = "";
+            CboGenderFilter.SelectedIndex = 0;
+            CboSeatFilter.SelectedIndex = 0;
+            CboGroupFilter.SelectedIndex = 0;
+            _numMinHeight?.Value = double.NaN;
+            _numMaxHeight?.Value = double.NaN;
+            _numMinGrade?.Value = double.NaN;
+            _numMaxVision?.Value = double.NaN;
+            _minHeight = double.NaN;
+            _maxHeight = double.NaN;
+            _minGrade = double.NaN;
+            _maxVision = double.NaN;
+            _secondarySort.Clear();
+            _suppressFilters = false;
+            UpdateSortUi();
+            RefreshList();
+            _state.RaiseStatus("已清除搜索与筛选条件");
+        }
+
+        private List<string> GetGroups()
+        {
+            List<string> groups = [];
+            HashSet<string> seen = new(StringComparer.CurrentCultureIgnoreCase);
+            foreach (Student s in _state.Class.Students)
+            {
+                string group = (s.Group ?? "").Trim();
+                if (group.Length == 0 || !seen.Add(group)) continue;
+                groups.Add(group);
+            }
+            groups.Sort(StringComparer.CurrentCulture);
+            return groups;
+        }
+
+        private void RefreshGroupFilter()
+        {
+            if (!_ready || _state.Class == null) return;
+            string selected = CboGroupFilter.SelectedItem as string;
+            bool wasAll = string.IsNullOrEmpty(selected) || selected == AllGroups;
+            bool hasUngrouped = false;
+            foreach (Student s in _state.Class.Students)
+                if (string.IsNullOrWhiteSpace(s.Group)) { hasUngrouped = true; break; }
+
+            _suppressFilters = true;
+            CboGroupFilter.Items.Clear();
+            CboGroupFilter.Items.Add(AllGroups);
+            foreach (string group in GetGroups()) CboGroupFilter.Items.Add(group);
+            if (hasUngrouped) CboGroupFilter.Items.Add(Ungrouped);
+
+            int index = 0;
+            if (!wasAll)
+            {
+                int found = CboGroupFilter.Items.IndexOf(selected);
+                if (found >= 0) index = found;
+            }
+            CboGroupFilter.SelectedIndex = index;
+            _suppressFilters = false;
+        }
+
+        #endregion
+
+        #region 右键菜单 / 批量操作
+
+        private void ListStudents_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (!_ready) return;
+            if (e.Key == VirtualKey.Delete)
+            {
+                e.Handled = true;
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
+            }
+            else if (e.Key == VirtualKey.Enter)
+            {
+                e.Handled = true;
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
+            }
+            else if (e.Key == VirtualKey.A && IsControlDown())
+            {
+                e.Handled = true;
+                ListStudents.SelectAll();
+                UpdateSelectionUi();
+            }
+        }
+
+        private static bool IsControlDown()
+        {
+            return InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        }
+
+        private void ListStudents_RightTapped(object sender, RightTappedRoutedEventArgs e)
+        {
+            if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;
+            e.Handled = true;
+            ShowEmptyAreaMenu(e.GetPosition(ListStudents));
+        }
+
+        private void StudentItem_RightTapped(object sender, RightTappedRoutedEventArgs e)
+        {
+            ListViewItem item = sender as ListViewItem;
+            if (item == null) return;
+            e.Handled = true;
+            if (!item.IsSelected)
+            {
+                ListStudents.SelectedItems.Clear();
+                item.IsSelected = true;
+            }
+            ShowStudentMenu(item, e.GetPosition(item));
+        }
+
+        private void ShowStudentMenu(ListViewItem item, Windows.Foundation.Point position)
+        {
+            List<Student> selected = GetSelectedStudents();
+            if (selected.Count == 0) return;
+            bool single = selected.Count == 1;
+            bool allLeaders = true;
+            foreach (Student s in selected)
+                if (!s.IsLeader) { allLeaders = false; break; }
+
+            MenuFlyout flyout = new();
+
+            MenuFlyoutItem edit = new() { Text = "编辑…", IsEnabled = single };
+            edit.Click += async (_, _) =>
+            {
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
+            };
+            flyout.Items.Add(edit);
+
+            MenuFlyoutItem leaders = new()
+            {
+                Text = allLeaders ? "取消班干部" : "设为班干部"
+            };
+            leaders.Click += (_, _) => { ApplyLeader(!allLeaders); };
+            flyout.Items.Add(leaders);
+
+            MenuFlyoutSubItem move = new() { Text = single ? "移动到小组" : "批量移动到小组" };
+            FillGroupMenu(move, MoveSelectedToGroup);
+            flyout.Items.Add(move);
+
+            MenuFlyoutItem bulkEdit = new() { Text = "批量修改选中学生…" };
+            bulkEdit.Click += async (_, _) =>
+            {
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, "批量修改学生", BulkEditSelectedAsync);
+            };
+            flyout.Items.Add(bulkEdit);
+
+            MenuFlyoutSubItem copy = new() { Text = "复制" };
+            MenuFlyoutItem copyNames = new() { Text = "复制姓名" };
+            copyNames.Click += (_, _) => { CopySelectedNames(); };
+            MenuFlyoutItem copyDetails = new() { Text = "复制详细信息" };
+            copyDetails.Click += (_, _) => { CopySelectedDetails(); };
+            copy.Items.Add(copyNames);
+            copy.Items.Add(copyDetails);
+            MenuFlyoutItem copyTransfer = new() { Text = "复制到剪贴板（跨班）" };
+            copyTransfer.Click += (_, _) => { CopySelectedForTransfer(); };
+            copy.Items.Add(copyTransfer);
+            flyout.Items.Add(copy);
+
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            MenuFlyoutItem delete = new()
+            {
+                Text = single ? "删除学生…" : "删除选中的 " + selected.Count + " 名学生…"
+            };
+            delete.Click += async (_, _) =>
+            {
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
+            };
+            flyout.Items.Add(delete);
+
+            flyout.ShowAt(item, position);
+        }
+
+        private void ShowEmptyAreaMenu(Windows.Foundation.Point position)
+        {
+            MenuFlyout flyout = new();
+            MenuFlyoutItem add = new() { Text = "添加学生…" };
+            add.Click += async (_, _) =>
+            {
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, "添加学生", AddStudentAsync);
+            };
+            flyout.Items.Add(add);
+            MenuFlyoutItem import = new() { Text = "导入名单…" };
+            import.Click += (_, _) => { BtnImport_Click(null, null); };
+            flyout.Items.Add(import);
+            MenuFlyoutItem paste = new() { Text = "粘贴导入学生" };
+            paste.Click += async (_, _) =>
+            {
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, "粘贴导入学生", PasteStudentsAsync);
+            };
+            flyout.Items.Add(paste);
+            flyout.Items.Add(new MenuFlyoutSeparator());
+
+            MenuFlyoutItem selectAll = new() { Text = "全选" };
+            selectAll.Click += (_, _) => { ListStudents.SelectAll(); UpdateSelectionUi(); };
+            flyout.Items.Add(selectAll);
+            MenuFlyoutItem invert = new() { Text = "反向选择" };
+            invert.Click += (_, _) => { InvertSelection(); };
+            flyout.Items.Add(invert);
+            MenuFlyoutItem clear = new() { Text = "清除选择" };
+            clear.Click += (_, _) => { ListStudents.SelectedItems.Clear(); UpdateSelectionUi(); };
+            flyout.Items.Add(clear);
+            flyout.Items.Add(new MenuFlyoutSeparator());
+
+            MenuFlyoutItem clearFilters = new()
+            {
+                Text = "清除搜索与筛选",
+                IsEnabled = BtnClearFilters.IsEnabled
+            };
+            clearFilters.Click += (_, _) => { BtnClearFilters_Click(null, null); };
+            flyout.Items.Add(clearFilters);
+
+            flyout.ShowAt(ListStudents, position);
+        }
+
+        private void MoreMenu_Opening(object sender, object e)
+        {
+            UpdateSelectionUi();
+            FillGroupMenu(MenuMoveGroup, MoveSelectedToGroup);
+        }
+
+        private void FillGroupMenu(MenuFlyoutSubItem menu, Action<string> apply)
+        {
+            menu.Items.Clear();
+            List<string> groups = GetGroups();
+            if (groups.Count == 0)
+                menu.Items.Add(new MenuFlyoutItem { Text = "（暂无小组）", IsEnabled = false });
+            foreach (string group in groups)
+            {
+                string target = group;
+                MenuFlyoutItem item = new() { Text = target };
+                item.Click += (_, _) => { apply(target); };
+                menu.Items.Add(item);
+            }
+            menu.Items.Add(new MenuFlyoutSeparator());
+            MenuFlyoutItem create = new() { Text = "新建小组…" };
+            create.Click += async (_, _) =>
+            {
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, "新建小组", async () =>
+                {
+                    ClassGroup group = _state.Class;
+                    string input = await DialogHelper.InputAsync(this.XamlRoot, "新建小组", "小组名称", "");
+                    if (input == null || input.Trim().Length == 0) return;
+                    if (!ReferenceEquals(_state.Class, group))
+                    {
+                        _state.RaiseStatus("班级已切换，本次新建小组并移动操作已取消");
+                        return;
+                    }
+                    apply(input.Trim());
+                });
+            };
+            menu.Items.Add(create);
+            MenuFlyoutItem remove = new() { Text = "清除小组归属" };
+            remove.Click += (_, _) => { apply(""); };
+            menu.Items.Add(remove);
+        }
+
+        private void InvertSelection()
+        {
+            List<ListViewItem> current = [];
+            foreach (object obj in ListStudents.SelectedItems)
+            {
+                ListViewItem item = obj as ListViewItem;
+                if (item != null) current.Add(item);
+            }
+            foreach (ListViewItem item in current) item.IsSelected = false;
+            foreach (object obj in ListStudents.Items)
+            {
+                ListViewItem item = obj as ListViewItem;
+                if (item != null && !current.Contains(item)) item.IsSelected = true;
+            }
+            UpdateSelectionUi();
+        }
+
+        private void ApplyLeader(bool leader)
+        {
+            List<Student> selected = GetSelectedStudents();
+            if (selected.Count == 0) return;
+            if (!_state.PushUndo(leader ? "设为班干部" : "取消班干部")) return;
+            foreach (Student s in selected) s.IsLeader = leader;
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            RefreshList();
+            _state.RaiseStatus(leader
+                ? "已设为班干部：" + selected.Count + " 人"
+                : "已取消班干部：" + selected.Count + " 人");
+        }
+
+        private void MoveSelectedToGroup(string group)
+        {
+            List<Student> selected = GetSelectedStudents();
+            if (selected.Count == 0) return;
+            if (!_state.PushUndo("移动到小组")) return;
+            foreach (Student s in selected) s.Group = group;
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            RefreshGroupFilter();
+            RefreshList();
+            _state.RaiseStatus(group.Length == 0
+                ? "已清除 " + selected.Count + " 名学生的小组归属"
+                : "已移动 " + selected.Count + " 名学生到小组：" + group);
+        }
+
+        private void MenuSetLeader_Click(object sender, RoutedEventArgs e)
+        {
+            ApplyLeader(true);
+        }
+
+        private void MenuUnsetLeader_Click(object sender, RoutedEventArgs e)
+        {
+            ApplyLeader(false);
+        }
+
+        private void MenuSelectAll_Click(object sender, RoutedEventArgs e)
+        {
+            ListStudents.SelectAll();
+            UpdateSelectionUi();
+        }
+
+        private void MenuInvertSelection_Click(object sender, RoutedEventArgs e)
+        {
+            InvertSelection();
+        }
+
+        private void MenuClearSelection_Click(object sender, RoutedEventArgs e)
+        {
+            ListStudents.SelectedItems.Clear();
+            UpdateSelectionUi();
+        }
+
+        private void MenuCopyNames_Click(object sender, RoutedEventArgs e)
+        {
+            CopySelectedNames();
+        }
+
+        private void MenuCopyDetails_Click(object sender, RoutedEventArgs e)
+        {
+            CopySelectedDetails();
+        }
+
+        private void CopySelectedNames()
+        {
+            List<Student> selected = GetSelectedStudents();
+            if (selected.Count == 0) return;
+            StringBuilder sb = new();
+            for (int i = 0; i < selected.Count; i++)
+            {
+                if (i > 0) sb.AppendLine();
+                sb.Append(ClipboardText.SingleLine(selected[i].Name));
+            }
+            CopyToClipboard(sb.ToString(), "学生姓名");
+        }
+
+        private void CopySelectedDetails()
+        {
+            List<Student> selected = GetSelectedStudents();
+            if (selected.Count == 0) return;
+            Dictionary<string, string> seats = [];
+            Classroom room = _state.Class.Classroom;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null)
+                        seats[room.Seats[r, c].Student.Id] = (r + 1) + "排" + (c + 1) + "列";
+
+            StringBuilder sb = new();
+            List<string> customKeys = [];
+            foreach (Student student in selected)
+            {
+                if (student.CustomProperties == null) continue;
+                foreach (string key in student.CustomProperties.Keys)
+                    if (!string.IsNullOrWhiteSpace(key) && !customKeys.Contains(key))
+                        customKeys.Add(key);
+            }
+            sb.AppendLine("姓名\t学号\t性别\t身高\t视力\t小组\t班干部\t成绩\t座位\t备注"
+                + (customKeys.Count > 0
+                    ? "\t" + string.Join("\t", customKeys.Select(ClipboardText.TsvField).ToArray()) : ""));
+            foreach (Student s in selected)
+            {
+                if (!seats.TryGetValue(s.Id, out string seat)) seat = "未入座";
+                sb.Append(ClipboardText.TsvField(s.Name)).Append('\t')
+                  .Append(ClipboardText.TsvField(s.StudentNumber)).Append('\t')
+                  .Append(ClipboardText.TsvField(s.HasGender ? Visuals.GenderText(s.Gender) : "")).Append('\t')
+                  .Append(s.HasHeight ? s.Height.ToString(System.Globalization.CultureInfo.InvariantCulture) : "").Append('\t')
+                  .Append(ClipboardText.TsvField(s.VisionText)).Append('\t')
+                  .Append(ClipboardText.TsvField(s.Group)).Append('\t')
+                  .Append(s.IsLeader ? "是" : "否").Append('\t')
+                  .Append(ClipboardText.TsvField(s.GradeText)).Append('\t')
+                  .Append(ClipboardText.TsvField(seat)).Append('\t')
+                  .Append(ClipboardText.TsvField(s.Notes));
+                foreach (string key in customKeys)
+                {
+                    string value = GetCustomPropertyValue(s, key);
+                    sb.Append('\t').Append(ClipboardText.TsvField(value));
+                }
+                sb.AppendLine();
+            }
+            CopyToClipboard(sb.ToString(), "学生详细信息");
+        }
+
+        private void CopyToClipboard(string text, string what)
+        {
+            if (ClipboardHelper.SetText(text))
+                _state.RaiseStatus("已复制" + what);
+            else
+                _state.RaiseStatus("复制失败：无法访问剪贴板");
+        }
+
+        private void CopySelectedForTransfer()
+        {
+            List<Student> selected = GetSelectedStudents();
+            if (selected.Count == 0 || _state.Class == null)
+            {
+                _state.RaiseStatus("请先选择要复制的学生");
+                return;
+            }
+            string json = CrossClassClipboard.BuildJson(null, selected);
+            CopyToClipboard(json, " " + selected.Count + " 名学生（可在其他班级“粘贴导入学生”）");
+        }
+
+        private async Task PasteStudentsAsync()
+        {
+            ClassGroup group = _state.Class;
+            if (group == null) return;
+            string text = null;
+            try
+            {
+                DataPackageView view = Clipboard.GetContent();
+                if (view.Contains(StandardDataFormats.Text)) text = await view.GetTextAsync();
+            }
+            catch
+            {
+                text = null;
+            }
+            if (!ReferenceEquals(_state.Class, group))
+            {
+                _state.RaiseStatus("班级已切换，本次粘贴已取消");
+                return;
+            }
+            List<StudentImportRow> rows;
+            RuleTransferPackage package = CrossClassClipboard.Read(text);
+            if (package != null && package.Students.Count > 0)
+            {
+                rows = CrossClassClipboard.ImportStudents(package.Students);
+            }
+            else
+            {
+                // 兼容从 Excel / 记事本直接粘贴的 CSV、TSV 文本。
+                rows = StudentImportParser.ParseText(text ?? "");
+            }
+            if (rows.Count == 0)
+            {
+                await DialogHelper.ShowMessageAsync(this.XamlRoot, "粘贴导入学生",
+                    "剪贴板中没有可识别的学生数据。可粘贴 Excel 名单（姓名,性别,身高…），"
+                    + "或在另一班级的学生页右键 → 复制 → 复制到剪贴板（跨班）。");
+                return;
+            }
+            await ImportRowsAsync(rows);
+        }
+
+        #endregion
+    }
+}

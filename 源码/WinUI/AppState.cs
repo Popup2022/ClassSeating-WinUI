@@ -1,0 +1,1910 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using ClassSeating.Models;
+using ClassSeating.Services;
+using ClassSeating.WinUI.Helpers;
+using Microsoft.UI.Dispatching;
+
+namespace ClassSeating.WinUI
+{
+    /// <summary>
+    /// 应用运行状态：当前班级、文件、设置、撤销/重做与快照操作。
+    /// 所有页面共享同一个实例，通过事件刷新界面。
+    /// </summary>
+    public class AppState
+    {
+        public ClassGroup Class { get; private set; }
+        public string FilePath { get; private set; }
+        public AppSettings Settings { get; private set; }
+
+        /// <summary>
+        /// 当前班级真正生效的设置：班级级设置优先，未设置时回落到全局设置。
+        /// </summary>
+        public bool AutoSaveSnapshotEnabled
+            => Class == null ? Settings.AutoSaveSnapshot
+                : Class.GetSettingBool(ClassGroup.SettingKeys.AutoSaveSnapshot, Settings.AutoSaveSnapshot);
+
+        public int EffectiveMaxSnapshots
+            => Class == null ? Settings.MaxSnapshots
+                : Class.GetSettingInt(ClassGroup.SettingKeys.MaxSnapshots, Settings.MaxSnapshots);
+
+        public int EffectiveBaseMaxSolveSeconds
+            => Class == null ? Settings.MaxSolveSeconds
+                : Class.GetSettingInt(ClassGroup.SettingKeys.MaxSolveSeconds, Settings.MaxSolveSeconds);
+
+        public SolveStrength EffectiveSolveStrength
+            => Class == null ? Settings.SolverStrength
+                : SolveStrengthExtensions.Parse(Class.GetSetting(ClassGroup.SettingKeys.SolveStrength, null),
+                    Settings.SolverStrength);
+
+        public int EffectiveSolverSeed
+            => Class == null ? Settings.SolverSeed
+                : Class.GetSettingInt(ClassGroup.SettingKeys.SolverSeed, Settings.SolverSeed);
+
+        public bool EffectiveUseGeneticAlgorithm
+            => Class == null ? Settings.UseGeneticAlgorithm
+                : Class.GetSettingBool(ClassGroup.SettingKeys.UseGeneticAlgorithm, Settings.UseGeneticAlgorithm);
+
+        public bool EffectiveUseParetoPopulation
+            => Class == null ? Settings.UseParetoPopulation
+                : Class.GetSettingBool(ClassGroup.SettingKeys.UseParetoPopulation, Settings.UseParetoPopulation);
+
+        public int EffectiveSearchRandomness
+            => Math.Clamp(Class == null ? Settings.SearchRandomness
+                : Class.GetSettingInt(ClassGroup.SettingKeys.SearchRandomness, Settings.SearchRandomness), 0, 100);
+
+        /// <summary>座位/快照发生变化（座位图、快照列表、统计刷新）</summary>
+        public event Action SeatingChanged;
+        /// <summary>学生/教室/规则发生变化（所有页面刷新）</summary>
+        public event Action ClassChanged;
+        /// <summary>状态栏文字</summary>
+        public event Action<string> StatusMessage;
+        /// <summary>未保存标记变化（标题栏刷新）</summary>
+        public event Action DirtyChanged;
+        /// <summary>自动保存完成或失败（状态栏刷新）</summary>
+        public event Action AutoSaveStateChanged;
+        /// <summary>班级名称等文档信息变化（仅刷新标题栏与状态栏，不重载各页面）</summary>
+        public event Action DocumentInfoChanged;
+        /// <summary>主题设置变化，需要立即套用到根元素。</summary>
+        public event Action ThemeChanged;
+        /// <summary>自动排座开始/结束（快照等编辑按钮据此禁用/恢复）。</summary>
+        public event Action ArrangingStateChanged;
+
+        public bool IsDirty { get; private set; }
+
+        private readonly Stack<UiState> _undo = new();
+        private readonly Stack<UiState> _redo = new();
+        private readonly UndoSavePoint _savePoint = new();
+        private DateTime _lastBackupTime = DateTime.MinValue;
+
+        private readonly DispatcherQueue _dispatcher;
+        private readonly DispatcherQueueTimer _autoSaveTimer;
+        private bool _autoSaveWriting;
+        // 写入进行中又发生修改时置位，当前写入结束后补写一次，避免最后一刻编辑丢失。
+        private bool _autoSavePending;
+        // 是否有尚未落盘的修改：没有改动时不重复写同一个文件。
+        private bool _autoSaveDesired;
+
+        // 排座取消：新一次排座或关闭窗口时取消前一次求解，避免长时间占用 CPU。
+        private CancellationTokenSource _arrangeCts;
+        private int _arrangeVersion;
+
+        /// <summary>取消正在进行的自动排座（若有）。求解线程会在下次迭代退出，结果被丢弃。</summary>
+        public void CancelArrange()
+        {
+            CancellationTokenSource cts = Interlocked.Exchange(ref _arrangeCts, null);
+            if (cts == null) return;
+            try { cts.Cancel(); } catch { }
+        }
+
+        public DateTime? LastAutoSaveTime { get; private set; }
+        public string LastAutoSaveError { get; private set; }
+        /// <summary>最近一次手动保存失败的原因；保存成功后清空。</summary>
+        public string LastSaveError { get; private set; }
+        public string AutoSavePath { get { return Settings == null ? "" : Settings.GetAutoSavePath(); } }
+        /// <summary>当前自动保存写入归属的标签页 Id，由主窗口在活动标签切换时同步。</summary>
+        public string AutoSaveTabId { get; set; }
+
+        public bool IsArranging { get; private set; }
+        /// <summary>当前文档修订号。后台任务写回前必须核对，防止过期结果覆盖新修改。</summary>
+        public long Revision { get; private set; }
+
+        /// <summary>演示模式：只读展示座位图，修改座位的操作一律拒绝。</summary>
+        public bool IsPresentationMode { get; set; }
+
+        private bool RejectInPresentation()
+        {
+            if (!IsPresentationMode) return false;
+            RaiseStatus("演示模式下不能修改座位，请按 Esc 退出演示");
+            return true;
+        }
+
+        /// <summary>最近一次自动排座的完整结果（报告页/顶栏按钮使用）。</summary>
+        public SeatingResult LastArrangeResult { get; private set; }
+
+        /// <summary>会话内最近排座结果（新→旧），附带结果产生时的轻量班级快照；小班级最多 20 条，大班级按规模减少。</summary>
+        public sealed record ResultHistoryEntry(DateTime Time, SeatingResult Result, ClassGroup Snapshot);
+
+        private readonly List<ResultHistoryEntry> _resultHistory = [];
+        public IReadOnlyList<ResultHistoryEntry> ResultHistory => _resultHistory;
+
+        /// <summary>当前班级规模下会话内排座结果历史上限（3～20）。</summary>
+        public int ResultHistoryLimit
+        {
+            get
+            {
+                int students = Class == null || Class.Students == null ? 0 : Class.Students.Count;
+                int seats = Class == null || Class.Classroom == null
+                    ? 0 : Math.Max(0, Class.Classroom.Rows) * Math.Max(0, Class.Classroom.Columns);
+                return ResultHistoryPolicy.ComputeLimit(students, seats);
+            }
+        }
+
+        private void RecordArrangeResult(SeatingResult result)
+        {
+            if (result == null) return;
+            ClassGroup snapshot = Class == null ? null : CloneClassForReport(Class);
+            _resultHistory.Insert(0, new ResultHistoryEntry(DateTime.Now, result, snapshot));
+            int limit = ResultHistoryLimit;
+            if (_resultHistory.Count > limit)
+                _resultHistory.RemoveRange(limit, _resultHistory.Count - limit);
+        }
+
+        /// <summary>只保留报告/诊断需要的班级信息（名称、学生、教室布局、规则），避免保存整份可编辑文档。</summary>
+        private static ClassGroup CloneClassForReport(ClassGroup source)
+        {
+            if (source == null) return null;
+            ClassGroup copy = new()
+            {
+                Id = source.Id,
+                Name = source.Name,
+                Grade = source.Grade,
+                Notes = source.Notes
+            };
+            Dictionary<string, Student> map = [];
+            if (source.Students != null)
+            {
+                foreach (Student student in source.Students)
+                {
+                    if (student == null) continue;
+                    Student cloned = CloneStudent(student);
+                    copy.Students.Add(cloned);
+                    map[cloned.Id] = cloned;
+                }
+            }
+            copy.Classroom = source.Classroom == null ? null : CloneClassroom(source.Classroom, map);
+            if (source.Rules != null)
+                foreach (SeatingRule rule in source.Rules) copy.Rules.Add(CloneRule(rule));
+            if (source.RuleFolders != null)
+                foreach (RuleFolder folder in source.RuleFolders) copy.RuleFolders.Add(CloneFolder(folder));
+            return copy;
+        }
+
+        /// <summary>学生页筛选后高亮到座位图的学生 Id 集合，空或 null 表示不高亮。</summary>
+        public HashSet<string> HighlightStudentIds { get; private set; }
+
+        public void SetHighlight(IEnumerable<string> ids)
+        {
+            if (ids == null)
+            {
+                HighlightStudentIds = null;
+            }
+            else
+            {
+                HashSet<string> set = [.. ids];
+                HighlightStudentIds = set.Count == 0 ? null : set;
+            }
+            RaiseSeatingChanged();
+        }
+
+        private void SetDirty(bool dirty)
+        {
+            // 每次标记修改都推进修订号，即使连续修改时 Dirty 一直为 true。
+            if (dirty) Revision++;
+            if (IsDirty != dirty)
+            {
+                IsDirty = dirty;
+                DirtyChanged?.Invoke();
+            }
+            // 连续修改时 IsDirty 始终为 true，也必须重新计时，
+            // 否则第一次自动保存写完后，后续改动可能永远不会落盘。
+            if (dirty) ScheduleAutoSave();
+        }
+
+        public AppState(AppSettings settings)
+        {
+            Settings = settings ?? new AppSettings();
+            _dispatcher = DispatcherQueue.GetForCurrentThread();
+            if (_dispatcher != null)
+            {
+                _autoSaveTimer = _dispatcher.CreateTimer();
+                _autoSaveTimer.Interval = TimeSpan.FromSeconds(1);
+                _autoSaveTimer.IsRepeating = false;
+                _autoSaveTimer.Tick += (_, _) => { FlushAutoSave(); };
+                ConfigureAutoSaveTimer();
+            }
+        }
+
+        #region 实时自动保存
+
+        private void ConfigureAutoSaveTimer()
+        {
+            if (_autoSaveTimer == null) return;
+            int seconds = Settings.AutoSaveIntervalSeconds;
+            if (seconds < 1) seconds = 1;
+            if (seconds > 300) seconds = 300;
+            _autoSaveTimer.Interval = TimeSpan.FromSeconds(seconds);
+        }
+
+        /// <summary>设置页修改自动保存相关选项后调用，立即应用新的间隔与开关。</summary>
+        public void ApplyAutoSaveSettings()
+        {
+            if (_autoSaveTimer != null && _autoSaveTimer.IsRunning) _autoSaveTimer.Stop();
+            ConfigureAutoSaveTimer();
+            NotifyAutoSave();
+            if (Settings.AutoSaveEnabled && (IsDirty || _autoSaveDesired)) ScheduleAutoSave();
+        }
+
+        /// <summary>
+        /// 按设置的延迟写入自动保存文件，避免连续编辑时反复写盘。
+        /// </summary>
+        public void ScheduleAutoSave()
+        {
+            if (Class == null) return;
+            if (!Settings.AutoSaveEnabled) return;
+            _autoSaveDesired = true;
+            // 排座过程中数据处于中间态：等求解结束（ArrangeAsync 的 finally）后再落盘，
+            // 避免把“排到一半”的座次写进自动保存文件。
+            if (IsArranging) return;
+            if (_autoSaveTimer == null)
+            {
+                FlushAutoSave();
+                return;
+            }
+            _autoSaveTimer.Stop();
+            _autoSaveTimer.Start();
+        }
+
+        /// <summary>立即写入自动保存文件（关闭、切换目录等场景）。force 会跳过“无改动”判断。</summary>
+        public bool FlushAutoSave(bool force = false)
+        {
+            if (Class == null) return false;
+            if (!force && !_autoSaveDesired) return true;
+            if (IsArranging && !force)
+            {
+                _autoSaveDesired = true;
+                return false;
+            }
+            if (_autoSaveWriting)
+            {
+                // 正在写入时又来了新修改：标记为待补写，当前写入结束后会再触发一次。
+                _autoSavePending = true;
+                return false;
+            }
+            _autoSaveWriting = true;
+            string autoSavePath = Settings.GetAutoSavePath();
+            bool contentSaved = false;
+            try
+            {
+                ClassFileService.Save(Class, autoSavePath);
+                contentSaved = true;
+                // 先落自动保存内容，再写带正文哈希的来源元数据；启动/打开文件时只有在来源路径、
+                // 标签与班级身份匹配、元数据与正文一致且自动保存确实比目标磁盘文件更新时才会恢复它。
+                string contentHash = AutoSaveProvenance.ComputeContentHash(autoSavePath);
+                if (string.IsNullOrEmpty(contentHash))
+                    throw new IOException("无法校验自动保存文件内容");
+                AutoSaveProvenance.Write(autoSavePath, new AutoSaveMetadata
+                {
+                    ClassId = Class.Id,
+                    SourcePath = FilePath,
+                    TabId = AutoSaveTabId,
+                    Revision = Revision,
+                    SavedUtc = DateTime.UtcNow,
+                    ContentHash = contentHash
+                });
+                _autoSaveDesired = false;
+                LastAutoSaveTime = DateTime.Now;
+                LastAutoSaveError = null;
+                CrashGuard.Touch();
+                NotifyAutoSave();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // 正文已更新但元数据未写成时，清理旧元数据，避免旧来源/旧哈希把新正文误判为旧文档。
+                if (contentSaved)
+                    AutoSaveProvenance.DeleteMetadata(autoSavePath);
+                // 失败时保留 _autoSaveDesired，用户下一次修改或手动保存会再次尝试。
+                LastAutoSaveError = ex.Message;
+                NotifyAutoSave();
+                return false;
+            }
+            finally
+            {
+                _autoSaveWriting = false;
+                if (_autoSavePending)
+                {
+                    _autoSavePending = false;
+                    // 写期间发生过修改，补写一次；走定时器保持与正常保存一致的去抖行为。
+                    ScheduleAutoSave();
+                }
+            }
+        }
+
+        private void NotifyAutoSave()
+        {
+            AutoSaveStateChanged?.Invoke();
+        }
+
+        /// <summary>作废磁盘上旧的自动保存及其来源元数据，避免保存后崩溃恢复成保存前内容。</summary>
+        private void InvalidateAutoSaveFile()
+        {
+            try { AutoSaveProvenance.Delete(Settings.GetAutoSavePath()); }
+            catch (Exception ex) { CrashLog.Note("InvalidateAutoSaveFile", ex.ToString()); }
+            _autoSaveDesired = false;
+        }
+
+        /// <summary>
+        /// 切换班级前把当前内容另存一份备份，避免自动保存文件被新班级覆盖后丢失修改。
+        /// </summary>
+        public string BackupCurrentClass(int keepCount = -1)
+        {
+            if (Class == null) return null;
+            int keep = keepCount < 0 ? Settings.MaxBackups : keepCount;
+            if (keep <= 0) return null;
+            try
+            {
+                string dir = Settings.GetBackupDirectory();
+                Directory.CreateDirectory(dir);
+                string baseName = string.IsNullOrWhiteSpace(Class.Name) ? "班级" : Class.Name.Trim();
+                foreach (char c in Path.GetInvalidFileNameChars()) baseName = baseName.Replace(c, '_');
+                string path = Path.Combine(dir, baseName + "_" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".seat");
+                int seq = 1;
+                while (File.Exists(path))
+                    path = Path.Combine(dir, baseName + "_" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + (seq++) + ".seat");
+                ClassFileService.Save(Class, path);
+                TrimBackups(dir, keep);
+                return path;
+            }
+            catch (Exception ex)
+            {
+                // 切换班级前的自动备份是数据安全网，失败不能阻断切换，但必须留下诊断记录。
+                CrashLog.Note("BackupCurrentClass", ex.ToString());
+                return null;
+            }
+        }
+
+        private static void TrimBackups(string dir, int keepCount)
+        {
+            try
+            {
+                string[] files = Directory.GetFiles(dir, "*.seat");
+                if (files.Length <= keepCount) return;
+                Array.Sort(files, (string a, string b) =>
+                {
+                    return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a));
+                });
+                for (int i = keepCount; i < files.Length; i++)
+                {
+                    try { File.Delete(files[i]); }
+                    catch (Exception ex) { CrashLog.Note("TrimBackups.Delete", files[i] + " :: " + ex); }
+                }
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("TrimBackups", ex.ToString());
+            }
+        }
+
+        #endregion
+
+        #region 班级载入 / 保存
+
+        public void CreateNewClass(bool withSample)
+        {
+            ClassGroup cls = new()
+            {
+                Name = "未命名班级"
+            };
+            if (withSample) AddSampleStudents(cls);
+            SetClass(cls, null);
+        }
+
+        public bool SetClass(ClassGroup cls, string path)
+        {
+            if (IsArranging)
+            {
+                RaiseStatus("正在自动排座，请稍候再切换班级");
+                return false;
+            }
+            // 切换前把尚未落盘的改动备份一份，避免自动保存文件被新班级覆盖。
+            if (Class != null && IsDirty
+                && (DateTime.Now - _lastBackupTime).TotalSeconds > 60)
+            {
+                if (BackupCurrentClass() != null) _lastBackupTime = DateTime.Now;
+            }
+            Class = cls;
+            FilePath = path;
+            Revision++;
+            LastArrangeResult = null;
+            _resultHistory.Clear();
+            HighlightStudentIds = null;
+            _undo.Clear();
+            _redo.Clear();
+            _savePoint.Reset();
+            // 自动保存状态属于文档而非应用，切换班级时清掉上一个班级的提示。
+            LastAutoSaveTime = null;
+            LastAutoSaveError = null;
+            LastSaveError = null;
+            NotifyAutoSave();
+            SetDirty(false);
+
+            if (Class != null)
+            {
+                if (Class.Classroom == null) Class.Classroom = new Classroom(6, 8);
+                Class.Classroom.EnsureDeskmateGroups();
+            }
+            if (!string.IsNullOrEmpty(path))
+            {
+                Settings.AddRecentFile(path);
+                Settings.LastClassFile = path;
+            }
+            if (!AppSettings.SaveWithError(Settings, AppSettings.GetDefaultConfigPath(), out string configError))
+                CrashLog.Note("SetClass.SaveConfig", configError ?? "无法写入配置文件");
+
+            RaiseClassChanged();
+            RaiseSeatingChanged();
+            // 载入后立刻同步到自动保存文件，下次启动即可直接恢复这个班级。
+            ScheduleAutoSave();
+            return true;
+        }
+
+        public bool LoadFromFile(string path)
+        {
+            ClassGroup cls = ClassFileService.Load(path);
+            cls.Classroom ??= new Classroom(6, 8);
+            cls.Classroom.EnsureDeskmateGroups();
+            return SetClass(cls, path);
+        }
+
+        public bool SaveToFile(string path)
+        {
+            try
+            {
+                ClassFileService.Save(Class, path);
+            }
+            catch (Exception ex)
+            {
+                LastSaveError = ClassFileService.DescribeFileError(ex, "保存", path);
+                RaiseStatus("保存失败：" + LastSaveError);
+                return false;
+            }
+            LastSaveError = null;
+            FilePath = path;
+            _savePoint.MarkSaved();
+            SetDirty(false);
+            Settings.LastClassFile = path;
+            Settings.AddRecentFile(path);
+            if (!AppSettings.Save(Settings, AppSettings.GetDefaultConfigPath()))
+                RaiseStatus("已保存班级文件，但配置文件写入失败");
+            else
+                RaiseStatus("已保存：" + path);
+            // 保存成功后立即把自动保存同步到刚保存的内容（来源路径已更新为新路径）；
+            // 若无法写入则作废旧自动保存，防止下次启动/打开时恢复成保存前的旧状态。
+            if (Settings.AutoSaveEnabled)
+            {
+                _autoSaveDesired = true;
+                if (!FlushAutoSave(true)) InvalidateAutoSaveFile();
+            }
+            else
+            {
+                InvalidateAutoSaveFile();
+            }
+            return true;
+        }
+
+        public void SaveSession()
+        {
+            // 关闭程序时无条件写一次，确保最后的状态一定落在自动保存文件里。
+            FlushAutoSave(true);
+        }
+
+        #endregion
+
+        #region 事件通知
+
+        public void RaiseSeatingChanged()
+        {
+            SeatingChanged?.Invoke();
+        }
+
+        public void RaiseClassChanged()
+        {
+            ClassChanged?.Invoke();
+            RaiseSeatingChanged();
+        }
+
+        public void RaiseStatus(string text)
+        {
+            StatusMessage?.Invoke(text);
+        }
+
+        public void RaiseDocumentInfoChanged()
+        {
+            DocumentInfoChanged?.Invoke();
+        }
+
+        /// <summary>设置页切换主题后通知窗口立即套用。</summary>
+        public void ApplyThemeSettings()
+        {
+            ThemeChanged?.Invoke();
+        }
+
+        public void MarkDirty()
+        {
+            LastArrangeResult = null;
+            SetDirty(true);
+        }
+
+        /// <summary>
+        /// 修改班级名称：座位布局与排座结果仍然有效，不清空最近结果；同步历史结果快照中的班级名，
+        /// 避免最新报告消失或历史报告继续显示旧班级名。
+        /// </summary>
+        public void RenameClass(string name)
+        {
+            if (Class == null) return;
+            Class.Name = name ?? "";
+            foreach (ResultHistoryEntry entry in _resultHistory)
+            {
+                if (entry.Snapshot != null) entry.Snapshot.Name = Class.Name;
+            }
+            SetDirty(true);
+        }
+
+        public List<SeatingSnapshot> GetHistorySnapshotsForCurrentState()
+        {
+            List<SeatingSnapshot> history = [];
+            if (Class == null || Class.Snapshots == null) return history;
+
+            // 快照按“新→旧”排列。连续与当前布局相同的快照都不算“上一次”，
+            // 直到遇到第一份不同内容为止，避免最近多次保存吞掉真正的历史。
+            bool contentPrefix = true;
+            for (int i = 0; i < Class.Snapshots.Count; i++)
+            {
+                SeatingSnapshot snap = Class.Snapshots[i];
+                if (snap == null) continue;
+                if (i == Class.CurrentSnapshotIndex) continue;
+                if (contentPrefix)
+                {
+                    if (SnapshotMatchesCurrent(snap)) continue;
+                    contentPrefix = false;
+                }
+                history.Add(snap);
+            }
+            return history;
+        }
+
+        /// <summary>
+        /// 快照内容是否就是当前座位布局。刚保存的快照不是“上一次”，
+        /// 必须排除，否则历史规则会拿当前布局和自己比较而永远不满足。
+        /// </summary>
+        private bool SnapshotMatchesCurrent(SeatingSnapshot snap)
+        {
+            if (snap == null || snap.Assignments == null || Class == null || Class.Classroom == null)
+                return false;
+            Classroom room = Class.Classroom;
+            if (snap.Assignments.Count == 0) return false;
+
+            foreach (StudentSeatPair pair in snap.Assignments)
+            {
+                if (pair == null) return false;
+                if (pair.Row < 0 || pair.Row >= room.Rows
+                    || pair.Column < 0 || pair.Column >= room.Columns) return false;
+                Seat seat = room.Seats[pair.Row, pair.Column];
+                if (seat == null || seat.Student == null) return false;
+                if (seat.Student.Id != pair.StudentId) return false;
+            }
+
+            int currentSeated = 0;
+            for (int r = 0; r < room.Rows; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    Seat seat = room.Seats[r, c];
+                    if (seat != null && seat.IsActive && seat.Student != null) currentSeated++;
+                }
+            }
+            return currentSeated == snap.Assignments.Count;
+        }
+
+        #endregion
+
+        #region 撤销 / 重做
+
+        private sealed class UiState
+        {
+            public RoomLayoutState Room;
+            public Dictionary<string, SeatPosition> Assignments = [];
+            public List<SeatingSnapshot> Snapshots = [];
+            public int CurrentSnapshotIndex;
+            public List<Student> Students = [];
+            public List<SeatingRule> Rules = [];
+            public List<RuleFolder> RuleFolders = [];
+            public Dictionary<string, string> Settings = [];
+            public string Name;
+            public string Grade;
+            public string Notes;
+            /// <summary>产生这份状态的操作名，用于“撤销：xxx”。</summary>
+            public string ActionName;
+            /// <summary>0 表示非保存点；非 0 时若等于当前保存令牌则还原为已保存。</summary>
+            public long SavedToken;
+        }
+
+        private readonly struct SeatPosition
+        {
+            public SeatPosition(int row, int column) { Row = row; Column = column; }
+            public int Row { get; }
+            public int Column { get; }
+        }
+
+        /// <summary>撤销状态里的紧凑教室布局：只保存尺寸/方向/停用与标签差异，不克隆整份座位对象数组。</summary>
+        private sealed class RoomLayoutState
+        {
+            public string Name;
+            public int Rows;
+            public int Columns;
+            public ClassroomDirection Direction;
+            public int PodiumWidth;
+            public bool HasDeskmates;
+            public int StudentsPerDesk;
+            public bool[] Active;
+            public Dictionary<int, string> Labels;
+            public List<List<int>> DeskmateGroups;
+        }
+
+        private UiState CaptureState()
+        {
+            UiState state = new();
+            Classroom room = Class.Classroom;
+            // 撤销只关心布局与座位归属，不需要在 Room 里再克隆一份学生对象或完整 Seat 数组。
+            state.Room = CaptureClassroomLayout(room);
+            if (room != null && room.Seats != null)
+            {
+                for (int r = 0; r < room.Rows; r++)
+                {
+                    for (int c = 0; c < room.Columns; c++)
+                    {
+                        Student s = room.Seats[r, c] == null ? null : room.Seats[r, c].Student;
+                        if (s != null) state.Assignments[s.Id] = new SeatPosition(r, c);
+                    }
+                }
+            }
+            // 快照对象按写时复制共享：捕获撤销点时不再深拷贝全部快照，
+            // 重命名/删除学生等修改会替换为新副本，不触碰历史撤销栈里的旧快照。
+            foreach (SeatingSnapshot snap in Class.Snapshots)
+                state.Snapshots.Add(snap);
+            state.CurrentSnapshotIndex = Class.CurrentSnapshotIndex;
+            foreach (Student s in Class.Students) state.Students.Add(CloneStudent(s));
+            foreach (SeatingRule r in Class.Rules) state.Rules.Add(CloneRule(r));
+            foreach (RuleFolder f in Class.RuleFolders ?? []) state.RuleFolders.Add(CloneFolder(f));
+            if (Class.Settings != null)
+                foreach (KeyValuePair<string, string> kv in Class.Settings)
+                    state.Settings[kv.Key] = kv.Value;
+            state.Name = Class.Name;
+            state.Grade = Class.Grade;
+            state.Notes = Class.Notes;
+            state.SavedToken = _savePoint.TokenForCurrentState(IsDirty);
+            return state;
+        }
+
+        /// <summary>捕获紧凑教室布局（用于撤销状态保存）。</summary>
+        private static RoomLayoutState CaptureClassroomLayout(Classroom src)
+        {
+            if (src == null) return null;
+            RoomLayoutState layout = new()
+            {
+                Name = src.Name,
+                Rows = src.Rows,
+                Columns = src.Columns,
+                Direction = src.Direction,
+                PodiumWidth = src.PodiumWidth,
+                HasDeskmates = src.HasDeskmates,
+                StudentsPerDesk = src.StudentsPerDesk,
+                DeskmateGroups = []
+            };
+            if (src.DeskmateGroups != null)
+            {
+                foreach (List<int> g in src.DeskmateGroups)
+                    layout.DeskmateGroups.Add(g == null ? [] : [.. g]);
+            }
+            int rows = Math.Max(0, src.Rows);
+            int cols = Math.Max(0, src.Columns);
+            layout.Active = new bool[rows * cols];
+            // Seat 默认 IsActive=true；绝大多数座位没有自定义标签，仅记录非空标签。
+            Array.Fill(layout.Active, true);
+            if (src.Seats == null) return layout;
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    if (r >= src.Seats.GetLength(0) || c >= src.Seats.GetLength(1)) continue;
+                    Seat seat = src.Seats[r, c];
+                    if (seat == null) continue;
+                    layout.Active[r * cols + c] = seat.IsActive;
+                    if (seat.Label != null)
+                    {
+                        layout.Labels ??= [];
+                        layout.Labels[r * cols + c] = seat.Label;
+                    }
+                }
+            }
+            return layout;
+        }
+
+        /// <summary>由紧凑布局还原可编辑教室（座位对象按当前尺寸重新创建）。</summary>
+        private static Classroom RestoreClassroomLayout(RoomLayoutState layout)
+        {
+            if (layout == null) return null;
+            Classroom clone = new()
+            {
+                Name = layout.Name,
+                Rows = layout.Rows,
+                Columns = layout.Columns,
+                Direction = layout.Direction,
+                PodiumWidth = layout.PodiumWidth,
+                HasDeskmates = layout.HasDeskmates,
+                StudentsPerDesk = layout.StudentsPerDesk
+            };
+            clone.InitializeSeats();
+            clone.DeskmateGroups = [];
+            if (layout.DeskmateGroups != null)
+                foreach (List<int> g in layout.DeskmateGroups)
+                    clone.DeskmateGroups.Add(g == null ? [] : [.. g]);
+            clone.NotifyDeskmateGroupsChanged();
+            int rows = Math.Max(0, layout.Rows);
+            int cols = Math.Max(0, layout.Columns);
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    Seat seat = clone.Seats[r, c];
+                    if (seat == null) continue;
+                    int index = r * cols + c;
+                    if (layout.Active != null && index < layout.Active.Length)
+                        seat.IsActive = layout.Active[index];
+                    if (layout.Labels != null && layout.Labels.TryGetValue(index, out string label))
+                        seat.Label = label;
+                }
+            }
+            return clone;
+        }
+
+        private static Student CloneStudent(Student src)
+        {
+            if (src == null) return null;
+            Student s = new()
+            {
+                Id = src.Id,
+                Name = src.Name,
+                Gender = src.Gender,
+                Height = src.Height,
+                Vision = src.Vision,
+                StudentNumber = src.StudentNumber,
+                Notes = src.Notes,
+                Group = src.Group,
+                IsLeader = src.IsLeader,
+                Grade = src.Grade
+            };
+            // Student 构造函数已初始化 CustomProperties，这里直接复用，避免每个撤消/快照克隆多分配一个集合。
+            if (src.CustomProperties != null)
+                foreach (KeyValuePair<string, string> kv in src.CustomProperties)
+                    s.CustomProperties[kv.Key] = kv.Value;
+            return s;
+        }
+
+        private static SeatingRule CloneRule(SeatingRule src)
+        {
+            if (src == null) return null;
+            SeatingRule r = new()
+            {
+                Id = src.Id,
+                RuleType = src.RuleType,
+                Name = src.Name,
+                FolderId = src.FolderId,
+                Description = src.Description,
+                Priority = src.Priority,
+                StudentIds = src.StudentIds == null ? [] : [.. src.StudentIds],
+                IsEnabled = src.IsEnabled,
+                StudentSelector = src.StudentSelector,
+                StudentSelectorValue = src.StudentSelectorValue,
+                SeatRange = src.SeatRange,
+                SeatRangeValue = src.SeatRangeValue,
+                IsComposite = src.IsComposite,
+                ChildRuleIds = src.ChildRuleIds == null ? [] : [.. src.ChildRuleIds],
+                CompositeOp = src.CompositeOp
+            };
+            // SeatingRule 构造函数已初始化 Parameters，避免重复分配空字典。
+            if (src.Parameters != null)
+                foreach (KeyValuePair<string, string> kv in src.Parameters)
+                    r.Parameters[kv.Key] = kv.Value;
+            r.Polarity = src.Polarity;
+            r.Usage = src.Usage;
+            r.PairAllRequired = src.PairAllRequired;
+            r.HasInvalidStudentReferences = src.HasInvalidStudentReferences;
+            r.HasInvalidCompositeReferences = src.HasInvalidCompositeReferences;
+            r.TypeUnknown = src.TypeUnknown;
+            r.OriginalTypeName = src.OriginalTypeName;
+            return r;
+        }
+
+        private static RuleFolder CloneFolder(RuleFolder src)
+        {
+            if (src == null) return null;
+            return new RuleFolder
+            {
+                Id = src.Id,
+                Name = src.Name,
+                ParentId = src.ParentId
+            };
+        }
+
+        internal static SeatingSnapshot CloneSnapshot(SeatingSnapshot src)
+        {
+            if (src == null) return null;
+            SeatingSnapshot snap = new()
+            {
+                Id = src.Id,
+                Name = src.Name,
+                CreateTime = src.CreateTime,
+                Description = src.Description,
+                TotalScore = src.TotalScore,
+                HardSatisfied = src.HardSatisfied,
+                HardTotal = src.HardTotal,
+                SoftSatisfied = src.SoftSatisfied,
+                SoftTotal = src.SoftTotal,
+                Type = src.Type,
+                Rows = src.Rows,
+                Columns = src.Columns,
+                Direction = src.Direction,
+                PodiumWidth = src.PodiumWidth,
+                HasDeskmates = src.HasDeskmates,
+                StudentsPerDesk = src.StudentsPerDesk,
+                InactiveSeats = src.InactiveSeats == null
+                    ? null : [.. src.InactiveSeats]
+            };
+            if (src.DeskmateGroups != null)
+            {
+                snap.DeskmateGroups = [];
+                foreach (List<int> group in src.DeskmateGroups)
+                    snap.DeskmateGroups.Add(group == null ? [] : [.. group]);
+            }
+            if (src.Assignments != null)
+            {
+                foreach (StudentSeatPair pair in src.Assignments)
+                {
+                    if (pair == null) continue;
+                    snap.Assignments.Add(new StudentSeatPair
+                    {
+                        StudentId = pair.StudentId,
+                        Row = pair.Row,
+                        Column = pair.Column
+                    });
+                }
+            }
+            return snap;
+        }
+
+        public bool CanUndo { get { return _undo.Count > 0; } }
+        public bool CanRedo { get { return _redo.Count > 0; } }
+
+        /// <summary>下一次撤销将回退的操作名，供工具栏提示。</summary>
+        public string NextUndoName
+        {
+            get { return _undo.Count > 0 ? _undo.Peek().ActionName : null; }
+        }
+
+        /// <summary>下一次重做将恢复的操作名。</summary>
+        public string NextRedoName
+        {
+            get { return _redo.Count > 0 ? _redo.Peek().ActionName : null; }
+        }
+
+        /// <summary>
+        /// 记录一次可撤销的改动（规则页、学生页等外部修改前调用）。
+        /// </summary>
+        public bool PushUndo(string actionName)
+        {
+            if (Class == null) return false;
+            if (RejectInPresentation()) return false;
+            if (IsArranging)
+            {
+                RaiseStatus("正在自动排座，请稍候再修改文档");
+                return false;
+            }
+            PushUndoState(CaptureState(), actionName);
+            return true;
+        }
+
+        private void PushUndoState(UiState state, string actionName)
+        {
+            if (state == null) return;
+            state.ActionName = actionName;
+            _undo.Push(state);
+            TrimUndo();
+            _redo.Clear();
+        }
+
+        /// <summary>设置页修改撤销步数后立即裁剪历史。</summary>
+        public void ApplyUndoSettings()
+        {
+            TrimUndo();
+            TrimStack(_redo);
+        }
+
+        private int MaxUndoDepth
+        {
+            get
+            {
+                int max = Settings == null ? 50 : Settings.MaxUndoSteps;
+                return max < 10 ? 10 : max;
+            }
+        }
+
+        private void TrimUndo()
+        {
+            TrimStack(_undo);
+            TrimStack(_redo);
+        }
+
+        private void TrimStack(Stack<UiState> stack)
+        {
+            int max = MaxUndoDepth;
+            while (stack.Count > max)
+            {
+                // Stack 不支持删除栈底，改为重建
+                UiState[] arr = stack.ToArray();
+                stack.Clear();
+                for (int i = arr.Length - 2; i >= 0; i--) stack.Push(arr[i]);
+            }
+        }
+
+        public void Undo()
+        {
+            if (RejectInPresentation()) return;
+            if (IsArranging) { RaiseStatus("正在自动排座，请稍候再撤销"); return; }
+            if (_undo.Count == 0) return;
+            UiState current = CaptureState();
+            UiState target = _undo.Pop();
+            string name = target.ActionName;
+            current.ActionName = name;
+            _redo.Push(current);
+            TrimStack(_redo);
+            ApplyState(target);
+            RaiseStatus(string.IsNullOrEmpty(name) ? "已撤销" : "已撤销：" + name);
+        }
+
+        public void Redo()
+        {
+            if (RejectInPresentation()) return;
+            if (IsArranging) { RaiseStatus("正在自动排座，请稍候再重做"); return; }
+            if (_redo.Count == 0) return;
+            UiState current = CaptureState();
+            UiState target = _redo.Pop();
+            string name = target.ActionName;
+            current.ActionName = name;
+            _undo.Push(current);
+            TrimUndo();
+            ApplyState(target);
+            RaiseStatus(string.IsNullOrEmpty(name) ? "已重做" : "已重做：" + name);
+        }
+
+        private void ApplyState(UiState state)
+        {
+            // 还原班级信息、学生、规则，再还原教室布局与学生座位
+            Class.Name = state.Name;
+            Class.Grade = state.Grade;
+            Class.Notes = state.Notes;
+            Class.Students.Clear();
+            foreach (Student s in state.Students) Class.Students.Add(CloneStudent(s));
+            Class.Rules.Clear();
+            foreach (SeatingRule r in state.Rules) Class.Rules.Add(CloneRule(r));
+            Class.RuleFolders ??= [];
+            Class.RuleFolders.Clear();
+            foreach (RuleFolder f in state.RuleFolders) Class.RuleFolders.Add(CloneFolder(f));
+            Class.Settings ??= [];
+            Class.Settings.Clear();
+            foreach (KeyValuePair<string, string> kv in state.Settings)
+                Class.Settings[kv.Key] = kv.Value;
+
+            Class.Classroom = RestoreClassroomLayout(state.Room);
+            Classroom room = Class.Classroom;
+            room.ClearAllAssignments();
+
+            Dictionary<string, Student> map = [];
+            foreach (Student s in Class.Students) map[s.Id] = s;
+
+            foreach (KeyValuePair<string, SeatPosition> kv in state.Assignments)
+            {
+                int r = kv.Value.Row, c = kv.Value.Column;
+                if (r >= 0 && r < room.Rows && c >= 0 && c < room.Columns && map.TryGetValue(kv.Key, out Student s))
+                    room.Seats[r, c].Student = s;
+            }
+
+            Class.Snapshots.Clear();
+            // 快照共享引用，后续修改操作采用替换副本的写时复制策略。
+            foreach (SeatingSnapshot snap in state.Snapshots)
+                Class.Snapshots.Add(snap);
+            Class.CurrentSnapshotIndex = state.CurrentSnapshotIndex;
+
+            // 撤销/重做后当前布局已变化，旧排座结果的违规标注与高亮不再对应当前座位。
+            LastArrangeResult = null;
+            HighlightStudentIds = null;
+            if (_savePoint.IsSaved(state.SavedToken))
+            {
+                // 只有正好回到当前保存点的快照才恢复为“已保存”；旧保存点已随新保存失效。
+                Revision++;
+                SetDirty(false);
+            }
+            else
+            {
+                SetDirty(true);
+            }
+            RaiseClassChanged();
+        }
+
+        #endregion
+
+        #region 座位操作
+
+        public void SwapSeats(Seat a, Seat b)
+        {
+            if (Class == null || Class.Classroom == null) return;
+            Classroom current = Class.Classroom;
+            a = LiveReferenceResolver.ResolveSeat(current, a);
+            b = LiveReferenceResolver.ResolveSeat(current, b);
+            if (a == null || b == null || ReferenceEquals(a, b)) return;
+            if (RejectInPresentation()) return;
+            if (!PushUndo("交换座位")) return;
+            (b.Student, a.Student) = (a.Student, b.Student);
+            Class.CurrentSnapshotIndex = -1;
+            // 座位表已变化，旧排座结果的违规标注/统计不再对应当前状态。
+            LastArrangeResult = null;
+            SetDirty(true);
+            RaiseSeatingChanged();
+        }
+
+        /// <summary>按行列取回当前模型中的活座位；异步等待/撤销重做后旧引用可能已脱钩。</summary>
+        public Seat ResolveLiveSeat(Seat seat)
+        {
+            return LiveReferenceResolver.ResolveSeat(Class == null ? null : Class.Classroom, seat);
+        }
+
+        /// <summary>按学生 Id 取回当前模型中的活学生。</summary>
+        public Student ResolveLiveStudent(Student student)
+        {
+            return LiveReferenceResolver.ResolveStudent(Class == null ? null : Class.Students, student);
+        }
+
+        public bool AssignStudent(Seat seat, Student student)
+        {
+            if (Class == null || Class.Classroom == null) return false;
+            if (RejectInPresentation()) return false;
+            Seat liveSeat = ResolveLiveSeat(seat);
+            if (liveSeat == null)
+            {
+                RaiseStatus("座位布局已变化，请刷新后重试");
+                return false;
+            }
+            Student liveStudent = null;
+            if (student != null)
+            {
+                liveStudent = ResolveLiveStudent(student);
+                if (liveStudent == null)
+                {
+                    RaiseStatus("该学生已不存在，本次安排已取消");
+                    return false;
+                }
+            }
+            if (!PushUndo("安排学生")) return false;
+            // 先把该学生从其它座位移走
+            if (liveStudent != null)
+            {
+                Classroom room = Class.Classroom;
+                for (int r = 0; r < room.Rows; r++)
+                    for (int c = 0; c < room.Columns; c++)
+                        if (room.Seats[r, c].Student != null && room.Seats[r, c].Student.Id == liveStudent.Id)
+                            room.Seats[r, c].Student = null;
+            }
+            liveSeat.Student = liveStudent;
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        public bool ClearSeat(Seat seat)
+        {
+            if (Class == null || Class.Classroom == null) return false;
+            if (RejectInPresentation()) return false;
+            Seat liveSeat = ResolveLiveSeat(seat);
+            if (liveSeat == null)
+            {
+                RaiseStatus("座位布局已变化，请刷新后重试");
+                return false;
+            }
+            if (liveSeat.Student == null) return false;
+            if (!PushUndo("清空座位")) return false;
+            liveSeat.Student = null;
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        public bool ClearAllSeats()
+        {
+            if (Class == null || Class.Classroom == null) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo("清空所有座位")) return false;
+            Class.Classroom.ClearAllAssignments();
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        /// <summary>
+        /// 应用新的教室布局（行列/方向/讲台宽度/同桌设置），尽量保留重叠区域的座位与学生。
+        /// </summary>
+        public bool ApplyClassroomLayout(int rows, int columns, ClassroomDirection direction,
+            int podiumWidth, bool hasDeskmates, int studentsPerDesk)
+        {
+            if (Class == null || Class.Classroom == null) return false;
+            if (RejectInPresentation()) return false;
+            if (IsArranging) { RaiseStatus("正在自动排座，请稍候再修改布局"); return false; }
+            Classroom old = Class.Classroom;
+            int overlapRows = Math.Min(old.Rows, rows);
+            int overlapCols = Math.Min(old.Columns, columns);
+
+            if (!PushUndo("应用教室布局")) return false;
+
+            Classroom room = new(rows, columns)
+            {
+                Direction = direction,
+                PodiumWidth = podiumWidth,
+                HasDeskmates = hasDeskmates,
+                StudentsPerDesk = Math.Max(1, Math.Min(6, studentsPerDesk))
+            };
+            room.InitializeSeats();
+            // 列数与每桌人数都不变时保留用户自定义的同桌分组，避免仅修改方向/讲台就丢失分组；
+            // 否则按新的每桌人数重新生成默认分组。
+            if (old.Columns == columns && old.DeskmateGroups != null
+                && old.StudentsPerDesk == room.StudentsPerDesk)
+            {
+                room.DeskmateGroups = [];
+                foreach (List<int> group in old.DeskmateGroups)
+                    room.DeskmateGroups.Add([.. group]);
+                room.NotifyDeskmateGroupsChanged();
+            }
+            else
+            {
+                room.ResetDeskmateGroupsToDefault();
+            }
+            for (int r = 0; r < overlapRows; r++)
+            {
+                for (int c = 0; c < overlapCols; c++)
+                {
+                    room.Seats[r, c].Student = old.Seats[r, c].Student;
+                    room.Seats[r, c].IsActive = old.Seats[r, c].IsActive;
+                    room.Seats[r, c].Label = old.Seats[r, c].Label;
+                }
+            }
+            room.EnsureDeskmateGroups();
+
+            Class.Classroom = room;
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            RaiseClassChanged();
+            return true;
+        }
+
+        /// <summary>
+        /// 切换第 col 列与第 col+1 列是否为同桌（仅修改同桌分组，不动座位分配）。
+        /// </summary>
+        public void ToggleDeskmateAdjacent(int col)
+        {
+            if (Class == null || Class.Classroom == null) return;
+            if (RejectInPresentation()) return;
+            if (!PushUndo("调整同桌分组")) return;
+            Class.Classroom.ToggleDeskmateAdjacent(col);
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            RaiseSeatingChanged();
+        }
+
+        /// <summary>
+        /// 恢复默认的连续两列同桌分组。
+        /// </summary>
+        public bool ResetDeskmateGroupsToDefault(int? studentsPerDesk = null)
+        {
+            if (Class == null || Class.Classroom == null) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo("恢复默认同桌")) return false;
+            Class.Classroom.ResetDeskmateGroupsToDefault(studentsPerDesk);
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        public bool SetAllSeatsActive(bool active)
+        {
+            if (Class == null || Class.Classroom == null) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo(active ? "启用全部座位" : "停用全部座位")) return false;
+            Classroom room = Class.Classroom;
+            for (int r = 0; r < room.Rows; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    room.Seats[r, c].IsActive = active;
+                    if (!active) room.Seats[r, c].Student = null;
+                }
+            }
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            // 只改座位启用状态，不改变教室结构；用 SeatingChanged 避免教室页把未应用的布局参数重置。
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        public void SetSeatActive(Seat seat, bool active)
+        {
+            if (seat == null) return;
+            // 撤销/重做或应用布局后 Classroom 会被整体替换，旧引用不再属于当前模型。
+            // 按行列取回当前模型中的座位，避免修改失效（界面上表现为“点了没反应”）。
+            Classroom current = Class == null ? null : Class.Classroom;
+            if (current == null || seat.Row < 0 || seat.Row >= current.Rows
+                || seat.Column < 0 || seat.Column >= current.Columns)
+            {
+                RaiseSeatingChanged();
+                RaiseStatus("座位图已刷新，请重试");
+                return;
+            }
+            Seat live = current.Seats[seat.Row, seat.Column];
+            if (!ReferenceEquals(live, seat))
+            {
+                RaiseSeatingChanged();
+                seat = live;
+            }
+            if (seat.IsActive == active) return;
+            if (RejectInPresentation()) return;
+            if (!PushUndo(active ? "启用座位" : "停用座位")) return;
+            seat.IsActive = active;
+            if (!active) seat.Student = null;
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            RaiseSeatingChanged();
+        }
+
+        public List<Student> GetUnseatedStudents()
+        {
+            HashSet<string> seated = [];
+            Classroom room = Class.Classroom;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null) seated.Add(room.Seats[r, c].Student.Id);
+
+            List<Student> list = [];
+            foreach (Student s in Class.Students)
+                if (!seated.Contains(s.Id)) list.Add(s);
+            return list;
+        }
+
+        #endregion
+
+        #region 排座
+
+        /// <summary>
+        /// 按规则自动排座（模拟退火），在后台线程计算，返回结果摘要。
+        /// </summary>
+        public async Task<SeatingResult> ArrangeAsync()
+        {
+            if (RejectInPresentation()) return null;
+            if (IsArranging)
+            {
+                // 新一次排座取消前一次未完成的求解，避免长计算持续占用 CPU；旧结果会因取消被丢弃。
+                CancelArrange();
+            }
+            if (Class.Students.Count == 0)
+            {
+                RaiseStatus("班级里还没有学生");
+                return null;
+            }
+            if (Class.Students.Count > Class.Classroom.GetActiveSeatCount())
+            {
+                RaiseStatus("学生数量超过有效座位数量，无法排座");
+                return null;
+            }
+
+            ClassGroup classAtStart = Class;
+            long revisionAtStart = Revision;
+            UiState before = CaptureState();
+
+            // 后台求解只能接触深复制对象。尤其座位上的 Student 必须指向克隆学生，
+            // 规则参数、子规则、历史快照及同桌分组也不能与当前文档共享引用。
+            List<Student> students = [];
+            Dictionary<string, Student> clonedStudents = [];
+            foreach (Student student in Class.Students)
+            {
+                Student copy = CloneStudent(student);
+                if (copy == null) continue;
+                students.Add(copy);
+                clonedStudents[copy.Id] = copy;
+            }
+            Classroom clone = CloneClassroom(Class.Classroom, clonedStudents);
+            List<SeatingRule> rules = [];
+            foreach (SeatingRule rule in Class.Rules) rules.Add(CloneRule(rule));
+            // 排除“当前快照”，否则恢复快照后再排座会拿自己当历史对比。
+            List<SeatingSnapshot> historySnapshots = [];
+            foreach (SeatingSnapshot snapshot in GetHistorySnapshotsForCurrentState())
+                historySnapshots.Add(CloneSnapshot(snapshot));
+            int maxSeconds = EffectiveBaseMaxSolveSeconds;
+            SolveStrength strength = EffectiveSolveStrength;
+            bool useGeneticAlgorithm = EffectiveUseGeneticAlgorithm;
+            bool useParetoPopulation = EffectiveUseParetoPopulation;
+            int searchRandomness = EffectiveSearchRandomness;
+            // 种子为 0 表示“每次随机”：这里生成一个具体种子并写回结果，
+            // 既保证连续排座会得到不同方案，也让用户在报告里看到可复现的种子。
+            int seed = EffectiveSolverSeed;
+            if (seed <= 0) seed = Random.Shared.Next(1, 1000000);
+
+            // 每次排座生成独立的取消令牌；版本号防止旧任务的 finally 覆盖新任务的 IsArranging。
+            int arrangeVersion = ++_arrangeVersion;
+            CancellationTokenSource cts = new();
+            CancellationTokenSource previous = Interlocked.Exchange(ref _arrangeCts, cts);
+            if (previous != null) { try { previous.Cancel(); } catch { } }
+
+            SeatingResult result = null;
+            bool cancelled = false;
+            IsArranging = true;
+            try { ArrangingStateChanged?.Invoke(); } catch { }
+            CancellationToken arrangeToken = cts.Token;
+            SolveProgress latestProgress = null;
+            long lastProgressTick = 0;
+            Progress<SolveProgress> progress = new(value =>
+            {
+                if (value == null || arrangeToken.IsCancellationRequested
+                    || arrangeVersion != _arrangeVersion || !IsArranging) return;
+                SolveProgress snapshot = CloneSolveProgress(value);
+                Interlocked.Exchange(ref latestProgress, snapshot);
+                long now = Environment.TickCount64;
+                long previous = Interlocked.Read(ref lastProgressTick);
+                if (now - previous < 120
+                    || Interlocked.CompareExchange(ref lastProgressTick, now, previous) != previous) return;
+                if (_dispatcher != null)
+                {
+                    _dispatcher.TryEnqueue(() =>
+                    {
+                        if (arrangeToken.IsCancellationRequested
+                            || arrangeVersion != _arrangeVersion || !IsArranging) return;
+                        SolveProgress current = Volatile.Read(ref latestProgress);
+                        if (current != null) RaiseStatus(FormatSolveProgress(current));
+                    });
+                }
+                else if (arrangeVersion == _arrangeVersion && IsArranging)
+                {
+                    RaiseStatus(FormatSolveProgress(snapshot));
+                }
+            });
+            string arrangeError = null;
+            try
+            {
+                result = await Task.Run(() =>
+                {
+                    SeatingSolver solver = new(clone, students, rules)
+                    {
+                        MaxSeconds = maxSeconds,
+                        Strength = strength,
+                        UseGeneticAlgorithm = useGeneticAlgorithm,
+                        UseParetoPopulation = useParetoPopulation,
+                        SearchRandomness = searchRandomness,
+                        Progress = progress
+                    };
+                    solver.Seed = seed;
+                    solver.SetHistorySnapshots(historySnapshots);
+                    return solver.Solve(arrangeToken);
+                }, arrangeToken);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+                result = null;
+            }
+            catch (Exception ex)
+            {
+                // 后台求解异常也要恢复 arranging 状态、保留原座位并给出原因。
+                arrangeError = ex.Message;
+                result = null;
+                try { CrashLog.Note("ArrangeAsync", ex.ToString()); } catch { }
+            }
+            finally
+            {
+                if (arrangeVersion == _arrangeVersion)
+                {
+                    IsArranging = false;
+                    // 排座期间被推迟的自动保存在这里恢复计时，避免结束后一直不落盘。
+                    if (IsDirty || _autoSaveDesired) ScheduleAutoSave();
+                    try { ArrangingStateChanged?.Invoke(); } catch { }
+                }
+                // 清理本次令牌；若已被新一次排座取代，_arrangeCts 已指向新任务，不能误清。
+                Interlocked.CompareExchange(ref _arrangeCts, null, cts);
+                try { cts.Dispose(); } catch { }
+            }
+
+            // 已被新一次排座取代：旧任务的任何状态提示都不应覆盖新任务的界面状态。
+            if (arrangeVersion != _arrangeVersion) return null;
+
+            if (arrangeError != null)
+            {
+                RaiseStatus("自动排座失败：" + arrangeError);
+                return null;
+            }
+
+            if (cancelled)
+            {
+                RaiseStatus("已取消排座");
+                return null;
+            }
+
+            // 排座期间只要文档被替换或出现任何新修改，就丢弃过期结果。
+            if (Class != classAtStart || Revision != revisionAtStart || result == null)
+            {
+                RaiseStatus("文档已在排座期间变化，过期排座结果已丢弃");
+                return null;
+            }
+
+            // 把结果写回真实教室
+            PushUndoState(before, "自动排座");
+            Classroom room = Class.Classroom;
+            // 先标记未保存，再清空座位；即使后续写回失败也不会静默丢失旧座位表。
+            SetDirty(true);
+            room.ClearAllAssignments();
+            Dictionary<string, Student> map = [];
+            foreach (Student s in Class.Students) map[s.Id] = s;
+            int copyRows = Math.Min(room.Rows, clone.Rows);
+            int copyCols = Math.Min(room.Columns, clone.Columns);
+            for (int r = 0; r < copyRows; r++)
+            {
+                for (int c = 0; c < copyCols; c++)
+                {
+                    Student s = clone.Seats[r, c].Student;
+                    if (s != null && map.ContainsKey(s.Id))
+                        room.Seats[r, c].Student = map[s.Id];
+                }
+            }
+
+            Class.CurrentSnapshotIndex = -1;
+            if (AutoSaveSnapshotEnabled)
+            {
+                SeatingSnapshot snap = SeatingSnapshot.FromClassroom(room, "排座结果 #" + (Class.Snapshots.Count + 1), SnapshotType.Generated);
+                snap.TotalScore = result.TotalScore;
+                snap.HardSatisfied = result.HardConstraintsSatisfied;
+                snap.HardTotal = result.HardConstraintsTotal;
+                snap.SoftSatisfied = result.SoftConstraintsSatisfied;
+                snap.SoftTotal = result.SoftConstraintsTotal;
+                snap.Description = result.Message;
+                Class.AddSnapshot(snap, Math.Max(1, EffectiveMaxSnapshots));
+            }
+
+            SetDirty(true);
+            result.UsedHistory = historySnapshots != null && historySnapshots.Count > 0;
+            ApplySolverMetricsFallback(result, Volatile.Read(ref latestProgress));
+            LastArrangeResult = result;
+            RecordArrangeResult(result);
+            string status = result.Message + "（" + result.ElapsedMilliseconds + " ms，种子 " + result.Seed + "）";
+            if (result.PreflightMessages != null && result.PreflightMessages.Count > 0)
+            {
+                status += " · 预检提示：" + result.PreflightMessages[0];
+                if (result.PreflightMessages.Count > 1)
+                    status += " 等 " + result.PreflightMessages.Count + " 条";
+            }
+            RaiseStatus(status);
+            RaiseSeatingChanged();
+            return result;
+        }
+
+        private static SolveProgress CloneSolveProgress(SolveProgress source)
+        {
+            return new SolveProgress
+            {
+                Stage = source.Stage,
+                Iterations = source.Iterations,
+                Evaluations = source.Evaluations,
+                GaGenerations = source.GaGenerations,
+                ParetoSize = source.ParetoSize,
+                Randomness = source.Randomness,
+                Temperature = source.Temperature,
+                ElapsedMilliseconds = source.ElapsedMilliseconds,
+                HardUnmet = source.HardUnmet,
+                HighUnmet = source.HighUnmet,
+                MediumUnmet = source.MediumUnmet,
+                LowUnmet = source.LowUnmet,
+                Message = source.Message
+            };
+        }
+
+        private static string FormatSolveProgress(SolveProgress progress)
+        {
+            string stage = string.IsNullOrWhiteSpace(progress.Stage) ? "求解中" : progress.Stage;
+            string highest = "全部满足";
+            if (progress.HardUnmet > 0) highest = "Hard（" + progress.HardUnmet + "）";
+            else if (progress.HighUnmet > 0) highest = "High（" + progress.HighUnmet + "）";
+            else if (progress.MediumUnmet > 0) highest = "Medium（" + progress.MediumUnmet + "）";
+            else if (progress.LowUnmet > 0) highest = "Low（" + progress.LowUnmet + "）";
+            string text = "排座中 · " + stage + " · Hard " + progress.HardUnmet
+                + " · 当前最高未满足层：" + highest
+                + " · 迭代 " + progress.Iterations
+                + " · 评估 " + progress.Evaluations
+                + " · 随机程度 " + Math.Clamp(progress.Randomness, 0, 100)
+                + " · GA代数 " + progress.GaGenerations
+                + " · Pareto种群 " + progress.ParetoSize
+                + " · " + (progress.ElapsedMilliseconds / 1000.0).ToString("0.0") + " s";
+            if (!string.IsNullOrWhiteSpace(progress.Message)
+                && !string.Equals(progress.Message, progress.Stage, StringComparison.Ordinal))
+                text += " · " + progress.Message;
+            return text;
+        }
+
+        private static void ApplySolverMetricsFallback(SeatingResult result, SolveProgress progress)
+        {
+            if (result == null) return;
+            if (result.Evaluations <= 0)
+            {
+                if (progress != null && progress.Evaluations > 0)
+                    result.Evaluations = progress.Evaluations;
+                else if (result.Iterations > 0)
+                    result.Evaluations = result.Iterations;
+            }
+            if (result.FullEvaluations <= 0 && result.IncrementalEvaluations <= 0
+                && result.Evaluations > 0)
+                result.FullEvaluations = result.Evaluations;
+
+            result.InitialObjective ??= new ObjectiveVector();
+            result.BestObjective ??= new ObjectiveVector();
+            if (HasObjectiveData(result.BestObjective) || result.Violations == null) return;
+            ObjectiveVector objective = new();
+            foreach (RuleViolation violation in result.Violations)
+            {
+                if (violation == null) continue;
+                int index = (int)violation.Priority;
+                if (index < 0 || index >= objective.Levels.Count) continue;
+                ObjectiveLevelSummary level = objective[index];
+                level.UnmetCount++;
+                if (double.IsNaN(violation.Deviation) || double.IsInfinity(violation.Deviation)) continue;
+                level.DeviationSum += Math.Max(0, violation.Deviation);
+                level.WorstDeviation = Math.Max(level.WorstDeviation, violation.Deviation);
+            }
+            result.BestObjective = objective;
+        }
+
+        private static bool HasObjectiveData(ObjectiveVector objective)
+        {
+            if (objective?.Levels == null) return false;
+            foreach (ObjectiveLevelSummary level in objective.Levels)
+            {
+                if (level == null) continue;
+                if (level.UnmetCount != 0 || level.DeviationSum != 0 || level.WorstDeviation != 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static Classroom CloneClassroom(Classroom src, IDictionary<string, Student> studentMap = null)
+        {
+            Classroom clone = new()
+            {
+                Name = src.Name,
+                Rows = src.Rows,
+                Columns = src.Columns,
+                Direction = src.Direction,
+                PodiumWidth = src.PodiumWidth,
+                HasDeskmates = src.HasDeskmates,
+                StudentsPerDesk = src.StudentsPerDesk
+            };
+            clone.InitializeSeats();
+            clone.DeskmateGroups = [];
+            if (src.DeskmateGroups != null)
+                foreach (List<int> g in src.DeskmateGroups)
+                    clone.DeskmateGroups.Add(g == null ? [] : [.. g]);
+            clone.NotifyDeskmateGroupsChanged();
+
+            Dictionary<string, Student> localMap = null;
+            for (int r = 0; r < src.Rows; r++)
+            {
+                for (int c = 0; c < src.Columns; c++)
+                {
+                    Seat sourceSeat = src.Seats[r, c];
+                    clone.Seats[r, c].IsActive = sourceSeat.IsActive;
+                    clone.Seats[r, c].Label = sourceSeat.Label;
+                    Student student = sourceSeat.Student;
+                    if (student == null) continue;
+                    Student copy;
+                    if (studentMap != null)
+                    {
+                        studentMap.TryGetValue(student.Id, out copy);
+                    }
+                    else
+                    {
+                        localMap ??= [];
+                        if (!localMap.TryGetValue(student.Id, out copy))
+                        {
+                            copy = CloneStudent(student);
+                            localMap[student.Id] = copy;
+                        }
+                    }
+                    clone.Seats[r, c].Student = copy;
+                }
+            }
+            return clone;
+        }
+
+        #endregion
+
+        #region 快照
+
+        public bool SaveSnapshot(string name, SnapshotType type)
+        {
+            if (Class == null || Class.Classroom == null) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo("保存快照")) return false;
+            SeatingSnapshot snap = SeatingSnapshot.FromClassroom(Class.Classroom,
+                string.IsNullOrEmpty(name) ? "快照 " + (Class.Snapshots.Count + 1) : name, type);
+            Class.AddSnapshot(snap, Math.Max(1, EffectiveMaxSnapshots));
+            SetDirty(true);
+            RaiseStatus("已保存快照，可撤销");
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        public bool RestoreSnapshot(int index)
+        {
+            if (Class == null || Class.Classroom == null) return false;
+            SeatingSnapshot snap = Class.GetSnapshot(index);
+            if (snap == null) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo("恢复快照")) return false;
+            Classroom room = Class.Classroom;
+            string layoutNote = "";
+            bool layoutChanged = false;
+            // 快照记录了教室布局：布局不一致时按快照布局重建，避免座位错位或越界丢失。
+            if (snap.Rows > 0 && snap.Columns > 0
+                && (snap.Rows != room.Rows || snap.Columns != room.Columns
+                    || snap.Direction != room.Direction || snap.PodiumWidth != room.PodiumWidth
+                    || snap.HasDeskmates != room.HasDeskmates
+                    || (snap.StudentsPerDesk > 0 && snap.StudentsPerDesk != room.StudentsPerDesk)))
+            {
+                Classroom rebuilt = new(snap.Rows, snap.Columns)
+                {
+                    Direction = snap.Direction,
+                    PodiumWidth = snap.PodiumWidth,
+                    HasDeskmates = snap.HasDeskmates
+                };
+                if (snap.StudentsPerDesk > 0) rebuilt.StudentsPerDesk = snap.StudentsPerDesk;
+                // 列数与每桌人数一致时沿用当前同桌分组，避免恢复快照把用户调整过的同桌关系重置。
+                if (snap.Columns == room.Columns && room.DeskmateGroups != null
+                    && (snap.StudentsPerDesk <= 0 || snap.StudentsPerDesk == room.StudentsPerDesk))
+                {
+                    rebuilt.DeskmateGroups = [];
+                    foreach (List<int> group in room.DeskmateGroups)
+                        rebuilt.DeskmateGroups.Add([.. group]);
+                    rebuilt.NotifyDeskmateGroupsChanged();
+                }
+                rebuilt.EnsureDeskmateGroups();
+                Class.Classroom = rebuilt;
+                room = rebuilt;
+                layoutNote = "（已按快照重建教室布局）";
+                layoutChanged = true;
+            }
+            // 快照记录了当时的同桌分组时，恢复快照应连同分组一起还原；
+            // 旧快照未记录（null）时保持当前分组。
+            if (snap.DeskmateGroups != null && snap.Columns == room.Columns)
+            {
+                room.DeskmateGroups = [];
+                foreach (List<int> group in snap.DeskmateGroups)
+                    room.DeskmateGroups.Add(group == null ? [] : [.. group]);
+                room.NotifyDeskmateGroupsChanged();
+                room.EnsureDeskmateGroups();
+                layoutChanged = true;
+            }
+            ApplySnapshot(room, Class.Students, snap, out int dropped);
+            ApplySnapshotSeatStates(room, snap);
+            bool totalFailure = snappedCount(snap) > 0 && dropped >= snappedCount(snap);
+            Class.CurrentSnapshotIndex = totalFailure ? -1 : index;
+            LastArrangeResult = null;
+            SetDirty(true);
+            string dropNote = "";
+            if (dropped > 0)
+                dropNote = totalFailure
+                    ? "；快照内容已无法还原（座位越界或学生已删除）"
+                    : "；有 " + dropped + " 个座位无法还原（座位越界或学生已删除）";
+            RaiseStatus("已恢复快照：" + snap.Name + layoutNote + dropNote);
+            // 布局参数被重建/同桌分组变化时，教室布局页的编辑框也必须同步刷新，
+            // 只发 SeatingChanged 会让页面保留旧的行列/方向值，再次“应用布局”会把布局改回去。
+            if (layoutChanged) RaiseClassChanged();
+            else RaiseSeatingChanged();
+            return true;
+        }
+
+        private static int snappedCount(SeatingSnapshot snap)
+        {
+            if (snap == null || snap.Assignments == null) return 0;
+            int count = 0;
+            foreach (StudentSeatPair pair in snap.Assignments)
+                if (pair != null) count++;
+            return count;
+        }
+
+        public static void ApplySnapshot(Classroom room, List<Student> students, SeatingSnapshot snap)
+        {
+            ApplySnapshot(room, students, snap, out _);
+        }
+
+        public static void ApplySnapshot(Classroom room, List<Student> students, SeatingSnapshot snap, out int dropped)
+        {
+            dropped = 0;
+            if (room == null || snap == null) return;
+            Dictionary<string, Student> map = [];
+            if (students != null)
+                foreach (Student s in students) if (s != null) map[s.Id] = s;
+
+            room.ClearAllAssignments();
+            if (snap.Assignments == null) return;
+            HashSet<int> inactiveSeats = null;
+            int snapshotColumns = snap.Columns > 0 ? snap.Columns : room.Columns;
+            if (snap.InactiveSeats != null && snapshotColumns > 0)
+                inactiveSeats = new HashSet<int>(snap.InactiveSeats);
+            foreach (StudentSeatPair pair in snap.Assignments)
+            {
+                if (pair == null) continue;
+                if (pair.Row < 0 || pair.Row >= room.Rows || pair.Column < 0 || pair.Column >= room.Columns)
+                {
+                    dropped++;
+                    continue;
+                }
+                if (inactiveSeats != null
+                    && inactiveSeats.Contains(pair.Row * snapshotColumns + pair.Column))
+                {
+                    dropped++;
+                    continue;
+                }
+                if (map.TryGetValue(pair.StudentId, out Student s))
+                    room.Seats[pair.Row, pair.Column].Student = s;
+                else
+                    dropped++;
+            }
+        }
+
+        /// <summary>恢复快照里记录的座位启停状态（旧快照没有记录时保持当前状态）。</summary>
+        public static void ApplySnapshotSeatStates(Classroom room, SeatingSnapshot snap)
+        {
+            // null = 旧快照未记录，保持现状；空列表 = 当时全部启用，需要把停用座位重新启用。
+            if (room == null || snap == null || snap.InactiveSeats == null)
+                return;
+            int columns = snap.Columns > 0 ? snap.Columns : room.Columns;
+            if (columns <= 0) return;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    room.Seats[r, c].IsActive = true;
+            foreach (int index in snap.InactiveSeats)
+            {
+                int r = index / columns;
+                int c = index % columns;
+                if (r >= 0 && r < room.Rows && c >= 0 && c < room.Columns)
+                    room.Seats[r, c].IsActive = false;
+            }
+        }
+
+        public bool DeleteSnapshot(int index)
+        {
+            if (Class == null || Class.Snapshots == null) return false;
+            if (index < 0 || index >= Class.Snapshots.Count) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo("删除快照")) return false;
+            Class.RemoveSnapshot(index);
+            SetDirty(true);
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        /// <summary>复制指定快照，方便在同一布局基础上继续微调。</summary>
+        public bool DuplicateSnapshot(int index)
+        {
+            SeatingSnapshot src = Class == null ? null : Class.GetSnapshot(index);
+            if (src == null) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo("复制快照")) return false;
+            SeatingSnapshot copy = CloneSnapshot(src);
+            copy.Id = Guid.NewGuid().ToString("N");
+            copy.Name = src.Name + " 副本";
+            copy.CreateTime = DateTime.Now;
+            copy.Description = src.Description;
+            // 复制只是新增一份历史，当前座位并没有变成副本内容；
+            // AddSnapshot 会把 CurrentSnapshotIndex 置 0，这里恢复原“当前快照”标记（插入后后移一位）。
+            int previousIndex = Class.CurrentSnapshotIndex;
+            Class.AddSnapshot(copy, Math.Max(1, EffectiveMaxSnapshots));
+            Class.CurrentSnapshotIndex = previousIndex < 0 || previousIndex + 1 >= Class.Snapshots.Count
+                ? -1 : previousIndex + 1;
+            SetDirty(true);
+            RaiseStatus("已复制快照：" + src.Name);
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        public bool RenameSnapshot(int index, string name)
+        {
+            SeatingSnapshot snap = Class == null ? null : Class.GetSnapshot(index);
+            if (snap == null) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo("重命名快照")) return false;
+            // 写时复制：撤销栈里可能共享该快照，不能原地改旧历史。
+            SeatingSnapshot copy = CloneSnapshot(snap);
+            copy.Name = name;
+            Class.Snapshots[index] = copy;
+            SetDirty(true);
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        public bool ClearSnapshots()
+        {
+            if (Class == null || Class.Snapshots == null || Class.Snapshots.Count == 0) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo("清空快照")) return false;
+            Class.Snapshots.Clear();
+            Class.CurrentSnapshotIndex = -1;
+            SetDirty(true);
+            RaiseSeatingChanged();
+            return true;
+        }
+
+        #endregion
+
+        #region 示例数据
+
+        private static void AddSampleStudents(ClassGroup cls)
+        {
+            string[] names = { "张伟", "王芳", "李娜", "刘洋", "陈晨", "杨帆", "赵敏", "周杰", "吴磊", "徐静" };
+            string[] groups = { "第一组", "第一组", "第二组", "第二组", "第三组", "第三组", "第四组", "第四组", "第五组", "第五组" };
+            int[] heights = { 158, 162, 155, 170, 166, 175, 152, 168, 172, 160 };
+            double[] visions = { 4.6, 5.0, 4.8, 5.0, 4.4, 4.9, 4.2, 5.0, 5.0, 4.7 };
+            for (int i = 0; i < names.Length; i++)
+            {
+                Student s = new(names[i])
+                {
+                    Gender = i % 2 == 0 ? Gender.Male : Gender.Female,
+                    Height = heights[i],
+                    Vision = visions[i],
+                    Group = groups[i],
+                    StudentNumber = (i + 1).ToString("00"),
+                    IsLeader = i == 0 || i == 5,
+                    Grade = 70 + (i * 3) % 30
+                };
+                cls.Students.Add(s);
+            }
+        }
+
+        #endregion
+    }
+}

@@ -1,0 +1,813 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using ClassSeating.Models;
+using ClassSeating.WinUI.Helpers;
+using ClassSeating.WinUI.Services;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+
+namespace ClassSeating.WinUI.Pages
+{
+    /// <summary>
+    /// 班级库：收藏 / 最近打开 / 数据目录中的 .seat 文件统一浏览。
+    /// 扫描放在后台线程执行，避免大目录阻塞 UI。
+    /// </summary>
+    public sealed partial class LibraryPage : UserControl
+    {
+        private readonly AppState _state;
+        private readonly Action<string> _openPath;
+        private List<LibraryItem> _items = [];
+        private CancellationTokenSource _refreshCts;
+        private int _refreshGeneration;
+        private int _filterSource;
+        private string _pendingFocusPath;
+
+        private AutoSuggestBox _searchBox;
+        private ComboBox _filterBox;
+        private Button _btnRefresh;
+        private Button _btnOpen;
+        private Button _btnFavorite;
+        private ListView _listFiles;
+        private TextBlock _lblCount;
+        private ListView _listFolders;
+        private Button _btnRemoveFolder;
+        private TextBlock _lblHint;
+
+        public LibraryPage(AppState state, Action<string> openPath)
+        {
+            _state = state;
+            _openPath = openPath;
+            InitializeComponent();
+            BuildUi();
+            RefreshFolderList();
+            RefreshData();
+        }
+
+        /// <summary>在班级库中定位并选中指定文件（供标签页右键“在班级库中定位”使用）。</summary>
+        public void FocusFile(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            // 页面刚创建时后台扫描可能还没完成：记录待定位路径，扫描结束后再应用。
+            _pendingFocusPath = path;
+            _filterBox.SelectedIndex = 0;
+            _searchBox.Text = Path.GetFileNameWithoutExtension(path);
+            ApplyPendingFocus(false);
+        }
+
+        private void ApplyPendingFocus(bool scanCompleted)
+        {
+            string focus = _pendingFocusPath;
+            if (string.IsNullOrEmpty(focus)) return;
+            ApplyFilter(focus);
+            if (SelectedItem == null)
+            {
+                _searchBox.Text = "";
+                ApplyFilter(focus);
+            }
+            if (SelectedItem == null)
+            {
+                // 扫描仍在进行时保留待定位请求，等 RefreshAsync 完成后重试。
+                if (scanCompleted || _refreshCts == null) _pendingFocusPath = null;
+                return;
+            }
+            _pendingFocusPath = null;
+            if (_listFiles.SelectedItem is ListViewItem row)
+                _listFiles.ScrollIntoView(row);
+        }
+
+        /// <summary>重新扫描班级库（后台线程，可被后续刷新取消）。</summary>
+        public void RefreshData()
+        {
+            _ = DialogHelper.RunSafeAsync(this.XamlRoot, "刷新班级库", RefreshAsync);
+        }
+
+        private void BuildUi()
+        {
+            ScrollViewer scroller = new()
+            {
+                Padding = new Thickness(24, 12, 24, 24),
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                // 内容随窗口收放，禁止横向滚动，避免高 DPI 下卡片超出视口。
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                HorizontalScrollMode = ScrollMode.Disabled
+            };
+            StackPanel host = new()
+            {
+                Spacing = 12,
+                MaxWidth = 1080,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            scroller.Content = host;
+            PageRoot.Children.Add(scroller);
+
+            StackPanel header = new() { Spacing = 2 };
+            header.Children.Add(new TextBlock
+            {
+                Text = "班级库",
+                FontSize = 24,
+                FontWeight = FontWeights.SemiBold
+            });
+            header.Children.Add(new TextBlock
+            {
+                Text = "全局入口：收藏、最近打开与数据目录中的班级文件。打开后会新建标签页，不影响当前班级。",
+                Style = StyleOf("QuietTextStyle")
+            });
+            host.Children.Add(header);
+
+            host.Children.Add(BuildSearchCard());
+            host.Children.Add(BuildFileCard());
+            host.Children.Add(BuildFolderCard());
+
+            _lblHint = new TextBlock
+            {
+                Style = StyleOf("QuietTextStyle"),
+                Text = "目录扫描仅限单层 *.seat 文件；自动保存与备份文件已自动纳入。"
+            };
+            host.Children.Add(_lblHint);
+
+            _searchBox.TextChanged += SearchBox_TextChanged;
+            _filterBox.SelectionChanged += FilterBox_SelectionChanged;
+            _btnRefresh.Click += BtnRefresh_Click;
+            _btnOpen.Click += BtnOpen_Click;
+            _btnFavorite.Click += BtnFavorite_Click;
+            _btnRemoveFolder.Click += BtnRemoveFolder_Click;
+            _listFiles.SelectionChanged += (_, _) => { UpdateFavoriteButton(); };
+            _listFiles.ItemClick += ListFiles_ItemClick;
+            _listFiles.DoubleTapped += ListFiles_DoubleTapped;
+            _listFiles.RightTapped += ListFiles_RightTapped;
+        }
+
+        private Border BuildSearchCard()
+        {
+            StackPanel body = new() { Spacing = 10 };
+            body.Children.Add(new TextBlock
+            {
+                Text = "查找班级",
+                Style = StyleOf("SubsectionTitleStyle")
+            });
+
+            Grid searchRow = new() { ColumnSpacing = 8 };
+            searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
+            searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _searchBox = new AutoSuggestBox
+            {
+                PlaceholderText = "搜索文件名 / 班级名 / 年级…",
+                QueryIcon = new SymbolIcon(Symbol.Find)
+            };
+            searchRow.Children.Add(_searchBox);
+
+            _filterBox = new ComboBox();
+            foreach (string label in new[] { "全部来源", "仅收藏", "最近打开", "扫描目录" })
+                _filterBox.Items.Add(new ComboBoxItem { Content = label });
+            _filterBox.SelectedIndex = 0;
+            ToolTipService.SetToolTip(_filterBox, "按来源筛选班级文件");
+            Grid.SetColumn(_filterBox, 1);
+            searchRow.Children.Add(_filterBox);
+
+            _btnRefresh = new Button
+            {
+                Content = "刷新",
+                Style = StyleOf("QuietButtonStyle")
+            };
+            ToolTipService.SetToolTip(_btnRefresh, "重新扫描收藏、最近打开与所有数据目录");
+            Grid.SetColumn(_btnRefresh, 2);
+            searchRow.Children.Add(_btnRefresh);
+            body.Children.Add(searchRow);
+
+            StackPanel actions = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+            _btnOpen = new Button
+            {
+                Content = "打开",
+                Style = Application.Current.Resources["AccentButtonStyle"] as Style,
+                IsEnabled = false
+            };
+            actions.Children.Add(_btnOpen);
+            _btnFavorite = new Button
+            {
+                Content = "收藏",
+                Style = StyleOf("QuietButtonStyle"),
+                IsEnabled = false
+            };
+            actions.Children.Add(_btnFavorite);
+            Button reveal = new()
+            {
+                Content = "在文件夹中显示",
+                Style = StyleOf("QuietButtonStyle")
+            };
+            reveal.Click += BtnReveal_Click;
+            actions.Children.Add(reveal);
+            body.Children.Add(actions);
+
+            return new Border { Style = StyleOf("CardStyle"), Child = body };
+        }
+
+        private Border BuildFileCard()
+        {
+            Grid layout = new() { RowSpacing = 8 };
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            Grid header = new() { ColumnSpacing = 8 };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.Children.Add(new TextBlock
+            {
+                Text = "班级文件",
+                Style = StyleOf("SubsectionTitleStyle")
+            });
+            _lblCount = new TextBlock
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Style = StyleOf("QuietTextStyle")
+            };
+            Grid.SetColumn(_lblCount, 1);
+            header.Children.Add(_lblCount);
+            layout.Children.Add(header);
+
+            _listFiles = new ListView
+            {
+                SelectionMode = ListViewSelectionMode.Single,
+                IsItemClickEnabled = true,
+                BorderThickness = new Thickness(0),
+                MinHeight = 180,
+                MaxHeight = 460
+            };
+            Grid.SetRow(_listFiles, 1);
+            layout.Children.Add(_listFiles);
+
+            return new Border { Style = StyleOf("CardStyle"), Child = layout };
+        }
+
+        private Border BuildFolderCard()
+        {
+            StackPanel body = new() { Spacing = 8 };
+            body.Children.Add(new TextBlock
+            {
+                Text = "自定义扫描目录",
+                Style = StyleOf("SubsectionTitleStyle")
+            });
+            body.Children.Add(new TextBlock
+            {
+                Text = "只扫描目录下的单层 *.seat 文件；收藏、最近打开、当前文件目录与自动备份目录始终纳入。",
+                Style = StyleOf("QuietTextStyle")
+            });
+
+            _listFolders = new ListView
+            {
+                Height = 140,
+                SelectionMode = ListViewSelectionMode.Single,
+                BorderThickness = new Thickness(0)
+            };
+            body.Children.Add(_listFolders);
+
+            StackPanel actions = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+            Button add = new()
+            {
+                Content = "添加目录…",
+                Style = StyleOf("QuietButtonStyle")
+            };
+            add.Click += BtnAddFolder_Click;
+            actions.Children.Add(add);
+            _btnRemoveFolder = new Button
+            {
+                Content = "移除所选目录",
+                Style = StyleOf("QuietButtonStyle")
+            };
+            actions.Children.Add(_btnRemoveFolder);
+            Button openFolder = new()
+            {
+                Content = "打开所选目录",
+                Style = StyleOf("QuietButtonStyle")
+            };
+            openFolder.Click += BtnOpenFolder_Click;
+            actions.Children.Add(openFolder);
+            body.Children.Add(actions);
+
+            return new Border { Style = StyleOf("CardStyle"), Child = body };
+        }
+
+        private static Style StyleOf(string key)
+        {
+            return Application.Current.Resources[key] as Style;
+        }
+
+        private async Task RefreshAsync()
+        {
+            // 新刷新必须取代旧扫描，不能在扫描期间直接忽略目录/收藏变更。
+            _refreshCts?.Cancel();
+            CancellationTokenSource cts = new();
+            _refreshCts = cts;
+            int generation = ++_refreshGeneration;
+            _btnRefresh.IsEnabled = false;
+            _lblHint.Text = "正在扫描班级库…";
+            string selectedPath = SelectedItem?.Path;
+
+            // 在 UI 线程快照设置，后台扫描期间不再访问设置对象。
+            List<string> favorites = _state.Settings.GetFavorites();
+            List<string> recents = _state.Settings.GetRecentFiles();
+            List<string> folders = CollectFolders();
+
+            try
+            {
+                List<LibraryItem> items = await Task.Run(
+                    () => BuildItems(favorites, recents, folders, cts.Token));
+                if (cts.IsCancellationRequested || generation != _refreshGeneration) return;
+                _items = items;
+                if (!string.IsNullOrEmpty(_pendingFocusPath)) ApplyPendingFocus(true);
+                else ApplyFilter(selectedPath);
+                _lblHint.Text = "共 " + _items.Count + " 个文件 · 已扫描 " + folders.Count
+                    + " 个目录（单层 *.seat）；收藏、最近打开、当前文件/自动保存/自动备份目录均已纳入。";
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                if (generation == _refreshGeneration && !cts.IsCancellationRequested)
+                    _lblHint.Text = "班级库扫描失败：" + ex.Message;
+            }
+            finally
+            {
+                if (ReferenceEquals(_refreshCts, cts))
+                {
+                    _refreshCts = null;
+                    _btnRefresh.IsEnabled = true;
+                }
+                cts.Dispose();
+            }
+        }
+
+        private List<string> CollectFolders()
+        {
+            List<string> folders = [];
+            HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+
+            void Add(string folder)
+            {
+                if (string.IsNullOrWhiteSpace(folder)) return;
+                string key = NormalizePath(folder);
+                if (!seen.Add(key)) return;
+                try
+                {
+                    if (Directory.Exists(folder)) folders.Add(folder);
+                }
+                catch
+                {
+                }
+            }
+
+            if (!string.IsNullOrEmpty(_state.FilePath))
+            {
+                try { Add(Path.GetDirectoryName(_state.FilePath)); }
+                catch { }
+            }
+            try { Add(Path.GetDirectoryName(_state.Settings.GetAutoSavePath())); }
+            catch { }
+            try { Add(_state.Settings.GetBackupDirectory()); }
+            catch { }
+            foreach (string folder in _state.Settings.GetLibraryFolders()) Add(folder);
+            return folders;
+        }
+
+        private static List<LibraryItem> BuildItems(List<string> favorites, List<string> recents,
+            List<string> folders, CancellationToken token)
+        {
+            List<LibraryItem> items = [];
+            Dictionary<string, LibraryItem> seen = new(StringComparer.OrdinalIgnoreCase);
+
+            foreach (string path in favorites)
+            {
+                if (token.IsCancellationRequested) return items;
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                string key = NormalizePath(path);
+                if (seen.TryGetValue(key, out LibraryItem existing))
+                {
+                    existing.Favorite = true;
+                    continue;
+                }
+                LibraryItem item = ClassLibraryService.ReadInfo(path, true, token);
+                if (!item.Exists) continue; // 收藏的文件已被删除则不显示（但不从持久化收藏列表移除）
+                item.Source = "收藏";
+                seen[key] = item;
+                items.Add(item);
+            }
+
+            foreach (string path in recents)
+            {
+                if (token.IsCancellationRequested) return items;
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                string key = NormalizePath(path);
+                // 同一文件可能同时是收藏/最近打开/扫描目录文件；标记来源位而不是丢掉后续来源，
+                // 否则按“最近打开”或“扫描目录”过滤时会漏掉重叠文件。
+                if (seen.TryGetValue(key, out LibraryItem existing))
+                {
+                    existing.ListedAsRecent = true;
+                    continue;
+                }
+                LibraryItem item = ClassLibraryService.ReadInfo(path, false, token);
+                if (!item.Exists) continue; // 最近打开的文件已被删除则不显示
+                item.Source = "最近打开";
+                item.ListedAsRecent = true;
+                seen[key] = item;
+                items.Add(item);
+            }
+
+            foreach (string folder in folders)
+            {
+                if (token.IsCancellationRequested) return items;
+                List<LibraryItem> scanned = ClassLibraryService.ScanFolder(
+                    folder, favorites, "", "目录 · " + FolderLabel(folder), token);
+                foreach (LibraryItem item in scanned)
+                {
+                    string key = NormalizePath(item.Path);
+                    if (seen.TryGetValue(key, out LibraryItem existing))
+                    {
+                        existing.ListedFromDirectory = true;
+                        if (existing.Favorite != item.Favorite) existing.Favorite = item.Favorite;
+                        continue;
+                    }
+                    item.ListedFromDirectory = true;
+                    seen[key] = item;
+                    items.Add(item);
+                }
+            }
+
+            items.Sort((LibraryItem a, LibraryItem b) =>
+            {
+                if (a.Favorite != b.Favorite) return a.Favorite ? -1 : 1;
+                if (!a.Exists != !b.Exists) return a.Exists ? -1 : 1;
+                return b.Modified.CompareTo(a.Modified);
+            });
+            return items;
+        }
+
+        private void BtnRefresh_Click(object sender, RoutedEventArgs e)
+        {
+            _state.RaiseStatus("正在刷新班级库…");
+            RefreshData();
+        }
+
+        private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+        {
+            if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
+                ApplyFilter(SelectedItem?.Path);
+        }
+
+        private void FilterBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            _filterSource = sender is ComboBox box ? box.SelectedIndex : 0;
+            ApplyFilter(SelectedItem?.Path);
+        }
+
+        private void ApplyFilter(string selectedPath)
+        {
+            string search = _searchBox.Text ?? "";
+            List<LibraryItem> filtered = [];
+            foreach (LibraryItem item in _items)
+            {
+                if (!ClassLibraryService.Matches(item, search)) continue;
+                if (_filterSource == 1 && !item.Favorite) continue;
+                if (_filterSource == 2 && !item.ListedAsRecent) continue;
+                if (_filterSource == 3 && !item.ListedFromDirectory) continue;
+                filtered.Add(item);
+            }
+            _listFiles.ItemsSource = BuildRows(filtered);
+            _lblCount.Text = filtered.Count == _items.Count
+                ? "共 " + _items.Count + " 个"
+                : "显示 " + filtered.Count + " / " + _items.Count + " 个";
+            SelectItem(selectedPath);
+            UpdateFavoriteButton();
+        }
+
+        /// <summary>列表行用代码构建，避免运行时解析 DataTemplate。</summary>
+        private static List<ListViewItem> BuildRows(List<LibraryItem> items)
+        {
+            List<ListViewItem> rows = [];
+            foreach (LibraryItem item in items)
+            {
+                StackPanel cell = new() { Spacing = 2, Padding = new Thickness(4, 6, 4, 6) };
+                cell.Children.Add(new TextBlock
+                {
+                    Text = item.Title,
+                    FontWeight = FontWeights.SemiBold
+                });
+                cell.Children.Add(new TextBlock
+                {
+                    Text = item.Subtitle,
+                    FontSize = 12,
+                    Opacity = 0.7
+                });
+                cell.Children.Add(new TextBlock
+                {
+                    Text = item.Path,
+                    FontSize = 11,
+                    Opacity = 0.55,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                rows.Add(new ListViewItem
+                {
+                    Content = cell,
+                    Tag = item,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch
+                });
+            }
+            return rows;
+        }
+
+        private void SelectItem(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            foreach (object entry in _listFiles.Items)
+            {
+                if (entry is ListViewItem row && row.Tag is LibraryItem item
+                    && string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    _listFiles.SelectedItem = row;
+                    return;
+                }
+            }
+        }
+
+        private void UpdateFavoriteButton()
+        {
+            LibraryItem item = SelectedItem;
+            _btnFavorite.Content = item != null && item.Favorite ? "取消收藏" : "收藏";
+            _btnOpen.IsEnabled = item != null;
+            _btnFavorite.IsEnabled = item != null;
+        }
+
+        private LibraryItem SelectedItem
+        {
+            get { return (_listFiles.SelectedItem as ListViewItem)?.Tag as LibraryItem; }
+        }
+
+        private static ListViewItem FindRow(object original)
+        {
+            DependencyObject source = original as DependencyObject;
+            while (source != null && source is not ListViewItem)
+                source = VisualTreeHelper.GetParent(source);
+            return source as ListViewItem;
+        }
+
+        private void ListFiles_ItemClick(object sender, ItemClickEventArgs e)
+        {
+            if (e.ClickedItem is not ListViewItem row) return;
+            _listFiles.SelectedItem = row;
+            UpdateFavoriteButton();
+        }
+
+        private void ListFiles_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+        {
+            // 双击位置可能落在模板内部元素上，向上找到所属项再打开，保证双击一定生效。
+            ListViewItem row = FindRow(e.OriginalSource);
+            if (row?.Tag is not LibraryItem) return;
+            _listFiles.SelectedItem = row;
+            OpenSelected();
+        }
+
+        private void BtnOpen_Click(object sender, RoutedEventArgs e)
+        {
+            OpenSelected();
+        }
+
+        private void OpenSelected()
+        {
+            LibraryItem item = SelectedItem;
+            if (item == null)
+            {
+                _state.RaiseStatus("先选择一个班级文件");
+                return;
+            }
+            if (!File.Exists(item.Path))
+            {
+                _state.RaiseStatus("文件已不存在：" + item.Path);
+                return;
+            }
+            _openPath?.Invoke(item.Path);
+        }
+
+        private void BtnFavorite_Click(object sender, RoutedEventArgs e)
+        {
+            LibraryItem item = SelectedItem;
+            if (item == null)
+            {
+                _state.RaiseStatus("先选择一个班级文件");
+                return;
+            }
+            _state.Settings.ToggleFavorite(item.Path);
+            if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string saveError))
+            {
+                _state.Settings.ToggleFavorite(item.Path);
+                _state.RaiseStatus("收藏状态未保存：" + (saveError ?? "无法写入配置文件"));
+                return;
+            }
+            item.Favorite = _state.Settings.IsFavorite(item.Path);
+            ApplyFilter(item.Path);
+            _state.RaiseStatus(item.Favorite ? "已收藏" : "已取消收藏");
+        }
+
+        private void BtnReveal_Click(object sender, RoutedEventArgs e)
+        {
+            LibraryItem item = SelectedItem;
+            if (item == null) return;
+            RevealItem(item);
+        }
+
+        private void RevealItem(LibraryItem item)
+        {
+            try
+            {
+                if (File.Exists(item.Path))
+                    Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + item.Path + "\"")
+                    { UseShellExecute = true });
+                else
+                {
+                    string dir = Path.GetDirectoryName(item.Path);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"")
+                        { UseShellExecute = true });
+                }
+            }
+            catch (Exception ex)
+            {
+                _state.RaiseStatus("无法打开文件夹：" + ex.Message);
+            }
+        }
+
+        private async void BtnAddFolder_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "添加班级库目录", async () =>
+            {
+                string input = await DialogHelper.InputAsync(this.XamlRoot, "添加班级库目录",
+                    "输入要扫描的文件夹完整路径（只扫描单层 *.seat）", "");
+                if (string.IsNullOrEmpty(input)) return;
+                string folder = input.Trim().Trim('"');
+                bool exists;
+                try { exists = Directory.Exists(folder); }
+                catch { exists = false; }
+                if (!exists)
+                {
+                    await DialogHelper.ShowMessageAsync(this.XamlRoot, "目录不存在", "找不到：" + folder);
+                    return;
+                }
+                List<string> folders = _state.Settings.GetLibraryFolders();
+                foreach (string existing in folders)
+                {
+                    if (string.Equals(existing, folder, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _state.RaiseStatus("该目录已在班级库中");
+                        return;
+                    }
+                }
+                folders.Add(folder);
+                _state.Settings.SetLibraryFolders(folders);
+                if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string saveError))
+                {
+                    folders.Remove(folder);
+                    _state.Settings.SetLibraryFolders(folders);
+                    _state.RaiseStatus("添加目录失败：无法保存配置（" + saveError + "）");
+                    return;
+                }
+                RefreshFolderList();
+                RefreshData();
+                _state.RaiseStatus("已添加目录：" + folder);
+            });
+        }
+
+        private void BtnRemoveFolder_Click(object sender, RoutedEventArgs e)
+        {
+            List<string> folders = _state.Settings.GetLibraryFolders();
+            string dir = _listFolders.SelectedItem as string;
+            if (string.IsNullOrEmpty(dir))
+            {
+                // 未选中目录时，退化为“移除所选文件所在的目录”，保持原有操作习惯。
+                LibraryItem item = SelectedItem;
+                if (item == null)
+                {
+                    _state.RaiseStatus("先在目录列表中选择一项，或选择一个该目录下的班级文件");
+                    return;
+                }
+                try { dir = Path.GetDirectoryName(item.Path); }
+                catch { return; }
+            }
+            int removed = folders.RemoveAll(f => string.Equals(f, dir, StringComparison.OrdinalIgnoreCase));
+            if (removed == 0)
+            {
+                _state.RaiseStatus("该目录不在自定义目录中；内置目录不能移除");
+                return;
+            }
+            _state.Settings.SetLibraryFolders(folders);
+            if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string saveError))
+            {
+                folders.Add(dir);
+                _state.Settings.SetLibraryFolders(folders);
+                _state.RaiseStatus("移除目录失败：无法保存配置（" + (saveError ?? "无法写入配置文件") + "）");
+                return;
+            }
+            RefreshFolderList();
+            RefreshData();
+            _state.RaiseStatus("已移除目录：" + dir);
+        }
+
+        private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)
+        {
+            string dir = _listFolders.SelectedItem as string;
+            if (string.IsNullOrEmpty(dir))
+            {
+                _state.RaiseStatus("先在目录列表中选择一项");
+                return;
+            }
+            try
+            {
+                if (Directory.Exists(dir))
+                    Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"")
+                    { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _state.RaiseStatus("无法打开文件夹：" + ex.Message);
+            }
+        }
+
+        /// <summary>把自定义扫描目录同步到页面上的列表。</summary>
+        private void RefreshFolderList()
+        {
+            List<string> folders = _state.Settings.GetLibraryFolders();
+            _listFolders.ItemsSource = folders;
+            if (folders.Count == 0)
+                _lblHint.Text = "还没有自定义扫描目录；可添加目录，或直接使用收藏与最近打开。";
+        }
+
+        private void ListFiles_RightTapped(object sender, RightTappedRoutedEventArgs e)
+        {
+            ListViewItem row = FindRow(e.OriginalSource);
+            if (row?.Tag is not LibraryItem item) return;
+            _listFiles.SelectedItem = row;
+            UpdateFavoriteButton();
+
+            MenuFlyout flyout = new();
+            MenuFlyoutItem open = new() { Text = "在新标签页打开" };
+            open.Click += (_, _) => { OpenSelected(); };
+            flyout.Items.Add(open);
+
+            MenuFlyoutItem favorite = new()
+            {
+                Text = item.Favorite ? "取消收藏" : "收藏"
+            };
+            favorite.Click += (_, _) => { BtnFavorite_Click(null, null); };
+            flyout.Items.Add(favorite);
+
+            MenuFlyoutItem reveal = new() { Text = "在文件夹中显示" };
+            reveal.Click += (_, _) => { RevealItem(item); };
+            flyout.Items.Add(reveal);
+
+            MenuFlyoutItem copy = new() { Text = "复制文件路径" };
+            copy.Click += (_, _) =>
+            {
+                try
+                {
+                    Windows.ApplicationModel.DataTransfer.DataPackage package =
+                        new();
+                    package.SetText(item.Path);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+                    _state.RaiseStatus("已复制路径");
+                }
+                catch (Exception ex)
+                {
+                    CrashLog.Note("LibraryCopyPath", ex.ToString());
+                }
+            };
+            flyout.Items.Add(copy);
+
+            flyout.ShowAt(row, e.GetPosition(row));
+        }
+
+        private static string NormalizePath(string path)
+        {
+            try { return Path.GetFullPath(path); }
+            catch { return path; }
+        }
+
+        private static string FolderLabel(string folder)
+        {
+            try
+            {
+                DirectoryInfo info = new(folder);
+                return info.Name;
+            }
+            catch
+            {
+                return folder;
+            }
+        }
+    }
+}

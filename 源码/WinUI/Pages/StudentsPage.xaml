@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="ClassSeating.WinUI.Pages.StudentsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:controls="using:ClassSeating.WinUI.Controls"
+    mc:Ignorable="d">
+
+    <Grid Style="{StaticResource PageRootStyle}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 页头：标题 + 工具栏 -->
+        <Grid RowSpacing="6">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="学生管理" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
+                <TextBlock x:Name="LblCount" Grid.Column="1" Style="{StaticResource PageSubtitleStyle}"
+                           VerticalAlignment="Bottom" TextAlignment="Right" TextWrapping="NoWrap" />
+            </Grid>
+            <StackPanel Grid.Row="1" Spacing="6">
+                <controls:WrappingPanel HorizontalSpacing="6" VerticalSpacing="6">
+                    <Grid Width="260">
+                        <TextBox x:Name="TxtSearch" PlaceholderText="搜索姓名 / 学号 / 小组 / 备注 / 自定义属性…"
+                                 TextChanged="TxtSearch_TextChanged" />
+                        <Button x:Name="BtnClearSearch" Content="✕" Width="28" Height="28" Padding="0"
+                                FontSize="11" Style="{StaticResource QuietButtonStyle}"
+                                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0"
+                                Visibility="Collapsed" ToolTipService.ToolTip="清空搜索"
+                                Click="BtnClearSearch_Click" />
+                    </Grid>
+                    <ComboBox x:Name="CboGenderFilter" Width="112" VerticalAlignment="Center"
+                              ToolTipService.ToolTip="按性别筛选" SelectionChanged="Filter_SelectionChanged" />
+                    <ComboBox x:Name="CboSeatFilter" Width="136" VerticalAlignment="Center"
+                              ToolTipService.ToolTip="按座位状态筛选" SelectionChanged="Filter_SelectionChanged" />
+                    <ComboBox x:Name="CboGroupFilter" Width="132" VerticalAlignment="Center"
+                              ToolTipService.ToolTip="按小组筛选" SelectionChanged="Filter_SelectionChanged" />
+                    <Button x:Name="BtnAdvancedFilter" Content="高级筛选…"
+                            Style="{StaticResource QuietButtonStyle}" VerticalAlignment="Center"
+                            ToolTipService.ToolTip="身高 / 视力 / 成绩区间与常用预设"
+                            Click="BtnAdvancedFilter_Click" />
+                    <Button x:Name="BtnClearFilters" Content="清除筛选"
+                            Style="{StaticResource QuietButtonStyle}" VerticalAlignment="Center"
+                            ToolTipService.ToolTip="清空搜索与所有筛选条件" Click="BtnClearFilters_Click" />
+                </controls:WrappingPanel>
+                <controls:WrappingPanel HorizontalSpacing="8" VerticalSpacing="6">
+                    <TextBlock x:Name="LblFilterSummary" Style="{StaticResource QuietTextStyle}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="360" />
+                    <Button x:Name="BtnHighlight" Content="高亮到座位图" Style="{StaticResource QuietButtonStyle}"
+                            VerticalAlignment="Center"
+                            ToolTipService.ToolTip="把当前筛选出的学生高亮到座位图，其他座位变淡；再次点击取消"
+                            Click="BtnHighlight_Click" />
+                    <TextBlock Text="排序" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ComboBox x:Name="CboSort" MinWidth="130" VerticalAlignment="Center"
+                              ToolTipService.ToolTip="选择列表排序方式"
+                              SelectionChanged="CboSort_SelectionChanged" />
+                    <Button x:Name="BtnSortDir" Content="↑ 升序" Style="{StaticResource QuietButtonStyle}"
+                            VerticalAlignment="Center" ToolTipService.ToolTip="切换升序 / 降序"
+                            Click="BtnSortDir_Click" />
+                    <Button x:Name="BtnColumns" Content="列…" Style="{StaticResource QuietButtonStyle}"
+                            VerticalAlignment="Center" ToolTipService.ToolTip="选择学生信息列 / 显示全部信息"
+                            Click="BtnColumns_Click" />
+                    <Button x:Name="BtnAdd" Content="添加学生" Style="{StaticResource AccentButtonStyle}"
+                            Click="BtnAdd_Click" />
+                    <Button x:Name="BtnDeleteStudent" Content="删除选中" Style="{StaticResource DangerButtonStyle}"
+                            IsEnabled="False" Click="BtnDeleteStudent_Click" />
+                    <Button x:Name="BtnMore" Content="更多" ToolTipService.ToolTip="选择、编辑、分组或导入导出">
+                        <Button.Flyout>
+                            <MenuFlyout Opening="MoreMenu_Opening">
+                                <MenuFlyoutItem x:Name="MenuEditSelected" Text="编辑选中学生" Click="BtnEdit_Click" />
+                                <MenuFlyoutItem x:Name="MenuSetLeader" Text="设为班干部" Click="MenuSetLeader_Click" />
+                                <MenuFlyoutItem x:Name="MenuUnsetLeader" Text="取消班干部" Click="MenuUnsetLeader_Click" />
+                                <MenuFlyoutSubItem x:Name="MenuMoveGroup" Text="移动到小组" />
+                                <MenuFlyoutSubItem Text="复制">
+                                    <MenuFlyoutItem Text="复制姓名" Click="MenuCopyNames_Click" />
+                                    <MenuFlyoutItem Text="复制详细信息" Click="MenuCopyDetails_Click" />
+                                </MenuFlyoutSubItem>
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem x:Name="MenuSelectAll" Text="全选当前列表" Click="MenuSelectAll_Click">
+                                    <MenuFlyoutItem.KeyboardAcceleratorTextOverride>Ctrl+A</MenuFlyoutItem.KeyboardAcceleratorTextOverride>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="反向选择" Click="MenuInvertSelection_Click" />
+                                <MenuFlyoutItem Text="清除选择" Click="MenuClearSelection_Click" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="导入名单…" Click="BtnImport_Click" />
+                                <MenuFlyoutItem Text="导出名单…" Click="BtnExport_Click" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </controls:WrappingPanel>
+            </StackPanel>
+        </Grid>
+
+        <!-- 表头 + 列表 -->
+        <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8"
+                BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Padding="4">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <ScrollViewer x:Name="ListScroll" HorizontalScrollBarVisibility="Hidden"
+                              HorizontalScrollMode="Auto" VerticalScrollMode="Disabled"
+                              VerticalScrollBarVisibility="Disabled" SizeChanged="ListScroll_SizeChanged">
+                    <Border Padding="0,6" BorderThickness="0,0,0,1"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                        <Grid x:Name="HeaderGrid" MinWidth="600" />
+                    </Border>
+                </ScrollViewer>
+
+                <Grid Grid.Row="1" MinHeight="240">
+                    <ListView x:Name="ListStudents" SelectionMode="Extended"
+                              IsMultiSelectCheckBoxEnabled="True"
+                              SelectionChanged="ListStudents_SelectionChanged"
+                              DoubleTapped="ListStudents_DoubleTapped" BorderThickness="0"
+                              Background="Transparent"
+                              ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                              ScrollViewer.HorizontalScrollMode="Auto"
+                              ScrollViewer.VerticalScrollBarVisibility="Auto"
+                              ScrollViewer.VerticalScrollMode="Auto">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="MinHeight" Value="34" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                    </ListView>
+                    <StackPanel x:Name="ListEmptyState" Style="{StaticResource EmptyStatePanelStyle}"
+                                Visibility="Collapsed">
+                        <TextBlock x:Name="EmptyTitle" FontSize="14" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock x:Name="EmptyHint" Style="{StaticResource CaptionTextStyle}"
+                                   TextAlignment="Center" />
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <TextBlock Grid.Row="2" Style="{StaticResource QuietTextStyle}"
+                   Text="双击或 F2 编辑，右键更多操作；Ctrl 多选、Shift 连选、Ctrl+A 全选、Delete 删除、Ctrl+F 搜索；宽表格可使用横向滚动条。" />
+    </Grid>
+</UserControl>

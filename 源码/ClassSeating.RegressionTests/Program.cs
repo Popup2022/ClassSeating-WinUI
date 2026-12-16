@@ -1,0 +1,9306 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using ClassSeating.Models;
+using ClassSeating.Services;
+using ClassSeating.WinUI.Helpers;
+using ClassSeating.WinUI.Services;
+
+internal static class Program
+{
+    private static readonly string TempRoot = Path.Combine(Path.GetTempPath(),
+        "ClassSeating.RegressionTests", Guid.NewGuid().ToString("N"));
+
+    private static int Main(string[] args)
+    {
+        if (args.Length > 0 && string.Equals(args[0], "--benchmark", StringComparison.OrdinalIgnoreCase))
+            return SeatingBenchmark.RunCli(args);
+        if (args.Length > 0 && string.Equals(args[0], "--benchmark-60x60", StringComparison.OrdinalIgnoreCase))
+            return SeatingBenchmark.RunFull60Cli();
+        if (args.Length > 0 && string.Equals(args[0], "--profile-sort-60x60", StringComparison.OrdinalIgnoreCase))
+            return SeatingBenchmark.RunSortRuleProfileCli();
+        if (args.Length > 0 && string.Equals(args[0], "--profile-ui-3600", StringComparison.OrdinalIgnoreCase))
+            return SeatingBenchmark.RunUiScaleProfileCli();
+        Directory.CreateDirectory(TempRoot);
+        string filter = args.Length > 0 ? args[0] : null;
+        var tests = new List<KeyValuePair<string, Action>>
+        {
+            Test("文件正常往返", FileRoundTrip),
+            Test("座位表学生ID含分隔符往返", SeatIdWithDelimitersRoundTrip),
+            Test("保存备份轮换与占用失败保护", SaveBackupRotationAndLockedFileFailure),
+            Test("原子写入失败保留原文件并清理临时文件", AtomicWriteFailureKeepsOriginal),
+            Test("文件访问异常中文提示与占用不可写保护", FileAccessErrorsAreChineseAndSafe),
+            Test("旧文件缺字段未知字段与不完整文件处理", FileCompatibilityAndCorruptionHandling),
+            Test("班级设置随文件保存", ClassSettingsRoundTrip),
+            Test("重复学生ID与重复座位清理", DuplicateStudentIds),
+            Test("重复快照ID按记录块恢复", DuplicateSnapshotIds),
+            Test("快照与规则损坏引用规范化", DamagedReferencesNormalize),
+            Test("快照停用座位分配载入时清理", SnapshotInactiveSeatAssignmentsNormalized),
+            Test("班级库准确统计完整快照区", LibrarySnapshotCount),
+            Test("跨班学生完整覆盖并重建ID", CrossClassStudents),
+            Test("跨班规则过滤引用并重建子树", CrossClassRules),
+            Test("CSV跨行引号字段", CsvMultilineRoundTrip),
+            Test("导出表头往返识别", ExportedHeaderRoundTrip),
+            Test("CSV自定义属性导入", CustomPropertyCsvImport),
+            Test("CSV公式样式备注往返", FormulaLikeNotesRoundTrip),
+            Test("历史同桌规则使用快照布局", HistoryRuleUsesSnapshotLayout),
+            Test("历史参数兼容同步", HistoryParametersStaySynchronized),
+            Test("历史正负向规则语义", HistoryRulePolaritySemantics),
+            Test("连续规则使用快照布局", ConsecutiveRulesUseSnapshotLayout),
+            Test("公平统计使用快照布局", FairnessUsesSnapshotLayout),
+            Test("全规则类型可评价", AllRuleTypesEvaluate),
+            Test("组合规则树与缓存失效", CompositeTreeAndCache),
+            Test("固定座位与种子复现", SolverFixedSeatAndSeed),
+            Test("求解器内部迭代遵守限时", SolverHonorsTimeLimit),
+            Test("GA核心超时仍获独立预算", GaGetsIndependentBudgetWhenCoreTimesOut),
+            Test("大班级求解完整落座", LargeClassSolverCompletes),
+            Test("班级库300文件扫描与取消", LibraryScanManyFilesAndCancellation),
+            Test("南向报告讲台位于底部", SouthReportDirection),
+            Test("四方向报告讲台与停用座位", ReportDirectionAllSides),
+            Test("HTML内容完整转义", HtmlEscaping),
+            Test("自定义条件完整语法", CustomConditionSyntax),
+            Test("视力解析契约", VisionParseContract),
+            Test("导入无效视力不覆盖", ImportInvalidVision),
+            Test("跨班剪贴板前缀与ID大小写", ClipboardPrefixAndCase),
+            Test("同一求解器实例种子复现", SolverSeedReusableInstance),
+            Test("求解强度分档与结果元数据", SolverStrengthProfiles),
+            Test("区段旋转与三循环跳出局部最优", SolverRepairEscapesSwapLocalOptima),
+            Test("固定座位预检去重", PreflightFixedClaimDedupe),
+            Test("同桌分组去重", DeskmateGroupDedupe),
+            Test("多人同桌人数边界与保存", MultiStudentDeskRoundTrip),
+            Test("同桌分组补齐缺失列", DeskmateGroupsCoverEveryColumn),
+            Test("快照按Id定位", SnapshotLookupById),
+            Test("固定位置参数单一来源", FixedPositionParamSingleSource),
+            Test("成绩分层规则实际生效", GradeStratificationEvaluatesPlacedStudents),
+            Test("自定义条件规则真正生效", CustomConditionRuleIsScored),
+            Test("避免遮挡规则评价", AvoidOcclusionRuleEvaluates),
+            Test("规则架与排除选择器往返", RuleFoldersAndExclusions),
+            Test("历史边角规则选项生效", EdgeCornerHistoryOptions),
+            Test("不规则座位按启用座位判定边角", IrregularCornerUsesActiveSeats),
+            Test("规则正反向映射与座位分类", CatalogPolarityAndSeatCategory),
+            Test("多人关系规则评价", MultiRelationRules),
+            Test("缺字段学生不参与范围筛选", MissingFieldsSkippedInRangeSelectors),
+            Test("区域半径含边界", HistoryAreaRadiusBoundary),
+            Test("未知性别不导致性别平衡空转", GenderBalanceTerminationWithUnknownGender),
+            Test("快照未记录字段往返保持未记录", SnapshotRecordedFlagsRoundTrip),
+            Test("同桌相邻切换不合并整组", DeskmateToggleKeepsPairsExclusive),
+            Test("旧快照每桌人数未记录不被改成1", SnapshotPerDeskUnrecorded),
+            Test("排序规则最小差值与量级权重", SortRuleMinGapAndWeighting),
+            Test("软规则小偏差仍判未满足", SoftRuleStrictSatisfaction),
+            Test("排序违规只定位涉事座位", SortViolationMarksOffendingSeats),
+            Test("排序规则多学生缓存与增量一致", SortRuleMultiStudentCacheMatchesIncremental),
+            Test("求解器按优先级字典序让步", SolverPriorityLexicographic),
+            Test("座位范围硬约束初始化落位", RangeHardRuleSeededInInitialLayout),
+            Test("排序规则按优先级生效", SortRulesRespectPriority),
+            Test("宽泛规则满足程度可分析", BroadRuleSatisfactionAnalysis),
+            Test("诊断发现硬约束互相冲突", DiagnosisFindsHardConflicts),
+            Test("规则判定口径齐全", CatalogCriteriaComplete),
+            Test("软固定座位可移动而硬固定锁死", SoftFixedPositionCanMoveButHardFixedPositionCannot),
+            Test("硬固定锁座规则口径统一", MandatoryHardFixedRules),
+            Test("软前排规则不在初始化强制落位", SoftMustBeFrontRowIsNotForcedByInitialization),
+            Test("前后排均衡计入当前布局", FrontBackBalanceIncludesCurrentLayout),
+            Test("小组干部规则按座位区域评价与优化", GroupLeaderRequiredUsesSeatRange),
+            Test("后排补偿使用全部配置历史", RowCompensationUsesAllConfiguredHistory),
+            Test("纪律优先预设使用通用连续规则", DisciplinePresetUsesUnifiedConsecutiveRule),
+            Test("规则预设补齐目录默认参数", PresetRulesSeedCatalogDefaults),
+            Test("区域轮换预设参数完整", AreaRotationPresetHasCompleteParams),
+            Test("旧连续后排规则迁移为座位范围规则", LegacyConsecutiveRulesMigrateToSeatRange),
+            Test("硬且固定锁死而硬或不锁死", HardAndFixedPositionLocksButHardOrDoesNot),
+            Test("增量评价随机交换三循环旋转一致", IncrementalEvaluationMatchesFullAfterRandomMoves),
+            Test("组合历史快照增量一致与异常回退", CompositeHistoryIncrementalAndFallback),
+            Test("硬约束最佳解不可退化", HardFeasibleBestCannotDegrade),
+            Test("WorstDeviation目标聚合与求解决胜", WorstDeviationObjectiveAndTieBreak),
+            Test("求解进度分阶段节流报告", SolverProgressStages),
+            Test("Hard范围增广匹配可行", HardRangeAugmentingMatchFeasible),
+            Test("Hard范围增广匹配失败可诊断", HardRangeAugmentingMatchDiagnostic),
+            Test("规则感知候选保持Hard与增量一致", RuleAwareCandidatesKeepHardAndCache),
+            Test("High不劣于Balanced且执行额外策略", HighKeepsBalancedPrefix),
+            Test("High两个可移动座位不空转LNS", HighSkipsLnsWithTwoMovableStudents),
+            Test("破坏重建跳出已知局部最优", DestroyRebuildEscapesLocalOptimum),
+            Test("规则级LNS轮转违规规则", RuleLevelLnsTargetsViolatedRules),
+            Test("强力档取消及时响应", HighSolverCancellationIsPrompt),
+            Test("全部规则满足后提前结束", SolverStopsWhenObjectiveIsZero),
+            Test("求解增强设置随班级往返", SolverEnhancementSettingsRoundTrip),
+            Test("Pareto拒绝跨优先级牺牲", ParetoPopulationRejectsCrossPriorityTradeoff),
+            Test("Pareto单独开启不虚报搜索", ParetoOnlyDoesNotClaimSearch),
+            Test("遗传搜索保持排列与Hard门禁", GeneticSearchKeepsPermutationAndHardGate),
+            Test("随机度零跨种子确定", ZeroRandomnessIsDeterministicAcrossSeeds),
+            Test("随机度零下GA与Pareto仍确定", ZeroRandomnessWithGeneticAndParetoIsDeterministic),
+            Test("随机度百不放松Hard", MaximumRandomnessKeepsHardConstraints),
+            Test("GA与Pareto实际运行且增量一致", GeneticAndParetoSearchRunWithCacheVerification),
+            Test("随机度设置越界钳制", SearchRandomnessClamps),
+            Test("随机度百产生多样布局", MaximumRandomnessProducesDistinctLayouts),
+            Test("可行解估算精确计数", SolutionSpaceEstimateExactCounts),
+            Test("可行解估算采样回退", SolutionSpaceEstimateSamplingFallback),
+            Test("大班级可行解估算不溢出", SolutionSpaceEstimateLargeCountsDoNotOverflow),
+            Test("结果携带可行解估算", SolveResultCarriesFeasibilityEstimate),
+            Test("成对硬约束预检预警", PairHardPreflightWarnsInfeasibleRelation),
+            Test("硬层同分继续优化软层", SoftTiebreakActiveWhenHardUnmet),
+            Test("性别搭配比例不可行预检提示", GenderMixRatioInfeasibilityPreflight),
+            Test("性别搭配预检兼容多桌与子集选择器", GenderMixPreflightHandlesMultiDeskAndSubset),
+            Test("软约束最低满足度阈值生效", MinSatisfactionThresholdMarksSoftSatisfied),
+            Test("精确规则不受最低满足度影响", StrictRulesIgnoreSatisfactionThreshold),
+            Test("规则目录提供最低满足度参数", RuleCatalogExposesMinSatisfactionParam),
+            Test("最终输出恢复Hard可行快照", FinalizeRestoresHardFeasibleSnapshot),
+            Test("GA强力档遵守时间预算", GeneticHighStrengthHonorsTimeBudget),
+            Test("Hard满足时保留更优当前布局", FinalizeKeepsCurrentLayoutWhenHardSatisfied),
+            Test("Pareto双父代选择有界", ParetoParentSelectionTerminates),
+            Test("目标偏差保护容差", ObjectiveDeviationTolerance),
+            Test("旧原始字段迁移", LegacyRawRuleFieldsMigrate),
+            Test("旧同桌枚举37迁移", LegacyDeskmateAliasMigrates),
+            Test("连续次数迁移后N3稳定", ConsecutiveMigrationAllowsExplicitThree),
+            Test("异常规则失败关闭", InvalidRulesFailClosed),
+            Test("非干部选择器与显式距离名单", LeaderFalseAndDistanceExplicitIds),
+            Test("距离严格边界与偏差梯度", DistanceBoundaryDeviationGradient),
+            Test("未知规则类型编辑往返保真", UnknownRuleTypeRoundTrip),
+            Test("桌级小偏差严格未满足", GradedRuleTinyDeviationIsUnmet),
+            Test("成绩分层整数最优均衡", GradeStratificationIntegerBalance),
+            Test("组合罚分使用根优先级", CompositePenaltyUsesRootPriority),
+            Test("组合子规则缺字段统计", CompositeChildMissingFieldStats),
+            Test("规则语义签名忽略噪声", SemanticSignatureIgnoresNoise),
+            Test("非有限规则参数回退", NonFiniteRuleParametersFallBack),
+            Test("布局元数据变化使缓存失效", LayoutMetadataInvalidatesCache),
+            Test("违规座位覆盖组合与历史规则", OffenderSeatsCoverCompositeAndHistory),
+            Test("随机度零目标排除源座位", ZeroRandomnessTargetExcludesSource),
+            Test("ByArea硬规则动态可行", ByAreaHardRuleIsDynamic),
+            Test("全规则类型增量一致", AllRuleTypesIncrementalMatch),
+            Test("公开求解不变量矩阵", PublicSolveInvariantMatrix),
+            Test("小实例穷举质量最优", SmallInstanceMatchesExhaustiveOptimum),
+            Test("视力旧写法2.0边界", VisionLegacyBoundaryTwoPointZero),
+            Test("跨班剪贴板尾部文本与稀疏字段掩码", CrossClassClipboardSuffixAndSparseMask),
+            Test("CSV未填性别与单引号往返", CsvUnspecifiedGenderAndApostropheRoundTrip),
+            Test("TSV多行引号内逗号不干扰分隔符", TsvMultilineQuotedCommaDetectSeparator),
+            Test("公平统计位置未变但同桌改变", FairnessDeskmateChangedWhileUnchanged),
+            Test("班级库搜索命中不受扫描上限", LibrarySearchMatchesBeyondScanLimit),
+            Test("诊断忽略停用规则组内子规则", DiagnosisIgnoresDisabledCompositeChildren),
+            Test("组合循环与规则架循环规范化", CompositeCycleAndFolderNormalize),
+            Test("Knuth采样死路计入分母", KnuthSamplingCountsDeadEnds),
+            Test("自定义条件属性名含空格", CustomConditionPropertyWithSpaces),
+            Test("视力字符串解析严格回退", VisionStringParseStrict),
+            Test("按性别选择器大小写与其他", GenderSelectorCaseInsensitive),
+            Test("学生与子规则ID含逗号往返", IdsWithCommaRoundTrip),
+            Test("连续规则按创建时间取最新历史", ConsecutiveHistoryOrderedByCreateTime),
+            Test("单排公平统计不重复计数", FairnessSingleRowNoDoubleCount),
+            Test("CSV字段中间孤立引号不吞列", CsvStrayQuoteDoesNotSwallowColumns),
+            Test("班级库元数据键值修剪", LibrarySpacedKeysTrimmed),
+            Test("距离上下限仅同学生组报冲突", DiagnosisDistanceBoundsSameStudents),
+            Test("规则组深拷贝独立映射", RuleCloneSubtreeIndependent),
+            Test("快照历史筛选与排序", SnapshotQueryFilterAndSort),
+            Test("快照软满足率排序缺软统计始终置后", SnapshotSoftRateMissingLast),
+            Test("学号自然排序与空值置后", StudentNumberNaturalSortAndMissingLast),
+            Test("学生字段部分覆盖保留未提供项", StudentFieldPartialOverwrite),
+            Test("导入冲突策略跳过覆盖改名", StudentImportPlannerStrategies),
+            Test("日志超限保留末尾完整行", CrashLogTrimKeepsRecentLines),
+            Test("规则组子规则全部停用视为不参与", CompositeAllChildrenDisabledIsInactive),
+            Test("禁止座位排除选择器语义一致", NotFixedPositionAllExceptConsistent),
+            Test("部分入座范围偏差不稀释", PartialSeatingRangeDeviationConsistent),
+            Test("规则描述与目录参数一致", RuleDescriptionUsesCatalogParams),
+            Test("预检忽略停用规则组与未引用子规则", PreflightIgnoresInactiveChildRules),
+            Test("按小组空取值不匹配无分组学生", GroupSelectorBlankDoesNotMatchUngrouped),
+            Test("区域选择器解析与倒序容差一致", AreaSelectorParsingAndValidationConsistent),
+            Test("整数范围解析拒绝多余分段且预检提示格式", RangeSelectorParsingAndPreflight),
+            Test("排除选择器成对规则目标人数口径一致", AllExceptPairTargetCountConsistent),
+            Test("诊断覆盖严格距离边界冲突", DiagnosisDistanceStrictBounds),
+            Test("Pareto基因组导出按目标排序且拒绝重复", ParetoToGenomesSortedAndUnique),
+            Test("多人同桌重复次数按同一人累计", MultiDeskRepeatLimitPerMate),
+            Test("多人同桌完整邻接映射与统计口径", MultiDeskFullAdjacencyMapping),
+            Test("多人桌性别平衡按整桌轮换", MultiDeskGenderBalanceWithinRows),
+            Test("LNS重建死路通过轻量换位回溯修复", LnsDeadEndUsesRelocationBacktracking),
+            Test("固定基准跨种子确定且LNS回溯生效", FixedBenchmarkDeterministic),
+            Test("撤销保存点只认当前保存令牌", UndoSavePointTracksLatestSave),
+            Test("隐藏页面刷新门闩延迟到激活合并刷新", DeferredRefreshGateSkipsHiddenUntilActivated),
+            Test("异步操作闸门串行化并发流程并支持嵌套", AsyncOperationGateSerializesConcurrentFlows),
+            Test("自动保存来源校验防止回退与串写", AutoSaveProvenanceGuardsRecovery),
+            Test("异步等待后的旧座位与学生引用解析到活对象", LiveReferenceResolverReturnsLiveObjects),
+            Test("CSV班级标题行不吞真正表头", ImportCsvSkipsTitleRowBeforeHeader),
+            Test("ByArea选择器校验实际总排数", AreaSelectorRejectsOutOfRangeRows),
+            Test("两两关系规则超过30人完整检查", PairRuleChecksAllStudentsBeyondThirty),
+            Test("诊断正反关系规则按共享学生集合判冲突", DiagnosisPairContradictionRequiresSharedPair),
+            Test("重复学生ID的座位引用不错误绑到第一人", DuplicateStudentIdAmbiguousSeatsCleared),
+            Test("PNG导出像素预算限制总像素", ExportBudgetLimitsPixels),
+            Test("用户导出原子写入不生成备份文件", AtomicExportDoesNotCreateBackup),
+            Test("活动标签恢复副本比自动保存新时优先恢复副本", AutoSaveProvenancePrefersNewerTabRecovery),
+            Test("表头后姓名字面量为姓名时不被误判为标题行", ImportHeaderWithNameLiteralKeepsData),
+            Test("导入计划覆盖目标按Id解析当前活学生", ImportPlanOverwriteResolvesLiveTargets),
+            Test("自动保存元数据哈希校验正文一致性", AutoSaveProvenanceValidatesContentHash),
+            Test("求解器边界输入正确完成且最大教室不退化", SolverBoundaryInputsRemainCorrect),
+            Test("规则输入全角空格与座位范围校验", RuleInputNormalizationAndSeatRangeValidation),
+            Test("选择器校验预检诊断口径一致", SelectorValidationPreflightDiagnosisConsistent),
+            Test("重复引用载入去重不失败关闭且孤立子规则恢复", DuplicateRefsLoadAndOrphanUsageNormalized),
+            Test("显式名单重复学生去重并预检提示", DuplicateStudentIdsDedupedInRules),
+            Test("剪贴板规则自引用循环与规则架清理", ClipboardRuleIntegrityCleaned),
+            Test("停用座位不计入同桌历史公平与报告", InactiveSeatsExcludedFromDeskmatesFairnessReport),
+            Test("按区域选择器忽略停用座位上的学生", ByAreaSelectorIgnoresInactiveSeatStudent),
+            Test("硬固定座位冲突与禁用座位不可行", HardFixedConflictAndDisabledSeatInfeasible),
+            Test("历史同桌与性别搭配硬约束同时满足", HistoryDeskmateAndGenderMixSolved),
+            Test("大班级结果历史保留上限按规模自适应", ResultHistoryPolicyAdaptiveLimit),
+            Test("座位图视口裁剪范围边界", SeatViewportWindowCullingRange),
+            Test("启动与激活参数容错解析", LaunchArgumentHelperFaultTolerance),
+            Test("剪贴板表格与CSV字段转义", ClipboardTextSanitizesTableFields),
+            Test("规则预设深拷贝去重且独立", RulePresetApplicatorClonesAndDedupes),
+            Test("小规模穷举对照求解语义矩阵", SmallExhaustiveSolverSemanticsMatrix),
+            Test("规则边界输入预检诊断评分一致", RuleBoundaryConsistencyMatrix)
+        };
+
+        List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
+            ? tests
+            : tests.FindAll(test => test.Key.Contains(filter, StringComparison.OrdinalIgnoreCase));
+        if (selectedTests.Count == 0)
+        {
+            Console.WriteLine("没有匹配的测试：" + filter);
+            return 2;
+        }
+        if (!string.IsNullOrWhiteSpace(filter))
+            Console.WriteLine("筛选测试：" + filter + "（匹配 " + selectedTests.Count + " 项）");
+
+        int failed = 0;
+        var total = Stopwatch.StartNew();
+        foreach (var test in selectedTests)
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                test.Value();
+                Console.WriteLine("PASS  " + test.Key + "  " + sw.ElapsedMilliseconds + " ms");
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                Console.WriteLine("FAIL  " + test.Key + "  " + sw.ElapsedMilliseconds + " ms");
+                Console.WriteLine("      " + ex.Message.Replace("\n", "\n      "));
+                Console.WriteLine(ex.StackTrace);
+            }
+        }
+        total.Stop();
+        Console.WriteLine("RESULT: " + (selectedTests.Count - failed) + "/" + selectedTests.Count
+            + " passed, " + failed + " failed, " + total.ElapsedMilliseconds + " ms");
+        try { Directory.Delete(TempRoot, true); } catch { }
+        return failed == 0 ? 0 : 1;
+    }
+
+    private static KeyValuePair<string, Action> Test(string name, Action action)
+    {
+        return new KeyValuePair<string, Action>(name, action);
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static string TempFile(string name)
+    {
+        return Path.Combine(TempRoot, Guid.NewGuid().ToString("N") + "-" + name);
+    }
+
+    private static Student Student(string id, string name)
+    {
+        return new Student(name) { Id = id };
+    }
+
+    private static StudentSeatPair Pair(string id, int row, int column)
+    {
+        return new StudentSeatPair { StudentId = id, Row = row, Column = column };
+    }
+
+    private static void FileRoundTrip()
+    {
+        string path = TempFile("roundtrip.seat");
+        var cls = new ClassGroup { Name = "初三<1>班", Grade = "九年级" };
+        var s = Student("s1", "张,三");
+        s.Notes = "第一行\n第二行|=\"";
+        s.CustomProperties["特长"] = "阅读|运动";
+        cls.Students.Add(s);
+        cls.Classroom.Seats[0, 0].Student = s;
+        cls.Classroom.Seats[0, 1].IsActive = false;
+        cls.Snapshots.Add(SeatingSnapshot.FromClassroom(cls.Classroom, "快照;一", SnapshotType.Manual));
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Name == cls.Name && loaded.Grade == cls.Grade, "班级字段未完整往返");
+        Assert(loaded.Students.Count == 1 && loaded.Students[0].Notes == s.Notes, "学生备注未完整往返");
+        Assert(loaded.Students[0].CustomProperties["特长"] == "阅读|运动", "自定义属性未完整往返");
+        Assert(loaded.Classroom.Seats[0, 0].Student.Id == "s1", "座位学生引用丢失");
+        Assert(!loaded.Classroom.Seats[0, 1].IsActive, "停用座位丢失");
+        Assert(loaded.Snapshots.Count == 1 && loaded.Snapshots[0].Assignments.Count == 1, "快照未完整往返");
+    }
+
+    private static void SeatIdWithDelimitersRoundTrip()
+    {
+        string path = TempFile("seat-special.seat");
+        var cls = new ClassGroup { Name = "分隔符班" };
+        string id = "a,b|%2C=c;d";
+        var s = Student(id, "甲");
+        cls.Students.Add(s);
+        cls.Classroom.Seats[0, 0].Student = s;
+        cls.Classroom.Seats[0, 0].Label = "靠窗,第一排|%2C=标签";
+        cls.Classroom.Seats[0, 1].IsActive = false;
+        cls.Classroom.Seats[0, 1].Label = "停用,标签";
+        cls.Snapshots.Add(SeatingSnapshot.FromClassroom(cls.Classroom, "特殊ID快照", SnapshotType.Manual));
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Students.Count == 1 && loaded.Students[0].Id == id,
+            "含分隔符学生 ID 往返丢失：" + loaded.Students[0].Id);
+        Assert(loaded.Classroom.Seats[0, 0].Student?.Id == id,
+            "座位表未正确关联含逗号学生 ID：" + loaded.Classroom.Seats[0, 0].Student?.Id);
+        Assert(loaded.Classroom.Seats[0, 0].Label == cls.Classroom.Seats[0, 0].Label,
+            "座位标签分隔符往返丢失：" + loaded.Classroom.Seats[0, 0].Label);
+        Assert(!loaded.Classroom.Seats[0, 1].IsActive
+            && loaded.Classroom.Seats[0, 1].Label == "停用,标签", "停用座位标签未正确往返");
+        Assert(loaded.Snapshots.Count == 1 && loaded.Snapshots[0].Assignments.Count == 1
+            && loaded.Snapshots[0].Assignments[0].StudentId == id, "快照未正确保留含分隔符学生引用");
+        Assert(!loaded.LoadWarnings.Any(w => w.Contains("不存在") || w.Contains("清除")),
+            "特殊字符往返产生了错误的引用警告：" + string.Join("|", loaded.LoadWarnings));
+    }
+
+    private static void SaveBackupRotationAndLockedFileFailure()
+    {
+        string path = TempFile("save-rotate.seat");
+        var cls = new ClassGroup { Name = "版本一" };
+        cls.Students.Add(Student("s1", "甲"));
+        ClassFileService.Save(cls, path);
+        Assert(!File.Exists(path + ".bak"), "首次保存不应生成 .bak");
+
+        cls.Name = "版本二";
+        ClassFileService.Save(cls, path);
+        Assert(File.Exists(path + ".bak"), "覆盖保存应生成上一版 .bak");
+        Assert(ClassFileService.Load(path + ".bak").Name == "版本一", ".bak 应保留保存前版本");
+
+        cls.Name = "版本三";
+        ClassFileService.Save(cls, path);
+        Assert(ClassFileService.Load(path).Name == "版本三", "最新文件内容未更新");
+        Assert(ClassFileService.Load(path + ".bak").Name == "版本二", ".bak 应轮换为上一版");
+
+        IOException failure = null;
+        using (FileStream held = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            cls.Name = "版本四";
+            try { ClassFileService.Save(cls, path); }
+            catch (IOException ex) { failure = ex; }
+        }
+        Assert(failure != null, "目标文件被占用时保存应失败而不是静默成功");
+        Assert(failure.Message.Contains("无法替换文件") && failure.Message.Contains("关闭占用"),
+            "文件占用保存失败提示不可理解：" + failure.Message);
+        Assert(ClassFileService.Load(path).Name == "版本三", "保存失败时原文件不应被修改");
+        string directory = Path.GetDirectoryName(path);
+        Assert(!Directory.GetFiles(directory, Path.GetFileName(path) + ".*.tmp").Any(),
+            "保存失败后残留临时文件");
+    }
+
+    private static void AtomicWriteFailureKeepsOriginal()
+    {
+        string path = TempFile("atomic-locked.txt");
+        File.WriteAllText(path, "original");
+        IOException failure = null;
+        using (FileStream held = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            try { AtomicFile.WriteAllText(path, "replacement"); }
+            catch (IOException ex) { failure = ex; }
+        }
+        Assert(failure != null, "目标文件被占用时原子写入应失败");
+        Assert(File.ReadAllText(path) == "original", "原子写入失败后原文件内容被破坏");
+        Assert(!Directory.GetFiles(Path.GetDirectoryName(path), Path.GetFileName(path) + ".*.tmp").Any(),
+            "原子写入失败后残留临时文件");
+    }
+
+    private static void FileAccessErrorsAreChineseAndSafe()
+    {
+        var source = new ClassGroup { Name = "占用测试" };
+        source.Students.Add(Student("s1", "甲"));
+        string lockedPath = TempFile("locked-read.seat");
+        ClassFileService.Save(source, lockedPath);
+
+        string lockedLoadMessage = null;
+        string lockedImportMessage = null;
+        using (FileStream held = new(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            try { ClassFileService.Load(lockedPath); }
+            catch (ClassFileException ex) { lockedLoadMessage = ex.Message; }
+            try { StudentImportParser.ParseFile(lockedPath); }
+            catch (IOException ex) { lockedImportMessage = ex.Message; }
+            catch (Exception ex) { lockedImportMessage = "非 IO 异常：" + ex.GetType().Name + "：" + ex.Message; }
+        }
+        Assert(lockedLoadMessage != null && lockedLoadMessage.Contains("占用") && lockedLoadMessage.Contains("读取"),
+            "文件被占用时读取班级文件提示不明确：" + (lockedLoadMessage ?? "<未抛出中文异常>"));
+        Assert(lockedImportMessage != null && lockedImportMessage.Contains("占用")
+            && lockedImportMessage.Contains("读取名单文件"),
+            "文件被占用时导入名单提示不明确：" + (lockedImportMessage ?? "<未抛出中文异常>"));
+
+        string missingPath = TempFile("missing-import.csv");
+        IOException missingError = null;
+        try { StudentImportParser.ParseFile(missingPath); }
+        catch (IOException ex) { missingError = ex; }
+        Assert(missingError != null && missingError.Message.Contains("文件不存在"),
+            "导入不存在的名单文件提示不明确：" + (missingError == null ? "<未抛出异常>" : missingError.Message));
+
+        // 目标路径的上级“目录”实际是文件：应明确说明无法创建保存目录且不破坏该文件。
+        string blocker = TempFile("blocker-file");
+        File.WriteAllText(blocker, "not-a-directory");
+        string nestedSeat = Path.Combine(blocker, "child.seat");
+        IOException saveDirError = null;
+        try { ClassFileService.Save(new ClassGroup { Name = "不可写" }, nestedSeat); }
+        catch (IOException ex) { saveDirError = ex; }
+        catch (Exception ex) { saveDirError = new IOException("非预期异常类型：" + ex.GetType().Name + "：" + ex.Message); }
+        Assert(saveDirError != null && saveDirError.Message.Contains("无法创建保存目录")
+            && saveDirError.Message.Contains("同名文件"),
+            "保存目录不可用时提示不明确：" + (saveDirError == null ? "<未抛出异常>" : saveDirError.Message));
+        Assert(File.ReadAllText(blocker) == "not-a-directory", "目录创建失败不应破坏同名文件");
+
+        IOException atomicDirError = null;
+        string nestedExport = Path.Combine(blocker, "export.txt");
+        try { AtomicFile.WriteAllText(nestedExport, "data", new System.Text.UTF8Encoding(false), false); }
+        catch (IOException ex) { atomicDirError = ex; }
+        catch (Exception ex) { atomicDirError = new IOException("非预期异常类型：" + ex.GetType().Name + "：" + ex.Message); }
+        Assert(atomicDirError != null && atomicDirError.Message.Contains("无法创建保存目录"),
+            "原子写入目录不可用时提示不明确：" + (atomicDirError == null ? "<未抛出异常>" : atomicDirError.Message));
+
+        string readOnlyPath = TempFile("readonly.seat");
+        ClassFileService.Save(source, readOnlyPath);
+        File.SetAttributes(readOnlyPath, FileAttributes.ReadOnly);
+        try
+        {
+            source.Name = "只读修改";
+            IOException readOnlyError = null;
+            try { ClassFileService.Save(source, readOnlyPath); }
+            catch (IOException ex) { readOnlyError = ex; }
+            Assert(readOnlyError != null && readOnlyError.Message.Contains("无法替换文件")
+                && readOnlyError.Message.Contains("只读"),
+                "只读文件保存失败提示未说明只读/占用：" + (readOnlyError == null ? "<未抛出异常>" : readOnlyError.Message));
+            Assert(ClassFileService.Load(readOnlyPath).Name == "占用测试", "只读文件保存失败后原内容不应被修改");
+            Assert(!Directory.GetFiles(Path.GetDirectoryName(readOnlyPath),
+                    Path.GetFileName(readOnlyPath) + ".*.tmp").Any(), "只读文件保存失败后残留临时文件");
+        }
+        finally
+        {
+            File.SetAttributes(readOnlyPath, FileAttributes.Normal);
+        }
+
+        string diskFull = ClassFileService.DescribeFileError(
+            new IOException("disk", unchecked((int)0x80070070)), "保存", "a.seat");
+        Assert(diskFull.Contains("磁盘空间不足") && diskFull.Contains("保存"),
+            "磁盘空间不足未转换为中文可理解提示：" + diskFull);
+        string denied = ClassFileService.DescribeFileError(
+            new UnauthorizedAccessException("Access is denied."), "保存", "a.seat");
+        Assert(denied.Contains("没有权限") && denied.Contains("只读"),
+            "无写入权限未转换为中文可理解提示：" + denied);
+    }
+
+    private static void FileCompatibilityAndCorruptionHandling()
+    {
+        string legacy = TempFile("legacy-missing-fields.seat");
+        File.WriteAllText(legacy,
+            "CLSSEAT 3\n"
+            + "[Class]\nId=c1\nName=兼容班\nFutureClassField=ignored\n"
+            + "[FutureSection]\nUnknown=1\n"
+            + "[Class]\nGrade=八年级\n"
+            + "[Classroom]\nRows=2\nColumns=2\n"
+            + "[Students]\nStudent=a|甲\n"
+            + "[End]\n");
+        ClassGroup loaded = ClassFileService.Load(legacy);
+        Assert(loaded.Name == "兼容班" && loaded.Grade == "八年级", "旧文件缺字段/未知字段导致基础信息读取失败");
+        Assert(loaded.Students.Count == 1 && loaded.Students[0].Id == "a"
+            && loaded.Students[0].Gender == Gender.Male && loaded.Students[0].Height == 160,
+            "旧格式学生缺字段默认值错误");
+        Assert(loaded.Classroom.Rows == 2 && loaded.Classroom.Columns == 2
+            && loaded.Classroom.GetActiveSeatCount() == 4, "旧文件教室默认列/座位未补齐");
+
+        string broken = TempFile("incomplete.seat");
+        File.WriteAllText(broken, "CLSSEAT 3\n[Class]\nName=中断班\n");
+        ClassFileException error = null;
+        try { ClassFileService.Load(broken); }
+        catch (ClassFileException ex) { error = ex; }
+        Assert(error != null && error.Message.Contains("不完整"),
+            "缺少 [End] 的损坏文件未给出明确不完整提示");
+
+        string wrongHead = TempFile("wrong-head.seat");
+        File.WriteAllText(wrongHead, "NOTSEAT\n[End]\n");
+        ClassFileException headError = null;
+        try { ClassFileService.Load(wrongHead); }
+        catch (ClassFileException ex) { headError = ex; }
+        Assert(headError != null && headError.Message.Contains("无法识别"),
+            "未知文件头未给出明确无法识别提示");
+    }
+
+    private static void ClassSettingsRoundTrip()
+    {
+        string path = TempFile("class-settings.seat");
+        var cls = new ClassGroup { Name = "设置班" };
+        cls.SetSetting(ClassGroup.SettingKeys.MaxSnapshots, 7);
+        cls.SetSetting(ClassGroup.SettingKeys.SolveStrength, "High");
+        cls.SetSetting(ClassGroup.SettingKeys.AutoSaveSnapshot, false);
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.GetSettingInt(ClassGroup.SettingKeys.MaxSnapshots, 20) == 7,
+            "班级级整数设置未往返");
+        Assert(loaded.GetSetting(ClassGroup.SettingKeys.SolveStrength, "Balanced") == "High",
+            "班级级求解强度未往返");
+        Assert(!loaded.GetSettingBool(ClassGroup.SettingKeys.AutoSaveSnapshot, true),
+            "班级级布尔设置未往返");
+        Assert(loaded.GetSettingInt("Missing", 5) == 5, "缺失设置未回退默认值");
+    }
+
+    private static void DuplicateStudentIds()
+    {
+        string path = TempFile("duplicate-students.seat");
+        var cls = new ClassGroup();
+        var first = Student("duplicate", "首名学生");
+        var second = Student("duplicate", "后续学生");
+        first.CustomProperties["来源"] = "首条记录";
+        second.CustomProperties["来源"] = "后续记录";
+        cls.Students.Add(first);
+        cls.Students.Add(second);
+        cls.Classroom.Seats[0, 0].Student = first;
+        cls.Classroom.Seats[0, 1].Student = second;
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Students.Count == 2 && loaded.Students[0].Id == "duplicate"
+            && loaded.Students[1].Id != "duplicate", "重复学生ID未按出现顺序规范化");
+        Assert(loaded.Classroom.Seats[0, 0].Student == loaded.Students[0], "旧引用应确定性地归首个学生");
+        Assert(loaded.Classroom.Seats[0, 1].Student == null, "同一学生被分配到多个座位，未清理重复分配");
+        Assert(loaded.Students[0].CustomProperties["来源"] == "首条记录"
+            && loaded.Students[1].CustomProperties["来源"] == "后续记录", "重复ID学生的自定义属性串入其他记录块");
+        Assert(loaded.LoadWarnings.Any(w => w.Contains("重复") || w.Contains("多个座位")), "损坏引用缺少明确警告");
+    }
+
+    private static void DuplicateSnapshotIds()
+    {
+        string path = TempFile("duplicate-snapshots.seat");
+        var cls = new ClassGroup();
+        cls.Students.Add(Student("a", "甲"));
+        cls.Students.Add(Student("b", "乙"));
+        var first = new SeatingSnapshot { Id = "same", Name = "首份", Rows = 6, Columns = 8 };
+        first.Assignments.Add(Pair("a", 0, 0));
+        var second = new SeatingSnapshot { Id = "same", Name = "后续", Rows = 6, Columns = 8 };
+        second.Assignments.Add(Pair("b", 0, 1));
+        cls.Snapshots.Add(first);
+        cls.Snapshots.Add(second);
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        SeatingSnapshot a = loaded.Snapshots.Single(s => s.Name == "首份");
+        SeatingSnapshot b = loaded.Snapshots.Single(s => s.Name == "后续");
+        Assert(a.Assignments.Count == 1 && a.Assignments[0].StudentId == "a", "后续快照座位串入首份快照");
+        Assert(b.Assignments.Count == 1 && b.Assignments[0].StudentId == "b", "后续快照座位记录丢失");
+        Assert(a.Id != b.Id, "重复快照ID未规范化");
+    }
+
+    private static void DamagedReferencesNormalize()
+    {
+        string path = TempFile("damaged-references.seat");
+        var cls = new ClassGroup
+        {
+            Classroom = new Classroom(3, 4)
+        };
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        cls.Students.Add(a); cls.Students.Add(b); cls.Students.Add(c);
+        cls.Classroom.Seats[0, 0].Student = a;
+        cls.Classroom.Seats[0, 1].Student = Student("ghost", "悬空学生");
+        cls.Classroom.Seats[0, 2].Student = b;
+        cls.Classroom.Seats[0, 2].IsActive = false;
+
+        var snap = new SeatingSnapshot { Name = "损坏快照", Rows = 3, Columns = 4, HasDeskmates = true };
+        snap.Assignments.Add(Pair("a", 0, 0));
+        snap.Assignments.Add(Pair("b", 0, 0)); // 重复座位，不能吞掉下一条有效的 b。
+        snap.Assignments.Add(Pair("b", 0, 1));
+        snap.Assignments.Add(Pair("a", 0, 2)); // 重复学生。
+        snap.Assignments.Add(Pair("ghost", 0, 3));
+        snap.Assignments.Add(Pair("c", 9, 9));
+        snap.Assignments.Add(Pair("c", 1, 1));
+        cls.Snapshots.Add(snap);
+
+        var child = new SeatingRule(RuleType.SameRowRequired, "子规则") {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "ghost", "a"]
+        };
+        var group = new SeatingRule(RuleType.CompositeAnd, "组合") { IsComposite = true };
+        group.ChildRuleIds = [child.Id, child.Id, "missing", group.Id];
+        cls.Rules.Add(child); cls.Rules.Add(group);
+        ClassFileService.Save(cls, path);
+
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Classroom.Seats[0, 0].Student == loaded.Students[0], "有效座位引用未重联");
+        Assert(loaded.Classroom.Seats[0, 1].Student == null, "悬空座位学生未清理");
+        Assert(loaded.Classroom.Seats[0, 2].Student == null, "停用座位中的学生未清理");
+        SeatingSnapshot loadedSnap = loaded.Snapshots.Single();
+        Assert(loadedSnap.Assignments.Count == 3, "快照有效记录数量错误：" + loadedSnap.Assignments.Count);
+        Assert(loadedSnap.GetStudentSeat("a") != null && loadedSnap.GetStudentSeat("b") != null
+            && loadedSnap.GetStudentSeat("c") != null, "重复座位记录误删了后续有效学生");
+        Assert(loadedSnap.GetStudentSeat("b").Column == 1 && loadedSnap.GetStudentSeat("c").Row == 1,
+            "快照首条有效记录优先规则错误");
+        SeatingRule loadedChild = loaded.Rules.Single(r => r.Name == "子规则");
+        Assert(loadedChild.StudentIds.Count == 1 && loadedChild.StudentIds[0] == "a", "规则学生悬空/重复引用未清理");
+        SeatingRule loadedGroup = loaded.Rules.Single(r => r.Name == "组合");
+        Assert(loadedGroup.ChildRuleIds.Count == 1 && loadedGroup.ChildRuleIds[0] == loadedChild.Id,
+            "组合规则无效、重复或自引用未清理");
+        Assert(loaded.LoadWarnings.Count >= 5, "损坏记录修复缺少足够警告");
+    }
+
+    private static void SnapshotInactiveSeatAssignmentsNormalized()
+    {
+        string path = TempFile("snapshot-inactive-seats.seat");
+        var cls = new ClassGroup { Classroom = new Classroom(2, 2) };
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        cls.Students.Add(a);
+        cls.Students.Add(b);
+        var dirty = new SeatingSnapshot
+        {
+            Name = "含停用座位分配", Rows = 2, Columns = 2, InactiveSeats = [1, 3]
+        };
+        dirty.Assignments.Add(Pair("a", 0, 1)); // 停用座位：应清理
+        dirty.Assignments.Add(Pair("a", 1, 0)); // 有效座位：同一学生后续有效记录应保留
+        dirty.Assignments.Add(Pair("b", 1, 1)); // 停用座位：应清理
+        var legacy = new SeatingSnapshot
+        {
+            Name = "旧快照未记录座位状态", Rows = 2, Columns = 2, InactiveSeats = null
+        };
+        legacy.Assignments.Add(Pair("b", 0, 1)); // 未记录停用状态时不能臆断清理
+        cls.Snapshots.Add(dirty);
+        cls.Snapshots.Add(legacy);
+        ClassFileService.Save(cls, path);
+
+        ClassGroup loaded = ClassFileService.Load(path);
+        SeatingSnapshot cleaned = loaded.Snapshots.Single(s => s.Name == "含停用座位分配");
+        Assert(cleaned.Assignments.Count == 1, "停用座位上的快照分配未清理：" + cleaned.Assignments.Count);
+        StudentSeatPair kept = cleaned.GetStudentSeat("a");
+        Assert(kept != null && kept.Row == 1 && kept.Column == 0
+            && cleaned.GetStudentSeat("b") == null,
+            "同一学生位于停用座位的前序记录不应吞掉后续有效座位记录");
+        Assert(loaded.LoadWarnings.Any(w => w.Contains("停用座位") && w.Contains("2")),
+            "快照停用座位分配清理缺少明确警告");
+        SeatingSnapshot legacyLoaded = loaded.Snapshots.Single(s => s.Name == "旧快照未记录座位状态");
+        StudentSeatPair oldPair = legacyLoaded.GetStudentSeat("b");
+        Assert(oldPair != null && oldPair.Row == 0 && oldPair.Column == 1,
+            "未记录停用座位状态的旧快照不应被误清理");
+    }
+
+    private static void LibrarySnapshotCount()
+    {
+        string path = TempFile("library.seat");
+        var cls = new ClassGroup { Name = "大班级" };
+        for (int i = 0; i < 230; i++) cls.Students.Add(Student("s" + i, "学生" + i));
+        cls.Snapshots.Add(new SeatingSnapshot { Name = "一" });
+        cls.Snapshots.Add(new SeatingSnapshot { Name = "二" });
+        cls.Snapshots.Add(new SeatingSnapshot { Name = "三" });
+        ClassFileService.Save(cls, path);
+        LibraryItem info = ClassLibraryService.ReadInfo(path, false);
+        Assert(info.ClassName == "大班级", "班级库未读取班级名");
+        Assert(info.SnapshotCount == 3, "快照计数应为3，实际为" + info.SnapshotCount);
+    }
+
+    private static void CsvMultilineRoundTrip()
+    {
+        string csv = "姓名,性别,身高,视力,小组,学号,班干部,成绩,备注\r\n"
+            + "\"张,三\",男,170,4.9,第一组,001,是,95,\"第一行\r\n第二行, \"\"好\"\"\"\r\n"
+            + "李四,女,160,5.0,第二组,002,否,88,\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 2, "跨行备注被拆成额外学生，实际记录数" + rows.Count);
+        Assert(rows[0].Error == null && rows[0].Student.Name == "张,三", "首行姓名字段解析错误");
+        Assert(rows[0].Student.Notes == "第一行\n第二行, \"好\"",
+            "多行备注内容不一致：" + (rows[0].Student == null ? "<null>" : rows[0].Student.Notes));
+        Assert(rows[0].LineNumber == 2 && rows[1].LineNumber == 4, "逻辑记录起始行号错误");
+        Assert(rows[1].Student.Name == "李四" && rows[1].Student.Notes == "", "后续学生或空备注解析错误");
+    }
+
+    private static void ExportedHeaderRoundTrip()
+    {
+        // 与 StudentsPage 导出顺序和表头保持一致，确保导出的 CSV 能被再次导入。
+        string csv = "序号,姓名,性别,身高(cm),视力,小组,学号,班干部,成绩,备注,座位\r\n"
+            + "1,张三,男,170,4.9,第一组,001,是,95,\"多行\r\n备注\",\"1排2列\"\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 1 && rows[0].Student != null, "导出格式未能再次导入");
+        Student student = rows[0].Student;
+        Assert(student.Name == "张三" && student.StudentNumber == "001",
+            "姓名或学号映射错误：name=" + student.Name + "，number=" + student.StudentNumber);
+        Assert(student.Height == 170 && rows[0].Provided.HasFlag(StudentImportFields.Height),
+            "带单位的“身高(cm)”表头未被识别");
+        Assert(student.Gender == Gender.Male && student.IsLeader, "性别或班干部映射错误");
+        Assert(student.Grade == 95 && student.Group == "第一组", "成绩或小组映射错误");
+        Assert(student.Notes == "多行\n备注", "跨行备注未完整还原：" + student.Notes);
+    }
+
+    private static void FormulaLikeNotesRoundTrip()
+    {
+        string csv = "序号,姓名,性别,身高(cm),视力,小组,学号,班干部,成绩,备注,座位\r\n"
+            + "1,公式甲,男,170,4.9,第一组,001,是,95,'=重点,1排1列\r\n"
+            + "2,公式乙,女,160,5.0,第二组,002,否,88,'@提醒,1排2列\r\n"
+            + "3,普通丙,男,175,4.8,第三组,003,否,90,'说明,1排3列\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 3 && rows[0].Student.Notes == "=重点"
+            && rows[1].Student.Notes == "@提醒" && rows[2].Student.Notes == "'说明",
+            "表头模式备注的公式防护前缀还原错误");
+
+        string positional = "位置丁,男,170,4.9,第一组,004,否,95,'- 需关注\r\n";
+        StudentImportRow imported = StudentImportParser.ParseText(positional).Single();
+        Assert(imported.Error == null && imported.Student.Notes == "- 需关注",
+            "位置模式备注的公式防护前缀未还原");
+    }
+
+    private static void CustomPropertyCsvImport()
+    {
+        string csv = "姓名,特长,社团,备注\r\n"
+            + "张三,合唱,篮球,'=重点\r\n"
+            + "李四,绘画,天文,普通\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 2 && rows[0].Error == null && rows[1].Error == null,
+            "自定义属性表头未被识别为学生数据");
+        Assert(rows[0].Student.CustomProperties["特长"] == "合唱"
+            && rows[0].Student.CustomProperties["社团"] == "篮球"
+            && rows[0].Student.Notes == "=重点",
+            "自定义属性或公式防护备注未正确导入");
+        Assert(rows[0].Provided.HasFlag(StudentImportFields.CustomProperties)
+            && rows[1].Student.CustomProperties["特长"] == "绘画",
+            "自定义属性覆盖标记或第二行数据丢失");
+    }
+
+    private static ClassGroup HistoryLayoutClass()
+    {
+        var cls = new ClassGroup
+        {
+            Classroom = new Classroom(2, 4)
+            {
+                DeskmateGroups = [
+                    [0, 1], [2, 3]
+                ]
+            }
+        };
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        cls.Students.Add(a);
+        cls.Students.Add(b);
+        cls.Classroom.Seats[0, 0].Student = a;
+        cls.Classroom.Seats[0, 1].Student = b;
+        var snap = new SeatingSnapshot {
+            Name = "旧六列布局", Rows = 2, Columns = 6, HasDeskmates = true,
+            DeskmateGroups = [
+                [0, 1], [2, 3], [4, 5]
+            ]
+        };
+        snap.Assignments.Add(Pair("a", 0, 4));
+        snap.Assignments.Add(Pair("b", 0, 5));
+        cls.Snapshots.Add(snap);
+        return cls;
+    }
+
+    private static void HistoryRuleUsesSnapshotLayout()
+    {
+        ClassGroup cls = HistoryLayoutClass();
+        var rule = new SeatingRule(RuleType.SameDeskmateAsPrev, "保持同桌") {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"], HistoryCompareCount = 1
+        };
+        cls.Rules.Add(rule);
+        var engine = new RuleEngine(cls.Classroom, cls.Students, cls.Rules);
+        engine.SetHistorySnapshots(cls.Snapshots);
+        Assert(engine.EvaluateRule(rule), "快照第5/6列同桌被当前四列布局错误裁掉");
+
+        var negative = new SeatingRule(RuleType.NotSameDeskmateAsPrev, "更换同桌") {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"], HistoryCompareCount = 1
+        };
+        Assert(!engine.EvaluateRule(negative), "负向同桌规则未识别快照布局中的重复同桌");
+        cls.Classroom.Seats[0, 1].Student = null;
+        cls.Classroom.Seats[0, 2].Student = cls.Students[1];
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(rule), "学生已不同桌，正向同桌规则仍恒真");
+        Assert(engine.EvaluateRule(negative), "学生已不同桌，负向同桌规则未满足");
+    }
+
+    private static void FairnessUsesSnapshotLayout()
+    {
+        ClassGroup cls = HistoryLayoutClass();
+        List<StudentFairness> result = FairnessAnalyzer.Analyze(cls.Classroom, cls.Students, cls.Snapshots);
+        Assert(result.Single(f => f.StudentId == "a").DeskmateRepeatCount == 1,
+            "公平统计未按快照六列布局识别重复同桌");
+        Assert(result.Single(f => f.StudentId == "b").DeskmateRepeatCount == 1,
+            "公平统计未对称识别同桌");
+    }
+
+    private static bool EvaluateHistoryRule(ClassGroup cls, RuleType type, bool compareAll)
+    {
+        var rule = new SeatingRule(type, type.ToString()) {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"], HistoryCompareCount = 2,
+            HistoryCompareAll = compareAll
+        };
+        rule.SetParam(SeatingRule.ParamKeys.Distance, "2");
+        RuleDefaults.Apply(rule);
+        var engine = new RuleEngine(cls.Classroom, cls.Students, [rule]);
+        engine.SetHistorySnapshots(cls.Snapshots);
+        return engine.EvaluateRule(rule);
+    }
+
+    private static void HistoryParametersStaySynchronized()
+    {
+        var rule = new SeatingRule(RuleType.SameSeatAsPrev, "历史参数") {
+            HistoryCompareCount = 3, HistoryCompareAll = false
+        };
+        Assert(rule.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 3
+            && !rule.GetParamBool(SeatingRule.ParamKeys.All, true), "旧属性修改未同步到命名参数");
+        rule.SetParam(SeatingRule.ParamKeys.Count, 2);
+        rule.SetParam(SeatingRule.ParamKeys.All, true);
+        Assert(rule.HistoryCompareCount == 2 && rule.HistoryCompareAll, "命名参数修改未同步到旧属性");
+
+        string path = TempFile("history-parameters.seat");
+        var cls = new ClassGroup();
+        cls.Rules.Add(rule);
+        ClassFileService.Save(cls, path);
+        SeatingRule loaded = ClassFileService.Load(path).Rules.Single();
+        Assert(loaded.HistoryCompareCount == 2 && loaded.HistoryCompareAll
+            && loaded.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2
+            && loaded.GetParamBool(SeatingRule.ParamKeys.All, false), "历史参数保存后发生分歧");
+    }
+
+    private static void HistoryRulePolaritySemantics()
+    {
+        var cls = new ClassGroup
+        {
+            Classroom = new Classroom(3, 4)
+        };
+        var a = Student("a", "甲");
+        cls.Students.Add(a);
+        cls.Classroom.Seats[0, 0].Student = a;
+        var same = new SeatingSnapshot { Rows = 3, Columns = 4 };
+        same.Assignments.Add(Pair("a", 0, 0));
+        cls.Snapshots.Add(same);
+
+        RuleType[] positive = { RuleType.SameSeatAsPrev, RuleType.SameRowAsPrev,
+            RuleType.SameColumnAsPrev, RuleType.SameAreaAsPrev };
+        RuleType[] negative = { RuleType.NotSameSeatAsPrev, RuleType.NotSameRowAsPrev,
+            RuleType.NotSameColumnAsPrev, RuleType.NotSameAreaAsPrev };
+        for (int i = 0; i < positive.Length; i++)
+        {
+            Assert(EvaluateHistoryRule(cls, positive[i], true), positive[i] + " 相同历史应满足");
+            Assert(!EvaluateHistoryRule(cls, negative[i], true), negative[i] + " 相同历史应违规");
+        }
+
+        cls.Classroom.Seats[0, 0].Student = null;
+        // 半径 2：取距离 4 的位置才算“不同区域”
+        cls.Classroom.Seats[2, 2].Student = a;
+        for (int i = 0; i < positive.Length; i++)
+        {
+            Assert(!EvaluateHistoryRule(cls, positive[i], true), positive[i] + " 不同历史不应恒真");
+            Assert(EvaluateHistoryRule(cls, negative[i], true), negative[i] + " 不同历史应满足");
+        }
+
+        cls.Classroom.Seats[2, 2].Student = null;
+        cls.Classroom.Seats[0, 0].Student = a;
+        var different = new SeatingSnapshot { Rows = 3, Columns = 4 };
+        different.Assignments.Add(Pair("a", 1, 1));
+        cls.Snapshots.Add(different);
+        Assert(!EvaluateHistoryRule(cls, RuleType.SameSeatAsPrev, true), "全部比较模式误把部分相同当全部相同");
+        Assert(EvaluateHistoryRule(cls, RuleType.SameSeatAsPrev, false), "任一比较模式未识别部分相同");
+        Assert(!EvaluateHistoryRule(cls, RuleType.NotSameSeatAsPrev, true), "全部比较模式误把部分不同当全部不同");
+        Assert(EvaluateHistoryRule(cls, RuleType.NotSameSeatAsPrev, false), "任一比较模式未识别部分不同");
+        cls.Snapshots.Clear();
+        Assert(!EvaluateHistoryRule(cls, RuleType.SameSeatAsPrev, true), "正向历史规则在无历史时不应恒真");
+        Assert(EvaluateHistoryRule(cls, RuleType.NotSameSeatAsPrev, true), "负向历史规则在无历史时应自然满足");
+    }
+
+    private static void HistoryAreaRadiusBoundary()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(3, 4) };
+        var a = Student("a", "甲");
+        cls.Students.Add(a);
+        cls.Classroom.Seats[0, 1].Student = a; // 当前 (0,1)
+        var snap = new SeatingSnapshot { Rows = 3, Columns = 4 };
+        snap.Assignments.Add(Pair("a", 0, 0)); // 上次 (0,0)，曼哈顿距离 1
+        cls.Snapshots.Add(snap);
+
+        var rule = new SeatingRule(RuleType.SameAreaAsPrev, "区域半径") {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"], HistoryCompareCount = 1, HistoryCompareAll = true
+        };
+        rule.SetParam(SeatingRule.ParamKeys.Distance, "1");
+        RuleDefaults.Apply(rule);
+        var engine = new RuleEngine(cls.Classroom, cls.Students, [rule]);
+        engine.SetHistorySnapshots(cls.Snapshots);
+        Assert(engine.EvaluateRule(rule), "距离恰好等于半径时应视为同一区域");
+
+        rule.SetParam(SeatingRule.ParamKeys.Distance, "0");
+        engine = new RuleEngine(cls.Classroom, cls.Students, [rule]);
+        engine.SetHistorySnapshots(cls.Snapshots);
+        Assert(engine.EvaluateRule(rule), "半径低于 1 时应按 1 处理（隔壁算同一区域）");
+
+        cls.Classroom.Seats[0, 1].Student = null;
+        cls.Classroom.Seats[1, 1].Student = a; // 当前 (1,1)，距离 2
+        rule.SetParam(SeatingRule.ParamKeys.Distance, "1");
+        engine = new RuleEngine(cls.Classroom, cls.Students, [rule]);
+        engine.SetHistorySnapshots(cls.Snapshots);
+        Assert(!engine.EvaluateRule(rule), "距离超过半径时不应视为同一区域");
+    }
+
+    private static void GenderBalanceTerminationWithUnknownGender()
+    {
+        var room = new Classroom(3, 4);
+        var students = new List<Student> {
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")
+        };
+        students[0].Gender = Gender.Male;
+        students[1].Gender = Gender.Female;
+        students[2].Gender = Gender.Other;
+        students[3].Gender = Gender.Unspecified;
+
+        var mix = new SeatingRule(RuleType.GenderMix, "男女同桌") {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        // 前 3 排全部禁止 => 所有空位都被该硬约束覆盖，旧逻辑会死循环。
+        var forbid = new SeatingRule(RuleType.NotInFrontRows, "丙不坐前排") {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["c"],
+            Priority = RulePriority.Hard
+        };
+        forbid.SetParam(SeatingRule.ParamKeys.N, "3");
+
+        SeatingResult result = null;
+        var thread = new Thread(() =>
+        {
+            var solver = new SeatingSolver(room, students, [mix, forbid]) { MaxSeconds = 1, Seed = 7 };
+            result = solver.Solve();
+        });
+        thread.IsBackground = true;
+        thread.Start();
+        Assert(thread.Join(8000), "性别平衡初始化在无可用座位时空转（疑似死循环）");
+        Assert(result != null, "性别平衡初始化未返回结果");
+        Assert(room.GetActiveSeats().Count(s => s.Student != null) == students.Count,
+            "求解结束后仍有学生未落座");
+    }
+
+    private static void ConsecutiveRulesUseSnapshotLayout()
+    {
+        var cls = new ClassGroup
+        {
+            Classroom = new Classroom(10, 4)
+        };
+        var a = Student("a", "甲");
+        cls.Students.Add(a);
+        cls.Classroom.Seats[9, 0].Student = a;
+        var snap = new SeatingSnapshot { Rows = 7, Columns = 6 };
+        snap.Assignments.Add(Pair("a", 6, 0));
+        cls.Snapshots.Add(snap);
+
+        var back = new SeatingRule(RuleType.NotBackRowConsecutive, "后排连续") {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"]
+        };
+        back.SetParam(SeatingRule.ParamKeys.N, "1");
+        var engine = new RuleEngine(cls.Classroom, cls.Students, [back]);
+        engine.SetHistorySnapshots(cls.Snapshots);
+        Assert(!engine.EvaluateRule(back), "历史最后一排仍按当前十行布局判断");
+
+        var range = new SeatingRule(RuleType.NotConsecutiveInSeatRange, "范围连续") {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"], SeatRange = SeatRangeType.BackRows,
+            SeatRangeValue = "1"
+        };
+        range.SetParam(SeatingRule.ParamKeys.Count, "1");
+        engine = new RuleEngine(cls.Classroom, cls.Students, [range]);
+        engine.SetHistorySnapshots(cls.Snapshots);
+        Assert(!engine.EvaluateRule(range), "历史座位范围仍按当前行列布局判断");
+    }
+
+    private static void AllRuleTypesEvaluate()
+    {
+        var room = new Classroom(3, 6);
+        var students = new List<Student> {
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")
+        };
+        students[0].IsLeader = true; students[1].IsLeader = true;
+        students[0].Group = "一"; students[1].Group = "一";
+        students[2].Group = "二"; students[3].Group = "二";
+        for (int i = 0; i < students.Count; i++)
+        {
+            students[i].Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            students[i].Height = 155 + i * 5;
+            students[i].Grade = 70 + i * 5;
+            room.Seats[i / 2, (i % 2) * 2].Student = students[i];
+        }
+        var snap = SeatingSnapshot.FromClassroom(room, "历史", SnapshotType.Manual);
+        var history = new List<SeatingSnapshot> { snap };
+        List<string> ids = students.Select(s => s.Id).ToList();
+        foreach (RuleType type in Enum.GetValues(typeof(RuleType)))
+        {
+            var rule = new SeatingRule(type, type.ToString()) {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = new(ids), TargetRow = 0, TargetColumn = 0,
+                SeatRangeValue = "1"
+            };
+            RuleDefaults.Apply(rule);
+            var engine = new RuleEngine(room, students, [rule]);
+            engine.SetHistorySnapshots(history);
+            bool satisfied = engine.EvaluateRule(rule);
+            double penalty = engine.GetRulePenalty(rule);
+            Assert(!double.IsNaN(penalty) && !double.IsInfinity(penalty),
+                type + " 评价产生非法罚分；满足状态=" + satisfied);
+            ObjectiveVector objective = engine.EvaluateObjective();
+            Assert(objective.Levels.Count == 4
+                && objective.Levels[0].Priority == RulePriority.Hard
+                && objective.Levels[1].Priority == RulePriority.High
+                && objective.Levels[2].Priority == RulePriority.Medium
+                && objective.Levels[3].Priority == RulePriority.Low,
+                type + " 目标向量层序不正确");
+            foreach (ObjectiveLevelSummary level in objective.Levels)
+                Assert(!double.IsNaN(level.DeviationSum) && !double.IsInfinity(level.DeviationSum)
+                    && !double.IsNaN(level.WorstDeviation) && !double.IsInfinity(level.WorstDeviation),
+                    type + " 目标向量产生非法偏差");
+        }
+    }
+
+    private static void CompositeTreeAndCache()
+    {
+        var room = new Classroom(2, 4);
+        var a = Student("a", "甲"); var b = Student("b", "乙"); var c = Student("c", "丙");
+        var students = new List<Student> { a, b, c };
+        room.Seats[0, 0].Student = a; room.Seats[0, 1].Student = b; room.Seats[1, 0].Student = c;
+        var sameRow = new SeatingRule(RuleType.SameRowRequired, "同排") {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a", "b"]
+        };
+        var sameColumn = new SeatingRule(RuleType.SameColumnRequired, "同列") {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a", "b"]
+        };
+        var and = new SeatingRule(RuleType.CompositeAnd, "与") { IsComposite = true,
+            CompositeOp = CompositeOperator.And, ChildRuleIds = [sameRow.Id, sameColumn.Id] };
+        var or = new SeatingRule(RuleType.CompositeOr, "或") { IsComposite = true,
+            CompositeOp = CompositeOperator.Or, ChildRuleIds = [sameRow.Id, sameColumn.Id] };
+        var xor = new SeatingRule(RuleType.CompositeXor, "异或") { IsComposite = true,
+            CompositeOp = CompositeOperator.Xor, ChildRuleIds = [sameRow.Id, sameColumn.Id] };
+        var not = new SeatingRule(RuleType.CompositeNot, "非") { IsComposite = true,
+            CompositeOp = CompositeOperator.Not, ChildRuleIds = [sameColumn.Id] };
+        var root = new SeatingRule(RuleType.CompositeAnd, "根") { IsComposite = true,
+            CompositeOp = CompositeOperator.And, ChildRuleIds = [or.Id, not.Id] };
+        var rules = new List<SeatingRule> { sameRow, sameColumn, and, or, xor, not, root };
+        var engine = new RuleEngine(room, students, rules);
+        Assert(engine.EvaluateRule(or) && engine.EvaluateRule(xor) && engine.EvaluateRule(not),
+            "组合运算符结构评价错误");
+        Assert(!engine.EvaluateRule(and) && engine.EvaluateRule(root), "嵌套组合树评价错误");
+        Assert(!engine.IsStandaloneRule(sameRow) && !engine.IsStandaloneRule(or) && engine.IsStandaloneRule(root),
+            "组合后代被重复当作顶层规则");
+
+        room.Seats[0, 1].Student = null; room.Seats[1, 1].Student = b;
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(sameRow) && !engine.EvaluateRule(sameColumn),
+            "座位变化后学生座位缓存未正确失效");
+        Assert(!engine.EvaluateRule(or) && !engine.EvaluateRule(root), "缓存失效后组合树仍使用旧结果");
+    }
+
+    private static void VisionParseContract()
+    {
+        Assert(VisionHelper.TryParse("4.9", out double v) && Math.Abs(v - 4.9) < 0.001,
+            "4.9 未按 4.9 解析");
+        Assert(VisionHelper.TryParse("1.0", out v) && Math.Abs(v - 5.0) < 0.001,
+            "旧写法 1.0 未换算为 5.0");
+        Assert(VisionHelper.TryParse("5", out v) && Math.Abs(v - 5.0) < 0.001,
+            "整数 5 未解析为 5.0");
+        Assert(!VisionHelper.TryParse("", out _), "空视力不应视为有效");
+        Assert(!VisionHelper.TryParse("abc", out _), "非数字视力不应视为有效");
+        Assert(!VisionHelper.TryParse("9.9", out _), "超出 5.3 的视力不应视为有效");
+        Assert(!VisionHelper.TryParse("-1", out _), "负数视力不应视为有效");
+    }
+
+    private static void ImportInvalidVision()
+    {
+        string csv = "姓名,视力\r\n张三,abc\r\n李四,4.9\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 2, "视力导入行数错误：" + rows.Count);
+        Assert(!rows[0].Provided.HasFlag(StudentImportFields.Vision),
+            "无效视力不应标记为已提供");
+        Assert(double.IsNaN(rows[0].Student.Vision),
+            "无效视力应保持未填写：" + rows[0].Student.Vision);
+        Assert(rows[0].Warnings.Any(w => w.Contains("视力")), "无效视力未产生警告");
+        Assert(rows[1].Provided.HasFlag(StudentImportFields.Vision)
+            && Math.Abs(rows[1].Student.Vision - 4.9) < 0.001,
+            "有效视力未正常导入");
+    }
+
+    private static void ClipboardPrefixAndCase()
+    {
+        var rule = new SeatingRule(RuleType.FixedPosition, "固定")
+        {
+            StudentIds = ["ABC"]
+        };
+        string json = CrossClassClipboard.BuildJson([rule], [Student("ABC", "甲")]);
+        RuleTransferPackage package = CrossClassClipboard.Read("导出说明\n" + json);
+        Assert(package != null && package.Rules.Count == 1 && package.Students.Count == 1,
+            "带前缀说明的剪贴板内容未能读取");
+
+        var copied = new SeatingRule(RuleType.FixedPosition, "固定")
+        {
+            StudentIds = ["abc"]
+        };
+        List<SeatingRule> imported = CrossClassClipboard.ImportRules(
+            [copied], new List<string> { "ABC" }, new List<string>());
+        Assert(imported.Count == 1 && imported[0].StudentIds.Count == 1,
+            "学生 Id 大小写不同导致引用被错误移除");
+    }
+
+    private static void SolverSeedReusableInstance()
+    {
+        var room = new Classroom(4, 2);
+        var students = new List<Student> {
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")
+        };
+        var fixedRule = new SeatingRule(RuleType.FixedPosition, "固定甲")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        var snap = new SeatingSnapshot { Rows = 4, Columns = 2 };
+        snap.Assignments.Add(Pair("a", 0, 0));
+        snap.Assignments.Add(Pair("b", 0, 1));
+        snap.Assignments.Add(Pair("c", 1, 0));
+        snap.Assignments.Add(Pair("d", 1, 1));
+        var solver = new SeatingSolver(room, students, [fixedRule]) { Seed = 20261121 };
+        solver.SetHistorySnapshots([snap]);
+
+        SeatingResult first = solver.Solve();
+        string firstLayout = FlattenLayout(room);
+        SeatingResult second = solver.Solve();
+        string secondLayout = FlattenLayout(room);
+        Assert(first.IsSuccess && second.IsSuccess, "同一实例连续求解失败");
+        Assert(firstLayout == secondLayout, "同一实例固定种子连续求解布局不一致");
+    }
+
+    private static void SolverStrengthProfiles()
+    {
+        Assert(SeatingSolver.ResolveMaxSeconds(10, SolveStrength.Low) == 5
+            && SeatingSolver.ResolveMaxSeconds(10, SolveStrength.Balanced) == 10
+            && SeatingSolver.ResolveMaxSeconds(10, SolveStrength.High) == 20,
+            "求解强度未正确换算时间预算");
+        Assert(SeatingSolver.ResolveMaxSeconds(0, SolveStrength.High) == 0
+            && SeatingSolver.ResolveMaxSeconds(1, SolveStrength.Low) == 1
+            && SeatingSolver.ResolveMaxSeconds(120, SolveStrength.High) == 120,
+            "求解强度时间边界处理错误");
+        Assert(SolveStrengthExtensions.Parse("high", SolveStrength.Balanced) == SolveStrength.High
+            && SolveStrengthExtensions.Parse("invalid", SolveStrength.Low) == SolveStrength.Low,
+            "求解强度文本解析或非法值回退错误");
+
+        static SeatingResult Run(SolveStrength strength)
+        {
+            var room = new Classroom(3, 2);
+            var students = new List<Student>();
+            for (int i = 0; i < 6; i++)
+            {
+                var student = Student("s" + i, "学生" + i);
+                student.Vision = 4.0 + i * 0.1;
+                student.Height = 180 - i * 5;
+                students.Add(student);
+            }
+            List<SeatingRule> rules =
+            [
+                new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium },
+                new(RuleType.HeightSort, "身高") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low }
+            ];
+            // 本测试验证各强度档的搜索工作量差异，需保持软约束持续未达标以驱动搜索。
+            foreach (SeatingRule rule in rules)
+            {
+                rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+            }
+            var solver = new SeatingSolver(room, students, rules)
+            {
+                Strength = strength,
+                MaxSeconds = 2,
+                Seed = 20261126
+            };
+            return solver.Solve();
+        }
+
+        SeatingResult low = Run(SolveStrength.Low);
+        SeatingResult balanced = Run(SolveStrength.Balanced);
+        SeatingResult high = Run(SolveStrength.High);
+        Assert(low.TimeLimitSeconds == 1 && balanced.TimeLimitSeconds == 2 && high.TimeLimitSeconds == 4,
+            "结果未记录强度换算后的实际时间上限");
+        Assert(low.Iterations < balanced.Iterations,
+            "均衡档核心迭代未高于快速档：" + low.Iterations + "/" + balanced.Iterations);
+        Assert(high.Evaluations > balanced.Evaluations,
+            "强力档未增加实际搜索评估：" + high.Evaluations + "/" + balanced.Evaluations);
+        Assert(high.Strength == SolveStrength.High && high.GetSummary().Contains("强力")
+            && high.GetSummary().Contains("4秒"), "结果摘要未显示求解强度与实际上限");
+    }
+
+    private static void SolverRepairEscapesSwapLocalOptima()
+    {
+        var rotationRoom = new Classroom(1, 4);
+        var rotationStudents = new List<Student>
+        {
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")
+        };
+        var rotationRules = BuildExactSeatRules(rotationStudents);
+        AssignOrder(rotationRoom, rotationStudents, ["b", "c", "d", "a"]);
+        var rotationSolver = new SeatingSolver(rotationRoom, rotationStudents, rotationRules.Rules);
+        Assert(!new RuleEngine(rotationRoom, rotationStudents, rotationRules.Rules).EvaluateRule(rotationRules.Root),
+            "四循环构造的初始布局不应满足精确座位组合");
+        Assert(!RepairCurrentLayout(rotationSolver, 0), "普通交换不应误报改善");
+        Assert(RepairCurrentLayout(rotationSolver, 4), "区段旋转未跳出四循环局部最优");
+        AssertLayout(rotationRoom, ["a", "b", "c", "d"]);
+
+        var cycleRoom = new Classroom(1, 5);
+        var cycleStudents = new List<Student>
+        {
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"),
+            Student("d", "丁"), Student("e", "戊")
+        };
+        var cycleRules = BuildExactSeatRules(cycleStudents);
+        AssignOrder(cycleRoom, cycleStudents, ["c", "b", "e", "d", "a"]);
+        var cycleSolver = new SeatingSolver(cycleRoom, cycleStudents, cycleRules.Rules);
+        Student original0 = cycleRoom.Seats[0, 0].Student;
+        Student original2 = cycleRoom.Seats[0, 2].Student;
+        Student original4 = cycleRoom.Seats[0, 4].Student;
+        cycleRoom.Seats[0, 0].Student = original4;
+        cycleRoom.Seats[0, 2].Student = original0;
+        cycleRoom.Seats[0, 4].Student = original2;
+        Assert(new RuleEngine(cycleRoom, cycleStudents, cycleRules.Rules).EvaluateRule(cycleRules.Root),
+            "测试构造的三循环实际上不能达到精确布局");
+        cycleRoom.Seats[0, 0].Student = original0;
+        cycleRoom.Seats[0, 2].Student = original2;
+        cycleRoom.Seats[0, 4].Student = original4;
+        Assert(!RepairCurrentLayout(cycleSolver, 0), "普通交换不应误报改善");
+        Assert(RepairCurrentLayout(cycleSolver, 5),
+            "三循环未跳出非连续座位局部最优，当前布局=" + FlattenLayout(cycleRoom));
+        AssertLayout(cycleRoom, ["a", "b", "c", "d", "e"]);
+    }
+
+    private static (List<SeatingRule> Rules, SeatingRule Root) BuildExactSeatRules(List<Student> students)
+    {
+        List<SeatingRule> rules = [];
+        List<string> incorrectRuleIds = [];
+        for (int i = 0; i < students.Count; i++)
+        {
+            string exactId = "exact" + i;
+            string incorrectId = "incorrect" + i;
+            rules.Add(new SeatingRule(RuleType.MustInSeatRange, "精确座位" + i)
+            {
+                Id = exactId,
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [students[i].Id],
+                Usage = RuleUsage.SubRuleOnly,
+                Priority = RulePriority.Hard,
+                SeatRange = SeatRangeType.SingleSeat,
+                SeatRangeValue = "1," + (i + 1)
+            });
+            rules.Add(new SeatingRule(RuleType.CompositeNot, "座位错误" + i)
+            {
+                Id = incorrectId,
+                ChildRuleIds = [exactId],
+                Usage = RuleUsage.SubRuleOnly,
+                Priority = RulePriority.Hard
+            });
+            incorrectRuleIds.Add(incorrectId);
+        }
+
+        // NOT(OR(每个座位错误)) 只有完全正确才满足，且所有不完美布局的偏差都为 1。
+        // 普通 AND 会把“部分座位变正确”计为真实改善，无法构造交换局部最优。
+        var anyIncorrect = new SeatingRule(RuleType.CompositeOr, "存在座位错误")
+        {
+            Id = "anyIncorrect",
+            ChildRuleIds = incorrectRuleIds,
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Hard
+        };
+        var root = new SeatingRule(RuleType.CompositeNot, "精确座位组合")
+        {
+            Id = "exactRoot",
+            ChildRuleIds = [anyIncorrect.Id],
+            Priority = RulePriority.Hard
+        };
+        rules.Add(anyIncorrect);
+        rules.Add(root);
+        return (rules, root);
+    }
+
+    private static void AssignOrder(Classroom room, List<Student> students, List<string> order)
+    {
+        Dictionary<string, Student> map = students.ToDictionary(s => s.Id);
+        for (int i = 0; i < order.Count; i++) room.Seats[0, i].Student = map[order[i]];
+    }
+
+    private static void AssertLayout(Classroom room, List<string> expected)
+    {
+        for (int i = 0; i < expected.Count; i++)
+            Assert(room.Seats[0, i].Student?.Id == expected[i],
+                "第" + (i + 1) + "座应为" + expected[i] + "，实际为" + room.Seats[0, i].Student?.Id);
+    }
+
+    private static bool RepairCurrentLayout(SeatingSolver solver, int cycleSourceLimit)
+    {
+        MethodInfo method = typeof(SeatingSolver).GetMethod("RepairByPriority",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert(method != null, "找不到分层修复入口");
+        var sw = Stopwatch.StartNew();
+        object value = method.Invoke(solver,
+            [sw, CancellationToken.None, 0, 2000, 10, cycleSourceLimit]);
+        sw.Stop();
+        return value is bool changed && changed;
+    }
+
+    private static string FlattenLayout(Classroom room)
+    {
+        List<string> cells = [];
+        for (int r = 0; r < room.Rows; r++)
+            for (int c = 0; c < room.Columns; c++)
+                cells.Add(r + ":" + c + "=" + (room.Seats[r, c].Student == null
+                    ? "" : room.Seats[r, c].Student.Id));
+        return string.Join(";", cells);
+    }
+
+    private static void PreflightFixedClaimDedupe()
+    {
+        var room = new Classroom(2, 3);
+        var students = new List<Student> { Student("a", "甲"), Student("b", "乙") };
+        SeatingRule Fixed(string id, string name)
+        {
+            return new SeatingRule(RuleType.FixedPosition, name)
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [id],
+                Priority = RulePriority.Hard,
+                TargetRow = 0,
+                TargetColumn = 0
+            };
+        }
+
+        var sameStudent = new RuleEngine(room, students, [Fixed("a", "固定1"), Fixed("a", "固定2")]);
+        List<string> messages = sameStudent.CollectPreflightMessages();
+        Assert(!messages.Any(m => m.Contains("同一名学生")), "同一学生重复固定被误报");
+        Assert(!messages.Any(m => m.Contains("同一个座位")), "同一学生固定同一座位被误报");
+
+        var twoStudents = new RuleEngine(room, students, [Fixed("a", "固定1"), Fixed("b", "固定2")]);
+        messages = twoStudents.CollectPreflightMessages();
+        Assert(messages.Any(m => m.Contains("同一个座位")), "两名学生争用同一座位未报警");
+    }
+
+    private static void DeskmateGroupDedupe()
+    {
+        var room = new Classroom(2, 4);
+        room.DeskmateGroups =
+        [
+            new List<int> { 0, 0, 1 },
+            new List<int> { 2, 2 },
+            new List<int> { 3 }
+        ];
+        room.EnsureDeskmateGroups();
+        // 单列组表示“该列没有同桌”，去重后必须保留，否则拆开的同桌关系会闪回默认分组。
+        Assert(room.DeskmateGroups.Count == 3
+            && room.DeskmateGroups[0].Count == 2
+            && room.DeskmateGroups[0][0] == 0
+            && room.DeskmateGroups[0][1] == 1
+            && room.DeskmateGroups[1].Count == 1 && room.DeskmateGroups[1][0] == 2
+            && room.DeskmateGroups[2].Count == 1 && room.DeskmateGroups[2][0] == 3,
+            "同桌分组去重结果错误");
+        Seat seat = room.Seats[0, 0];
+        Seat deskmate = room.GetDeskmateSeat(seat);
+        Assert(deskmate != null && !ReferenceEquals(seat, deskmate) && deskmate.Column == 1,
+            "同桌座位仍可能指向自身或错误列");
+    }
+
+    private static void MultiStudentDeskRoundTrip()
+    {
+        var room = new Classroom(3, 14);
+        long version = room.LayoutVersion;
+        room.StudentsPerDesk = 99;
+        Assert(room.StudentsPerDesk == 6 && room.LayoutVersion > version, "每桌人数未钳制到 1～6 或未使布局缓存失效");
+        room.ResetDeskmateGroupsToDefault();
+        Assert(room.DeskmateGroups.Count == 3
+            && room.DeskmateGroups[0].SequenceEqual(new[] { 0, 1, 2, 3, 4, 5 })
+            && room.DeskmateGroups[1].SequenceEqual(new[] { 6, 7, 8, 9, 10, 11 })
+            && room.DeskmateGroups[2].SequenceEqual(new[] { 12, 13 }),
+            "六人桌默认分组错误");
+        Assert(room.AreDeskmates(0, 5) && room.AreDeskmates(12, 13) && !room.AreDeskmates(5, 6),
+            "多人桌组内或组间关系判定错误");
+        Assert(room.GetDeskmateGroup(5).Count == 6, "多人桌未返回全部同组成员");
+        var cls = new ClassGroup { Classroom = room };
+        string path = TempFile("six-student-desks.seat");
+        ClassFileService.Save(cls, path);
+        Classroom loaded = ClassFileService.Load(path).Classroom;
+        Assert(loaded.StudentsPerDesk == 6 && loaded.DeskmateGroups.Count == 3
+            && loaded.GetDeskmateGroup(5).Count == 6, "多人同桌设置保存后丢失");
+        room.StudentsPerDesk = 0;
+        Assert(room.StudentsPerDesk == 1, "每桌人数下限未生效");
+    }
+
+    private static void DeskmateGroupsCoverEveryColumn()
+    {
+        var room = new Classroom(2, 6) { DeskmateGroups = [[0, 1, 2]] };
+        room.EnsureDeskmateGroups();
+        Assert(room.DeskmateGroups.Count == 4
+            && room.AreDeskmates(0, 2)
+            && room.GetDeskmateGroup(3).SequenceEqual(new[] { 3 })
+            && room.GetDeskmateGroup(4).SequenceEqual(new[] { 4 })
+            && room.GetDeskmateGroup(5).SequenceEqual(new[] { 5 }),
+            "缺失列未补为独立座位，可能被错误并入同桌组");
+    }
+
+    private static void SnapshotLookupById()
+    {
+        var cls = new ClassGroup();
+        cls.Snapshots.Add(new SeatingSnapshot { Id = "a", Name = "A" });
+        cls.Snapshots.Add(new SeatingSnapshot { Id = "b", Name = "B" });
+        cls.Snapshots.Add(new SeatingSnapshot { Id = "c", Name = "C" });
+        cls.CurrentSnapshotIndex = 2;
+        Assert(cls.IndexOfSnapshot("b") == 1, "快照按 Id 定位错误");
+        cls.RemoveSnapshot(0);
+        Assert(cls.IndexOfSnapshot("b") == 0, "删除前项后快照 Id 定位未跟随移动");
+        Assert(cls.IndexOfSnapshot("missing") == -1, "不存在的快照 Id 应返回 -1");
+    }
+
+    private static void FixedPositionParamSingleSource()
+    {
+        var rule = new SeatingRule(RuleType.FixedPosition, "固定")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            TargetRow = 2,
+            TargetColumn = 3
+        };
+        Assert(rule.GetParamInt(SeatingRule.ParamKeys.Row, -1) == 3
+            && rule.GetParamInt(SeatingRule.ParamKeys.Column, -1) == 4,
+            "TargetRow/TargetColumn 未写入命名参数");
+        rule.SetParam(SeatingRule.ParamKeys.Row, 1);
+        rule.SetParam(SeatingRule.ParamKeys.Column, 2);
+        Assert(rule.TargetRow == 0 && rule.TargetColumn == 1, "命名参数修改未同步到目标行列");
+
+        string path = TempFile("fixed-params.seat");
+        var cls = new ClassGroup();
+        cls.Rules.Add(rule);
+        ClassFileService.Save(cls, path);
+        SeatingRule loaded = ClassFileService.Load(path).Rules.Single();
+        Assert(loaded.TargetRow == 0 && loaded.TargetColumn == 1
+            && loaded.GetParamInt(SeatingRule.ParamKeys.Row, -1) == 1
+            && loaded.GetParamInt(SeatingRule.ParamKeys.Column, -1) == 2,
+            "固定位置参数保存后发生分歧");
+    }
+
+    private static void GradeStratificationEvaluatesPlacedStudents()
+    {
+        static SeatingRule Rule(List<string> ids)
+        {
+            var rule = new SeatingRule(RuleType.GradeStratification, "成绩分层")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [.. ids],
+                Priority = RulePriority.Hard
+            };
+            rule.SetParam(SeatingRule.ParamKeys.Tiers, 2);
+            return rule;
+        }
+
+        var oddRoom = new Classroom(1, 3);
+        var oddStudents = new List<Student> { Student("a", "甲"), Student("b", "乙"), Student("c", "丙") };
+        int[] grades = { 100, 90, 80 };
+        for (int i = 0; i < oddStudents.Count; i++)
+        {
+            oddStudents[i].Grade = grades[i];
+            oddRoom.Seats[0, i].Student = oddStudents[i];
+        }
+        SeatingRule oddRule = Rule(oddStudents.Select(s => s.Id).ToList());
+        var oddEngine = new RuleEngine(oddRoom, oddStudents, [oddRule]);
+        Assert(oddEngine.EvaluateRule(oddRule),
+            "成绩分层未按已入座学生计算（3 人分 2 层的 2/1 整数最优分布应满足）");
+
+        var goodRoom = new Classroom(1, 4);
+        var goodStudents = new List<Student> {
+            Student("d", "丁"), Student("e", "戊"), Student("f", "己"), Student("g", "庚")
+        };
+        int[] goodGrades = { 100, 90, 80, 70 };
+        for (int i = 0; i < goodStudents.Count; i++)
+        {
+            goodStudents[i].Grade = goodGrades[i];
+            goodRoom.Seats[0, i].Student = goodStudents[i];
+        }
+        SeatingRule goodRule = Rule(goodStudents.Select(s => s.Id).ToList());
+        var goodEngine = new RuleEngine(goodRoom, goodStudents, [goodRule]);
+        Assert(goodEngine.EvaluateRule(goodRule),
+            "成绩分层对 2 层各 2 人的均衡排布误报");
+    }
+
+    private static void CustomConditionRuleIsScored()
+    {
+        var room = new Classroom(3, 3);
+        var a = Student("a", "甲");
+        a.Grade = 95;
+        var b = Student("b", "乙");
+        b.Grade = 50;
+        room.Seats[2, 1].Student = a;   // 甲在后排
+        room.Seats[0, 0].Student = b;
+        var students = new List<Student> { a, b };
+
+        var rule = new SeatingRule(RuleType.Custom, "培优坐前排")
+        {
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = "Grade >= 90",
+            Priority = RulePriority.Hard,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var engine = new RuleEngine(room, students, [rule]);
+        Assert(engine.IsScoredRule(rule), "带条件的自定义规则应参与评分");
+        Assert(!engine.EvaluateRule(rule), "成绩达标学生坐在后排应判为违规");
+
+        room.Seats[2, 1].Student = null;
+        room.Seats[0, 1].Student = a;
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(rule), "成绩达标学生坐进前排后不应再违规");
+
+        rule.Polarity = RulePolarity.Negative;
+        Assert(rule.IsNegativeDirection, "自定义规则的“禁止出现”方向未体现在描述中");
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(rule), "自定义规则的“禁止出现”方向未生效");
+        room.Seats[0, 1].Student = null;
+        room.Seats[2, 1].Student = a;
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(rule), "自定义规则的“禁止出现”对范围外座位误报");
+
+        var note = new SeatingRule(RuleType.Custom, "仅备注")
+        {
+            StudentSelector = StudentSelectorType.ByCustom,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var noteEngine = new RuleEngine(room, students, [note]);
+        Assert(!noteEngine.IsScoredRule(note), "空条件自定义规则不应参与评分");
+        Assert(noteEngine.EvaluateRule(note), "备注型自定义规则不应判定违规");
+    }
+
+    private static void AvoidOcclusionRuleEvaluates()
+    {
+        var room = new Classroom(2, 1);
+        var tall = Student("t", "高个");
+        tall.Height = 180;
+        var shorty = Student("s", "矮个");
+        shorty.Height = 150;
+        var students = new List<Student> { tall, shorty };
+        room.Seats[0, 0].Student = tall;    // 高个在前
+        room.Seats[1, 0].Student = shorty;  // 矮个在后
+
+        var rule = new SeatingRule(RuleType.AvoidOcclusion, "别挡视线")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        rule.SetParam(SeatingRule.ParamKeys.MaxHeightGap, "15");
+        rule.SetParam(SeatingRule.ParamKeys.N, "1");
+        rule.SetParam(SeatingRule.ParamKeys.OcclusionMode, "仅正后方");
+
+        var engine = new RuleEngine(room, students, [rule]);
+        Assert(!engine.EvaluateRule(rule), "前排明显更高时未判定遮挡");
+
+        room.Seats[0, 0].Student = shorty;
+        room.Seats[1, 0].Student = tall;
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(rule), "矮个在前时误报遮挡");
+
+        shorty.Height = 0;
+        Assert(engine.EvaluateRule(rule), "缺身高的学生被当成可比较值");
+
+        shorty.Height = 150;
+        var diagonalRoom = new Classroom(2, 3);
+        var tall2 = Student("t2", "高个二");
+        tall2.Height = 180;
+        var short2 = Student("s2", "矮个二");
+        short2.Height = 150;
+        diagonalRoom.Seats[0, 0].Student = tall2;
+        diagonalRoom.Seats[1, 1].Student = short2;
+
+        var diagonal = new SeatingRule(RuleType.AvoidOcclusion, "斜后遮挡")
+        {
+            StudentSelector = StudentSelectorType.All
+        };
+        diagonal.SetParam(SeatingRule.ParamKeys.MaxHeightGap, "15");
+        diagonal.SetParam(SeatingRule.ParamKeys.OcclusionMode, "含左右斜后方");
+        var diagonalEngine = new RuleEngine(diagonalRoom, new List<Student> { tall2, short2 }, [diagonal]);
+        Assert(!diagonalEngine.EvaluateRule(diagonal), "斜后方遮挡未生效");
+
+        diagonal.SetParam(SeatingRule.ParamKeys.OcclusionMode, "仅正后方");
+        Assert(diagonalEngine.EvaluateRule(diagonal), "仅正后方模式误把斜后方算作遮挡");
+    }
+
+    private static void MissingFieldsSkippedInRangeSelectors()
+    {
+        var room = new Classroom(2, 2);
+        var known = Student("h1", "有身高");
+        known.Height = 165;
+        known.Grade = 90;
+        var unknown = Student("h2", "无信息");
+        var students = new List<Student> { known, unknown };
+        room.Seats[0, 0].Student = known;   // 前排
+        room.Seats[1, 0].Student = unknown; // 后排
+
+        var heightRule = new SeatingRule(RuleType.MustBeFrontRow, "区间学生坐前排")
+        {
+            StudentSelector = StudentSelectorType.ByHeightRange,
+            StudentSelectorValue = "0-170",
+            Priority = RulePriority.Hard
+        };
+        heightRule.SetParam(SeatingRule.ParamKeys.N, "1");
+        var engine = new RuleEngine(room, students, [heightRule]);
+        Assert(engine.EvaluateRule(heightRule), "缺身高学生被身高区间误命中后排");
+
+        var gradeRule = new SeatingRule(RuleType.MustBeFrontRow, "成绩区间学生坐前排")
+        {
+            StudentSelector = StudentSelectorType.ByGradeRange,
+            StudentSelectorValue = "-5-100",
+            Priority = RulePriority.Hard
+        };
+        gradeRule.SetParam(SeatingRule.ParamKeys.N, "1");
+        var gradeEngine = new RuleEngine(room, students, [gradeRule]);
+        Assert(gradeEngine.EvaluateRule(gradeRule), "缺成绩学生被成绩区间误命中后排");
+
+        var heightSort = new SeatingRule(RuleType.HeightSort, "按身高排")
+        {
+            Priority = RulePriority.Medium
+        };
+        var statsEngine = new RuleEngine(room, students, [heightSort]);
+        Dictionary<string, int> stats = statsEngine.CollectMissingFieldStats();
+        Assert(stats.TryGetValue("身高规则", out int skipped) && skipped == 1,
+            "缺身高跳过统计未覆盖身高排序规则");
+    }
+
+    private static string SolveSeededLayout()
+    {
+        var room = new Classroom(4, 2);
+        var students = new List<Student> {
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")
+        };
+        var fixedRule = new SeatingRule(RuleType.FixedPosition, "固定甲") {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+        };
+        var rotate = new SeatingRule(RuleType.NotSameSeatAsPrev, "轮换其余学生") {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["b", "c", "d"], HistoryCompareCount = 1
+        };
+        var snap = new SeatingSnapshot { Rows = 4, Columns = 2 };
+        snap.Assignments.Add(Pair("a", 0, 0)); snap.Assignments.Add(Pair("b", 0, 1));
+        snap.Assignments.Add(Pair("c", 1, 0)); snap.Assignments.Add(Pair("d", 1, 1));
+        var solver = new SeatingSolver(room, students, [fixedRule, rotate]) { Seed = 20261121 };
+        solver.SetHistorySnapshots([snap]);
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess && result.Evaluations > 0, "固定座位求解未正常完成");
+        Assert(room.Seats[0, 0].Student != null && room.Seats[0, 0].Student.Id == "a", "固定座位学生被移动");
+        var placed = new HashSet<string>();
+        var cells = new List<string>();
+        for (int r = 0; r < room.Rows; r++)
+        for (int c = 0; c < room.Columns; c++)
+        {
+            string id = room.Seats[r, c].Student == null ? "" : room.Seats[r, c].Student.Id;
+            if (id.Length > 0) Assert(placed.Add(id), "求解结果同一学生占用多个座位");
+            cells.Add(r + ":" + c + "=" + id);
+        }
+        Assert(placed.Count == students.Count, "求解结果学生数量不完整");
+        return string.Join(";", cells.ToArray());
+    }
+
+    private static void SolverFixedSeatAndSeed()
+    {
+        string first = SolveSeededLayout();
+        string second = SolveSeededLayout();
+        Assert(first == second, "相同随机种子和输入未得到可复现结果");
+    }
+
+    private static void SolverHonorsTimeLimit()
+    {
+        const int count = 240;
+        var room = new Classroom(16, 15);
+        var students = new List<Student>();
+        for (int i = 0; i < count; i++) students.Add(Student("s" + i, "学生" + i));
+        var history = new List<SeatingSnapshot>();
+        for (int h = 0; h < 24; h++)
+        {
+            var snap = new SeatingSnapshot { Rows = room.Rows, Columns = room.Columns,
+                HasDeskmates = true, DeskmateGroups = room.DeskmateGroups };
+            for (int i = 0; i < count; i++) snap.Assignments.Add(Pair(students[i].Id, i / 15, i % 15));
+            history.Add(snap);
+        }
+        var rules = new List<SeatingRule> {
+            new(RuleType.DeskmateRepeatLimit, "高成本历史评价") {
+                HistoryCompareCount = history.Count, Priority = RulePriority.Medium
+            }
+        };
+        rules[0].SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        var solver = new SeatingSolver(room, students, rules) { MaxSeconds = 1, Seed = 12345 };
+        solver.SetHistorySnapshots(history);
+        SeatingResult result = solver.Solve();
+        Assert(result.StopReason == SolveStopReason.TimeLimit, "高成本求解未报告限时停止：" + result.StopReason);
+        Assert(result.ElapsedMilliseconds < 5000,
+            "1秒限时实际耗时" + result.ElapsedMilliseconds + "ms，内部迭代未及时检查");
+        Assert(result.Iterations < 60 || result.ElapsedMilliseconds < 1800,
+            "单个温度轮次完整执行后才检查限时，迭代=" + result.Iterations + "，耗时=" + result.ElapsedMilliseconds);
+    }
+
+    private static void GaGetsIndependentBudgetWhenCoreTimesOut()
+    {
+        const int count = 240;
+        var room = new Classroom(16, 15);
+        List<Student> students = [];
+        for (int i = 0; i < count; i++) students.Add(Student("s" + i, "学生" + i));
+        List<SeatingSnapshot> history = [];
+        for (int h = 0; h < 24; h++)
+        {
+            var snap = new SeatingSnapshot
+            {
+                Rows = room.Rows,
+                Columns = room.Columns,
+                HasDeskmates = true,
+                DeskmateGroups = room.DeskmateGroups
+            };
+            for (int i = 0; i < count; i++) snap.Assignments.Add(Pair(students[i].Id, i / 15, i % 15));
+            history.Add(snap);
+        }
+        var fixedLast = new SeatingRule(RuleType.FixedPosition, "固定末座")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["s0"],
+            Priority = RulePriority.Hard,
+            TargetRow = 15,
+            TargetColumn = 14
+        };
+        var front = new SeatingRule(RuleType.MustBeFrontRow, "冲突前排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["s0"],
+            Priority = RulePriority.High
+        };
+        front.SetParam(SeatingRule.ParamKeys.N, 1);
+        var rules = new List<SeatingRule>
+        {
+            fixedLast,
+            front,
+            new(RuleType.DeskmateRepeatLimit, "高成本历史评价")
+            {
+                HistoryCompareCount = history.Count,
+                Priority = RulePriority.Medium
+            }
+        };
+        var solver = new SeatingSolver(room, students, rules)
+        {
+            Strength = SolveStrength.Balanced,
+            MaxSeconds = 1,
+            Seed = 12345,
+            UseGeneticAlgorithm = true
+        };
+        solver.SetHistorySnapshots(history);
+        SeatingResult result = solver.Solve();
+        Assert(result.UsedGeneticAlgorithm && result.GaEvaluations > 0,
+            "核心退火耗尽时间后GA仍被自己的截止条件永久跳过");
+    }
+
+    private static void LargeClassSolverCompletes()
+    {
+        const int rows = 16, cols = 15, count = 240;
+        var room = new Classroom(rows, cols);
+        var students = new List<Student>();
+        for (int i = 0; i < count; i++)
+        {
+            var s = Student("s" + i, "学生" + i);
+            s.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            s.Height = 150 + i % 40;
+            s.Vision = 4.5 + (i % 5) * 0.1;
+            s.Group = "第" + (i % 6 + 1) + "组";
+            students.Add(s);
+        }
+        var rules = new List<SeatingRule> {
+            new(RuleType.FixedPosition, "固定甲") {
+                StudentSelector = StudentSelectorType.Individual, StudentIds = ["s0"],
+                Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+            },
+            new(RuleType.HeightSort, "身高梯度") {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            },
+            new(RuleType.VisionPriority, "视力优先") {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            },
+            new(RuleType.GenderMix, "男女搭配") {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+            },
+            new(RuleType.GroupMix, "小组分散") {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+            }
+        };
+        var solver = new SeatingSolver(room, students, rules) { MaxSeconds = 2, Seed = 20261121 };
+        SeatingResult result = solver.Solve();
+        Assert(result != null, "大班级求解未返回结果");
+        var placed = new HashSet<string>();
+        int seated = 0;
+        for (int r = 0; r < room.Rows; r++)
+        for (int c = 0; c < room.Columns; c++)
+        {
+            Student s = room.Seats[r, c].Student;
+            if (s == null) continue;
+            seated++;
+            Assert(placed.Add(s.Id), "大班级求解结果同一学生占用多个座位");
+        }
+        Assert(seated == count, "大班级应坐满 " + count + " 人，实际 " + seated);
+        Assert(room.Seats[0, 0].Student != null && room.Seats[0, 0].Student.Id == "s0",
+            "大班级硬性固定座位未满足");
+        Assert(result.ElapsedMilliseconds < 15000,
+            "2 秒限时的 240 人求解耗时异常：" + result.ElapsedMilliseconds + "ms");
+    }
+
+    private static void LibraryScanManyFilesAndCancellation()
+    {
+        string dir = Path.Combine(TempRoot, "library-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        for (int i = 0; i < 300; i++)
+        {
+            var cls = new ClassGroup { Name = "班级" + i, Grade = "九年级" };
+            cls.Students.Add(Student("s" + i, "学生" + i));
+            cls.Snapshots.Add(new SeatingSnapshot { Name = "快照" });
+            ClassFileService.Save(cls, Path.Combine(dir, "c" + i.ToString("000") + ".seat"));
+        }
+
+        List<LibraryItem> items = ClassLibraryService.ScanFolder(dir, null, null, "测试");
+        Assert(items.Count == 300, "300 个库文件未完整扫描，实际 " + items.Count);
+        Assert(items.TrueForAll(item => item.SnapshotCount == 1),
+            "大量库文件快照计数不一致");
+
+        var cancelled = new CancellationToken(true);
+        var sw = Stopwatch.StartNew();
+        List<LibraryItem> none = ClassLibraryService.ScanFolder(dir, null, null, "测试", cancelled);
+        sw.Stop();
+        Assert(none.Count == 0, "已取消的扫描仍返回了数据");
+        Assert(sw.ElapsedMilliseconds < 2000, "取消未及时生效：" + sw.ElapsedMilliseconds + "ms");
+    }
+
+    private static void SouthReportDirection()
+    {
+        var cls = new ClassGroup
+        {
+            Classroom = new Classroom(2, 2) { Direction = ClassroomDirection.South }
+        };
+        cls.Classroom.Seats[0, 0].Student = Student("a", "甲");
+        string html = SeatingReportHtml.BuildHtml(new SeatingResult(), cls, null);
+        int map = html.IndexOf("<table class=\"map\">", StringComparison.Ordinal);
+        int podium = html.IndexOf("讲 台", map, StringComparison.Ordinal);
+        int lastSeat = html.LastIndexOf("2排2列", StringComparison.Ordinal);
+        Assert(podium > lastSeat, "South方向报告仍把讲台输出在座位图顶部");
+    }
+
+    private static void ReportDirectionAllSides()
+    {
+        string Render(ClassroomDirection dir)
+        {
+            var cls = new ClassGroup
+            {
+                Classroom = new Classroom(2, 2) { Direction = dir }
+            };
+            cls.Classroom.Seats[0, 0].Student = Student("a", "甲");
+            cls.Classroom.Seats[1, 1].IsActive = false;
+            return SeatingReportHtml.BuildHtml(new SeatingResult(), cls, null);
+        }
+
+        string north = Render(ClassroomDirection.North);
+        Assert(north.IndexOf("讲 台", StringComparison.Ordinal)
+                < north.IndexOf("1排1列", StringComparison.Ordinal), "North 讲台未在座位图上方");
+
+        string south = Render(ClassroomDirection.South);
+        Assert(south.IndexOf("讲 台", StringComparison.Ordinal)
+                > south.LastIndexOf("2排2列", StringComparison.Ordinal), "South 讲台未在座位图下方");
+
+        string east = Render(ClassroomDirection.East);
+        int eastPodium = east.IndexOf("讲 台", StringComparison.Ordinal);
+        Assert(eastPodium > east.IndexOf("1排2列", StringComparison.Ordinal)
+            && eastPodium < east.IndexOf("2排1列", StringComparison.Ordinal), "East 讲台未在座位图右侧");
+
+        string west = Render(ClassroomDirection.West);
+        int westPodium = west.IndexOf("讲 台", StringComparison.Ordinal);
+        Assert(westPodium >= 0 && westPodium < west.IndexOf("1排1列", StringComparison.Ordinal),
+            "West 讲台未在座位图左侧");
+
+        Assert(east.Contains("seat inactive") && east.Contains("2排2列"),
+            "停用座位未在报告中标记为 inactive");
+    }
+
+    private static void HtmlEscaping()
+    {
+        var cls = new ClassGroup { Name = "<script>alert('&\"')</script>" };
+        cls.Classroom.Seats[0, 0].Student = Student("a", "<img src=x onerror=alert(1)>");
+        string html = SeatingReportHtml.BuildHtml(new SeatingResult(), cls,
+            ["<b>诊断</b>"]);
+        Assert(!html.Contains("<script>alert") && !html.Contains("<img src=x") && !html.Contains("<b>诊断</b>"),
+            "报告包含未转义HTML");
+        Assert(html.Contains("&lt;img src=x onerror=alert(1)&gt;"), "学生姓名转义结果缺失");
+    }
+
+    private static void CrossClassStudents()
+    {
+        var source = new Student("张三") {
+            Id = "source-id", StudentNumber = "001", Gender = Gender.Male, Height = 171,
+            Vision = 4.8, Group = "第一组", IsLeader = true, Grade = 96, Notes = "备注"
+        };
+        source.CustomProperties["特长"] = "篮球";
+        RuleTransferPackage package = CrossClassClipboard.Read(
+            CrossClassClipboard.BuildJson(null, [source]));
+        StudentImportRow row = CrossClassClipboard.ImportStudents(package.Students).Single();
+        Assert(row.Error == null && row.Provided == StudentImportFields.All,
+            "跨班学生未标记完整字段掩码，覆盖时会丢失字段");
+        Assert(row.Student.Id != "source-id" && row.Student.Id.Length == 32,
+            "跨班学生未重新分配独立ID");
+        Assert(row.Student.StudentNumber == "001" && row.Student.Height == 171
+            && row.Student.Group == "第一组" && row.Student.IsLeader
+            && row.Student.Grade == 96 && row.Student.Notes == "备注"
+            && row.Student.CustomProperties["特长"] == "篮球", "跨班学生字段在序列化后丢失");
+
+        package.Students[0].Name = " ";
+        Assert(CrossClassClipboard.ImportStudents(package.Students)[0].Error == "缺少姓名",
+            "跨班空姓名学生未按导入错误处理");
+    }
+
+    private static void CrossClassRules()
+    {
+        var validPair = new SeatingRule(RuleType.SameRowRequired, "有效两人") {
+            Id = "pair", StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b", "missing"]
+        };
+        var invalidPair = new SeatingRule(RuleType.DeskmatePair, "不足两人") {
+            Id = "invalid-pair", StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "missing"]
+        };
+        var emptySet = new SeatingRule(RuleType.MustBeFrontRow, "空对象") {
+            Id = "empty", StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["missing"]
+        };
+        var group = new SeatingRule(RuleType.CompositeAnd, "子组") {
+            Id = "group", IsComposite = true,
+            ChildRuleIds = [validPair.Id, invalidPair.Id, "not-copied"]
+        };
+        var root = new SeatingRule(RuleType.CompositeOr, "根组") {
+            Id = "root", IsComposite = true, ChildRuleIds = [group.Id]
+        };
+        var emptyGroup = new SeatingRule(RuleType.CompositeAnd, "空组") {
+            Id = "empty-group", IsComposite = true, ChildRuleIds = ["not-copied"]
+        };
+        var orphan = new SeatingRule(RuleType.MustBeFrontRow, "独立子规则")
+        {
+            Id = "orphan", Usage = RuleUsage.SubRuleOnly,
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"]
+        };
+        var source = new List<SeatingRule> { validPair, invalidPair, emptySet, group, root, emptyGroup, orphan };
+        RuleTransferPackage package = CrossClassClipboard.Read(CrossClassClipboard.BuildJson(source, null));
+        var warnings = new List<string>();
+        List<SeatingRule> imported = CrossClassClipboard.ImportRules(package.Rules,
+            new HashSet<string> { "a", "b" }, warnings);
+
+        Assert(imported.Count == source.Count && imported.Select(r => r.Id).Distinct().Count() == imported.Count,
+            "导入规则数量或新ID唯一性错误");
+        Assert(imported.All(r => r.Id != "pair" && r.Id != "group" && r.Id != "root"),
+            "导入规则保留了源班ID");
+        SeatingRule pair = imported.Single(r => r.Name == "有效两人");
+        SeatingRule shortPair = imported.Single(r => r.Name == "不足两人");
+        SeatingRule empty = imported.Single(r => r.Name == "空对象");
+        SeatingRule childGroup = imported.Single(r => r.Name == "子组");
+        SeatingRule rootGroup = imported.Single(r => r.Name == "根组");
+        SeatingRule noChildren = imported.Single(r => r.Name == "空组");
+        SeatingRule orphanRule = imported.Single(r => r.Name == "独立子规则");
+        Assert(orphanRule.Usage == RuleUsage.Standalone && orphanRule.IsEnabled,
+            "跨班复制孤立子规则后仍不参与评价");
+        Assert(pair.IsEnabled && pair.StudentIds.SequenceEqual(new[] { "a", "b" }),
+            "有效两人规则未保留目标班学生或错误停用");
+        Assert(!shortPair.IsEnabled && shortPair.StudentIds.SequenceEqual(new[] { "a" }),
+            "不足两人的规则未停用");
+        Assert(!empty.IsEnabled && empty.StudentIds.Count == 0, "空作用对象规则未停用");
+        Assert(childGroup.ChildRuleIds.SequenceEqual(new[] { pair.Id, shortPair.Id })
+            && rootGroup.ChildRuleIds.SequenceEqual(new[] { childGroup.Id }), "嵌套父子ID未正确重映射");
+        Assert(!noChildren.IsEnabled && noChildren.ChildRuleIds.Count == 0, "无有效子规则的规则组未停用");
+        Assert(warnings.Any(w => w.Contains("不存在")) && warnings.Any(w => w.Contains("不足两人"))
+            && warnings.Any(w => w.Contains("不在复制内容中")), "跨班规则缺少可见的引用清理提示");
+    }
+
+    private static void CustomConditionSyntax()
+    {
+        var student = new Student("甲") { Grade = 92, Group = "第一组" };
+        Assert(StudentCondition.TryParse("Grade>=90 && Group~^第[一二三]组$ || Name=乙", out StudentCondition condition, out string error),
+            "合法多条件/正则无法解析：" + error);
+        Assert(condition.IsMatch(student), "合法条件评价结果错误");
+        Assert(!StudentCondition.TryParse("Grade>=90 && (", out _, out _), "残缺条件不应通过");
+    }
+
+    private static void RuleFoldersAndExclusions()
+    {
+        var cls = new ClassGroup { Name = "规则架测试" };
+        var root = new RuleFolder { Id = "f-root", Name = "纪律", ParentId = "" };
+        var child = new RuleFolder { Id = "f-child", Name = "课堂", ParentId = root.Id };
+        cls.RuleFolders.Add(root);
+        cls.RuleFolders.Add(child);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        cls.Students.Add(a);
+        cls.Students.Add(b);
+        var rule = new SeatingRule(RuleType.MustBeFrontRow, "前排规则") {
+            FolderId = child.Id,
+            StudentSelector = StudentSelectorType.AllExcept,
+            StudentIds = ["b"]
+        };
+        cls.Rules.Add(rule);
+
+        Assert(rule.IsStudentMatch(a) && !rule.IsStudentMatch(b), "排除选择器未正确跳过指定学生");
+
+        string path = TempFile("rule-folders.seat");
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.RuleFolders.Count == 2, "规则架数量未往返");
+        RuleFolder loadedChild = loaded.RuleFolders.Single(f => f.Id == child.Id);
+        Assert(loadedChild.Name == "课堂" && loadedChild.ParentId == root.Id, "嵌套规则架父级或名称未往返");
+        Assert(loaded.Rules.Single().FolderId == child.Id, "规则所属规则架未往返");
+        Assert(loaded.Rules.Single().StudentSelector == StudentSelectorType.AllExcept
+            && loaded.Rules.Single().StudentIds.SequenceEqual(new[] { "b" }), "排除选择器名单未往返");
+    }
+
+    private static void EdgeCornerHistoryOptions()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(3, 4) };
+        var a = Student("a", "甲");
+        cls.Students.Add(a);
+        cls.Classroom.Seats[0, 0].Student = a;
+        var snap = new SeatingSnapshot { Rows = 3, Columns = 4 };
+        snap.Assignments.Add(Pair("a", 0, 0));
+        cls.Snapshots.Add(snap);
+
+        SeatingRule EdgeRule(RuleType type, string option)
+        {
+            var rule = new SeatingRule(type, type.ToString()) {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"], HistoryCompareCount = 1
+            };
+            RuleDefaults.Apply(rule);
+            rule.SetParam(SeatingRule.ParamKeys.Edges, option);
+            return rule;
+        }
+
+        SeatingRule CornerRule(RuleType type, string option)
+        {
+            var rule = new SeatingRule(type, type.ToString()) {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"], HistoryCompareCount = 1
+            };
+            RuleDefaults.Apply(rule);
+            rule.SetParam(SeatingRule.ParamKeys.Corners, option);
+            return rule;
+        }
+
+        var sameEdge = EdgeRule(RuleType.SameEdgeAsPrev, "左右边");
+        var notEdge = EdgeRule(RuleType.NotSameEdgeAsPrev, "左右边");
+        var engine = new RuleEngine(cls.Classroom, cls.Students, [sameEdge, notEdge]);
+        engine.SetHistorySnapshots(cls.Snapshots);
+        Assert(engine.EvaluateRule(sameEdge) && !engine.EvaluateRule(notEdge), "左上角未识别为左右边");
+
+        cls.Classroom.Seats[0, 0].Student = null;
+        cls.Classroom.Seats[0, 2].Student = a;
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(sameEdge) && engine.EvaluateRule(notEdge), "中间座位仍被识别为左右边");
+
+        var sameFront = EdgeRule(RuleType.SameEdgeAsPrev, "前排");
+        var frontEngine = new RuleEngine(cls.Classroom, cls.Students, [sameFront]);
+        frontEngine.SetHistorySnapshots(cls.Snapshots);
+        Assert(frontEngine.EvaluateRule(sameFront), "选择“前排”后历史边规则未生效");
+
+        var sameCorner = CornerRule(RuleType.SameCornerAsPrev, "四角");
+        var topRight = CornerRule(RuleType.SameCornerAsPrev, "右上");
+        cls.Classroom.Seats[0, 2].Student = null;
+        cls.Classroom.Seats[0, 3].Student = a;
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(sameCorner), "四角选项未识别从左上移动到右上");
+        Assert(!engine.EvaluateRule(topRight), "指定“右上”时不应把历史左上位置视为同一角");
+    }
+
+    private static void IrregularCornerUsesActiveSeats()
+    {
+        // 第 1 排整排停用、最后一排第 4 列停用：
+        // 实际前排 = 索引 1，实际右下角 = (2,2)，不应再按矩形外框判断。
+        var room = new Classroom(3, 4);
+        for (int c = 0; c < room.Columns; c++)
+            room.Seats[0, c].IsActive = false;
+        room.Seats[2, 3].IsActive = false;
+
+        var a = Student("a", "甲");
+        var students = new List<Student> { a };
+
+        int[] inactive = [0, 1, 2, 3, 2 * 4 + 3];
+        var snap = new SeatingSnapshot { Rows = 3, Columns = 4, InactiveSeats = [.. inactive] };
+
+        SeatingRule HistoryRule(RuleType type, string paramKey, string option)
+        {
+            var rule = new SeatingRule(type, type.ToString())
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"],
+                HistoryCompareCount = 1
+            };
+            rule.SetParam(paramKey, option);
+            return rule;
+        }
+
+        // 上轮和本轮都在 (1,0)：它是实际前排的左角。
+        snap.Assignments.Add(Pair("a", 1, 0));
+        room.Seats[1, 0].Student = a;
+        var sameFront = HistoryRule(RuleType.SameEdgeAsPrev, SeatingRule.ParamKeys.Edges, "前排");
+        var topLeft = HistoryRule(RuleType.SameCornerAsPrev, SeatingRule.ParamKeys.Corners, "左上");
+        var engine = new RuleEngine(room, students, [sameFront, topLeft]);
+        engine.SetHistorySnapshots([snap]);
+        Assert(engine.EvaluateRule(sameFront), "空排被当成前排：应使用实际启用的最前有座位排");
+        Assert(engine.EvaluateRule(topLeft), "启用座位后的左上角未生效");
+
+        // 本轮移到 (1,3)：它是实际前排的右角，但旧矩形算法会认为第 2 排不是前排。
+        room.Seats[1, 0].Student = null;
+        room.Seats[1, 3].Student = a;
+        engine.InvalidateCache();
+        var sameCorner = HistoryRule(RuleType.SameCornerAsPrev, SeatingRule.ParamKeys.Corners, "四角");
+        var topRight = HistoryRule(RuleType.SameCornerAsPrev, SeatingRule.ParamKeys.Corners, "右上");
+        var cornerEngine = new RuleEngine(room, students, [sameCorner, topRight]);
+        cornerEngine.SetHistorySnapshots([snap]);
+        Assert(cornerEngine.EvaluateRule(sameCorner), "实际前排的右角未按角落识别");
+        Assert(!cornerEngine.EvaluateRule(topRight), "历史座位不在右上角时不应视为同一角");
+
+        // 本轮和上轮都在 (2,2)：最后一排第 4 列停用后，它才是右下角。
+        room.Seats[1, 3].Student = null;
+        room.Seats[2, 2].Student = a;
+        var snapBottom = new SeatingSnapshot { Rows = 3, Columns = 4, InactiveSeats = [.. inactive] };
+        snapBottom.Assignments.Add(Pair("a", 2, 2));
+        var bottomRight = HistoryRule(RuleType.NotSameCornerAsPrev, SeatingRule.ParamKeys.Corners, "右下");
+        var anyCorner = HistoryRule(RuleType.NotSameCornerAsPrev, SeatingRule.ParamKeys.Corners, "四角");
+        var bottomEngine = new RuleEngine(room, students, [bottomRight, anyCorner]);
+        bottomEngine.SetHistorySnapshots([snapBottom]);
+        Assert(!bottomEngine.EvaluateRule(bottomRight), "停用座位仍被当成右下角");
+        Assert(!bottomEngine.EvaluateRule(anyCorner), "停用座位仍被当成四角之一");
+    }
+
+    private static void CatalogPolarityAndSeatCategory()
+    {
+        List<RuleType> seatTypes = RuleCatalog.ByCategory(RuleCatalog.CatSeat)
+            .Select(i => i.Type).ToList();
+        foreach (RuleType required in new[]
+        {
+            RuleType.FixedPosition, RuleType.MustInSeatRange,
+            RuleType.MustBeFrontRow, RuleType.MustBeBackRow, RuleType.Custom
+        })
+        {
+            Assert(seatTypes.Contains(required), "座位位置分类缺少正向动作：" + required);
+        }
+        Assert(!seatTypes.Contains(RuleType.NotInSeatRange)
+            && !seatTypes.Contains(RuleType.NotFixedPosition), "座位位置分类重复显示反向别名");
+        Assert(!RuleCatalog.IsNegativeOnlyType(RuleType.Custom), "自定义规则被误判为反向别名");
+
+        foreach (RuleTypeInfo info in RuleCatalog.All)
+        {
+            var positive = new SeatingRule(info.Type, info.Name) { Polarity = RulePolarity.Positive };
+            bool selectable = !RuleCatalog.IsNegativeOnlyType(info.Type);
+            if (info.NegativeEquivalent != null)
+            {
+                Assert(selectable, "正向动作被当成反向别名隐藏：" + info.Type);
+                Assert(positive.GetDisplayType() == info.Type, "正向规则显示类型被改写：" + info.Type);
+                Assert(!positive.IsNegativeDirection, "正向规则被误标为“禁止出现”：" + info.Type);
+
+                var negative = new SeatingRule(info.Type, info.Name) { Polarity = RulePolarity.Negative };
+                Assert(negative.GetEffectiveType() == info.NegativeEquivalent.Value,
+                    "反向方向未映射到别名：" + info.Type);
+                Assert(negative.GetDisplayType() == info.Type, "反向别名未还原成正向动作：" + info.Type);
+                Assert(negative.IsNegativeDirection, "反向规则的方向显示错误：" + info.Type);
+                Assert(RuleCatalog.IsNegativeOnlyType(info.NegativeEquivalent.Value),
+                    "反向别名未从可选动作中隐藏：" + info.NegativeEquivalent.Value);
+            }
+            else if (info.SupportsPolarity)
+            {
+                Assert(selectable, "支持正反向的规则被隐藏：" + info.Type);
+            }
+        }
+
+        // 旧版编辑器会把正向规则保存成“反向别名 + 禁止出现”（实际按正向执行），升级时要迁移回来。
+        var legacyFixed = new SeatingRule(RuleType.NotFixedPosition, "旧固定")
+        {
+            Polarity = RulePolarity.Negative,
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        RuleDefaults.Apply(legacyFixed);
+        Assert(legacyFixed.RuleType == RuleType.FixedPosition
+            && legacyFixed.Polarity == RulePolarity.Positive, "旧版双重反向的固定座位规则未迁移");
+
+        var legacyRange = new SeatingRule(RuleType.NotInSeatRange, "旧范围")
+        {
+            Polarity = RulePolarity.Negative
+        };
+        RuleDefaults.Apply(legacyRange);
+        Assert(legacyRange.RuleType == RuleType.MustInSeatRange
+            && legacyRange.Polarity == RulePolarity.Positive, "旧版双重反向的座位范围规则未迁移");
+
+        // 旧引擎里本来就没有反向映射的历史别名，不能因“别名 + 禁止出现”被误迁移成正向。
+        var keepNegative = new SeatingRule(RuleType.NotSameCornerAsPrev, "旧轮换")
+        {
+            Polarity = RulePolarity.Negative
+        };
+        RuleDefaults.Apply(keepNegative);
+        Assert(keepNegative.RuleType == RuleType.NotSameCornerAsPrev
+            && keepNegative.Polarity == RulePolarity.Negative, "非双重反向的别名被误迁移");
+    }
+
+    private static void MultiRelationRules()
+    {
+        var room = new Classroom(2, 4) { DeskmateGroups = [[0, 1, 2, 3]] };
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        var students = new List<Student> { a, b, c };
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].Student = c;
+
+        SeatingRule Multi(RuleType type, int distance)
+        {
+            var rule = new SeatingRule(type, type.ToString()) {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a", "b", "c"], PairAllRequired = true
+            };
+            rule.SetParam(SeatingRule.ParamKeys.Distance, distance.ToString());
+            return rule;
+        }
+
+        var sameDesk = Multi(RuleType.MultiSameDesk, 1);
+        var engine = new RuleEngine(room, students, [sameDesk]);
+        Assert(engine.EvaluateRule(sameDesk), "三人大桌未被识别为同桌");
+        room.Seats[0, 2].Student = null;
+        room.Seats[1, 0].Student = c;
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(sameDesk), "跨排座位仍被识别为同桌");
+
+        room.Seats[1, 0].Student = null;
+        room.Seats[0, 2].Student = c;
+        var togetherNear = Multi(RuleType.MultiTogether, 2);
+        var togetherFar = Multi(RuleType.MultiTogether, 1);
+        var togetherEngine = new RuleEngine(room, students, [togetherNear, togetherFar]);
+        Assert(togetherEngine.EvaluateRule(togetherNear) && !togetherEngine.EvaluateRule(togetherFar),
+            "多人靠近规则的近距离参数未区分距离");
+
+        room.Seats[0, 1].Student = null;
+        room.Seats[0, 2].Student = null;
+        room.Seats[0, 2].Student = b;
+        room.Seats[1, 3].Student = c;
+        var apart = Multi(RuleType.MultiApart, 2);
+        var apartEngine = new RuleEngine(room, students, [apart]);
+        Assert(apartEngine.EvaluateRule(apart), "分散就座的三名学生未满足多人分散规则");
+        room.Seats[0, 2].Student = null;
+        room.Seats[0, 1].Student = b;
+        apartEngine.InvalidateCache();
+        Assert(!apartEngine.EvaluateRule(apart), "距离过近仍满足多人分散规则");
+    }
+
+    /// <summary>
+    /// 旧快照的“未记录”状态（null）必须与“已记录为空”区分开：
+    /// 保存后重新载入，null 仍是 null，空列表仍是空列表，否则恢复旧快照会重置同桌分组或重新启用停用座位。
+    /// </summary>
+    private static void SnapshotRecordedFlagsRoundTrip()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(2, 3) };
+        cls.Students.Add(Student("x", "甲"));
+        var legacy = new SeatingSnapshot { Rows = 2, Columns = 3, DeskmateGroups = null, InactiveSeats = null };
+        legacy.Assignments.Add(Pair("x", 0, 0));
+        var recorded = new SeatingSnapshot { Rows = 2, Columns = 3, DeskmateGroups = [], InactiveSeats = [] };
+        recorded.Assignments.Add(Pair("x", 1, 1));
+        cls.Snapshots.Add(legacy);
+        cls.Snapshots.Add(recorded);
+
+        string path = TempFile("snapshot-flags.seat");
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+
+        Assert(loaded.Snapshots.Count == 2, "快照数量未往返");
+        Assert(loaded.Snapshots[0].DeskmateGroups == null, "旧快照“未记录同桌分组”变成了空分组");
+        Assert(loaded.Snapshots[0].InactiveSeats == null, "旧快照“未记录座位状态”变成了全部启用");
+        Assert(loaded.Snapshots[1].DeskmateGroups != null && loaded.Snapshots[1].DeskmateGroups.Count == 0,
+            "已记录的“无同桌分组”丢失");
+        Assert(loaded.Snapshots[1].InactiveSeats != null && loaded.Snapshots[1].InactiveSeats.Count == 0,
+            "已记录的“全部座位启用”丢失");
+    }
+
+    /// <summary>
+    /// 相邻列切换同桌时只能把这两列配成一对，不能把两个原有同桌组拼成四人桌。
+    /// </summary>
+    private static void DeskmateToggleKeepsPairsExclusive()
+    {
+        var room = new Classroom(2, 8); // 默认 [0,1] [2,3] [4,5] [6,7]
+        room.ToggleDeskmateAdjacent(1);
+
+        Assert(room.AreDeskmates(1, 2), "切换后第 2/3 列不是同桌");
+        Assert(!room.AreDeskmates(0, 1), "切换后原同桌 0/1 仍然成对");
+        Assert(!room.AreDeskmates(2, 3), "切换后原同桌 2/3 仍然成对");
+        Assert(!room.AreDeskmates(0, 3), "两组被错误合并成跨列同桌");
+        foreach (List<int> group in room.DeskmateGroups)
+            Assert(group.Count <= 2, "同桌组出现超过 2 列的成员");
+
+        HashSet<int> seen = [];
+        foreach (List<int> group in room.DeskmateGroups)
+            foreach (int col in group)
+                Assert(seen.Add(col), "列 " + col + " 同时出现在多个同桌组中");
+
+        // 再切换一次应取消 1/2 的同桌关系，而不是把成对关系扩散到其他列。
+        room.ToggleDeskmateAdjacent(1);
+        Assert(!room.AreDeskmates(1, 2), "再次切换未能取消 1/2 的同桌关系");
+        Assert(!room.AreDeskmates(0, 2), "取消后 0/2 被错误配对");
+    }
+
+    /// <summary>
+    /// 0 是“旧快照未记录每桌人数”的专用值。解析时不能把它修正成 1，
+    /// 否则恢复快照会被误判为“每人一桌”并重建出错误的教室布局。
+    /// </summary>
+    private static void SnapshotPerDeskUnrecorded()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(2, 4) };
+        cls.Students.Add(Student("x", "甲"));
+        var legacy = new SeatingSnapshot { Rows = 2, Columns = 4, StudentsPerDesk = 0 };
+        legacy.Assignments.Add(Pair("x", 0, 0));
+        var recorded = new SeatingSnapshot { Rows = 2, Columns = 4, StudentsPerDesk = 3 };
+        recorded.Assignments.Add(Pair("x", 1, 1));
+        cls.Snapshots.Add(legacy);
+        cls.Snapshots.Add(recorded);
+
+        string path = TempFile("snapshot-perdesk.seat");
+        ClassFileService.Save(cls, path);
+        string text = File.ReadAllText(path);
+        Assert(text.Contains("StudentsPerDesk=0|"), "未记录的每桌人数没有写成 0");
+
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Snapshots.Count == 2, "快照数量未往返");
+        Assert(loaded.Snapshots[0].StudentsPerDesk == 0, "旧快照未记录每桌人数被改成了 "
+            + loaded.Snapshots[0].StudentsPerDesk);
+        Assert(loaded.Snapshots[1].StudentsPerDesk == 3, "已记录的每桌人数未往返");
+    }
+
+    /// <summary>
+    /// 视力排序以“最小差异”判等：差值以内的两名学生视为相当；
+    /// 真正的逆序按“排差 × 属性差”加权，差距越大扣得越多。
+    /// </summary>
+    private static void SortRuleMinGapAndWeighting()
+    {
+        static double DeviationFor(double frontVision, double backVision)
+        {
+            var room = new Classroom(2, 1);
+            var front = Student("f", "前");
+            front.Vision = frontVision;
+            var back = Student("b", "后");
+            back.Vision = backVision;
+            room.Seats[0, 0].Student = front;
+            room.Seats[1, 0].Student = back;
+            var students = new List<Student> { front, back };
+            var rule = new SeatingRule(RuleType.VisionPriority, "视力优先")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Medium
+            };
+            var engine = new RuleEngine(room, students, [rule]);
+            RuleViolation violation = engine.CollectViolationsDetailed()
+                .FirstOrDefault(v => v.RuleId == rule.Id);
+            return violation == null ? 0 : violation.Deviation;
+        }
+
+        // 视力更好者坐前排属于逆序；差距越大偏差越大。
+        double large = DeviationFor(5.0, 4.0);
+        double small = DeviationFor(5.0, 4.8);
+        Assert(large > 0.99, "视力差 1.0 的整排逆序偏差应接近 1，实际 " + large);
+        Assert(small > 0.2 && small < 0.3, "视力差 0.2 的逆序应按量级折算为 0.25，实际 " + small);
+
+        var gapRoom = new Classroom(2, 1);
+        var slightA = Student("a", "甲");
+        slightA.Vision = 4.95;
+        var slightB = Student("b", "乙");
+        slightB.Vision = 4.9;
+        gapRoom.Seats[0, 0].Student = slightA; // 视力略好反而在前：差值 0.05
+        gapRoom.Seats[1, 0].Student = slightB;
+        var gapStudents = new List<Student> { slightA, slightB };
+        var defaultRule = new SeatingRule(RuleType.VisionPriority, "视力优先")
+        {
+            StudentSelector = StudentSelectorType.All
+        };
+        Assert(new RuleEngine(gapRoom, gapStudents, [defaultRule]).EvaluateRule(defaultRule),
+            "视力差 0.05 未达最小差异，不应判为逆序");
+
+        defaultRule.SetParam(SeatingRule.ParamKeys.MinGap, 0.02);
+        var strictEngine = new RuleEngine(gapRoom, gapStudents, [defaultRule]);
+        Assert(!strictEngine.EvaluateRule(defaultRule),
+            "调小最小差异后同类逆序应被判为未满足");
+    }
+
+    /// <summary>
+    /// 软规则只要存在真实违规就必须判为未满足：
+    /// 即使只有一对轻微逆序、总体偏差不足 2%，也不能被报告容差吞掉。
+    /// </summary>
+    private static void SoftRuleStrictSatisfaction()
+    {
+        var room = new Classroom(2, 3);
+        var a = Student("a", "甲"); a.Vision = 4.0;
+        var b = Student("b", "乙"); b.Vision = 4.1;
+        var d = Student("d", "丁"); d.Vision = 4.35;
+        var c = Student("c", "丙"); c.Vision = 4.2;
+        var e = Student("e", "戊"); e.Vision = 5.0;
+        var f = Student("f", "己"); f.Vision = 5.2;
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].Student = d; // 只有“丙(4.2)在后、丁(4.35)在前”这一对逆序
+        room.Seats[1, 0].Student = c;
+        room.Seats[1, 1].Student = e;
+        room.Seats[1, 2].Student = f;
+        var students = new List<Student> { a, b, c, d, e, f };
+        var rule = new SeatingRule(RuleType.VisionPriority, "视力优先")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low
+        };
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        var engine = new RuleEngine(room, students, [rule]);
+        Assert(!engine.EvaluateRule(rule), "低优先级规则存在逆序却判定为满足");
+        RuleViolation violation = engine.CollectViolationsDetailed()
+            .Single(v => v.RuleId == rule.Id);
+        Assert(violation.Penalty > 0, "未满足的软规则罚分应为正");
+        Assert(violation.Deviation > 0 && violation.Deviation < 0.05,
+            "轻微逆序的偏差应很小但非零，实际 " + violation.Deviation);
+    }
+
+    /// <summary>排序规则预缓存属性/座位排后，全量结果仍与未缓存口径的增量更新一致。</summary>
+    private static void SortRuleMultiStudentCacheMatchesIncremental()
+    {
+        var room = new Classroom(3, 3);
+        int[] heights = [150, 182, 161, 173, 0, 155, 190, 168, 177];
+        List<Student> students = [];
+        for (int i = 0; i < heights.Length; i++)
+        {
+            Student s = Student("h" + i, "身高" + i);
+            s.Height = heights[i];
+            students.Add(s);
+            room.Seats[i / 3, i % 3].Student = s;
+        }
+        var rule = new SeatingRule(RuleType.HeightSort, "身高排序")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        rule.SetParam(SeatingRule.ParamKeys.MinGap, "4");
+        List<SeatingRule> rules = [rule];
+        var engine = new RuleEngine(room, students, rules) { VerifyIncremental = true };
+        AssertObjectiveMatchesFull(engine, room, students, rules, [], "排序多学生首次");
+        (room.Seats[0, 0].Student, room.Seats[2, 2].Student) =
+            (room.Seats[2, 2].Student, room.Seats[0, 0].Student);
+        engine.NotifySeatChange(room.Seats[0, 0], room.Seats[2, 2]);
+        AssertObjectiveMatchesFull(engine, room, students, rules, [], "排序多学生交换");
+        (room.Seats[1, 0].Student, room.Seats[1, 1].Student, room.Seats[1, 2].Student) =
+            (room.Seats[1, 1].Student, room.Seats[1, 2].Student, room.Seats[1, 0].Student);
+        engine.NotifySeatChange(room.Seats[1, 0], room.Seats[1, 1], room.Seats[1, 2]);
+        AssertObjectiveMatchesFull(engine, room, students, rules, [], "排序多学生轮换");
+        Assert(engine.LastVerificationError == null, "排序多学生增量校验失败：" + engine.LastVerificationError);
+    }
+
+    /// <summary>
+    /// 报告定位只标记真正逆序的两名学生，而不是把整间教室标红。
+    /// </summary>
+    private static void SortViolationMarksOffendingSeats()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲"); a.Vision = 4.0;
+        var b = Student("b", "乙"); b.Vision = 5.0;
+        var c = Student("c", "丙"); c.Vision = 5.0;
+        var d = Student("d", "丁"); d.Vision = 4.0;
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[1, 0].Student = c;
+        room.Seats[1, 1].Student = d;
+        var students = new List<Student> { a, b, c, d };
+        var rule = new SeatingRule(RuleType.VisionPriority, "视力优先")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        var engine = new RuleEngine(room, students, [rule]);
+        RuleViolation violation = engine.CollectViolationsDetailed()
+            .Single(v => v.RuleId == rule.Id);
+        Assert(violation.Seats.Count == 2,
+            "只有乙/丁一对逆序，应定位 2 个座位，实际 " + violation.Seats.Count);
+        Assert(violation.Seats.Any(s => s.StudentId == "b")
+            && violation.Seats.Any(s => s.StudentId == "d"), "定位座位未包含逆序的两名学生");
+        Assert(!violation.Seats.Any(s => s.StudentId == "a")
+            && !violation.Seats.Any(s => s.StudentId == "c"), "无关学生被误标为违规座位");
+        Assert(!string.IsNullOrEmpty(violation.Reason) && violation.Reason.Contains("逆序"),
+            "违规原因未说明逆序：" + violation.Reason);
+    }
+
+    /// <summary>
+    /// 两条规则直接冲突时，求解器必须优先满足高优先级规则；
+    /// 交换优先级后让步顺序应随之反转。
+    /// </summary>
+    private static void SolverPriorityLexicographic()
+    {
+        static string SolveFront(RulePriority goodVisionPriority, RulePriority poorVisionPriority)
+        {
+            var room = new Classroom(2, 1);
+            var good = Student("good", "视力好");
+            good.Vision = 5.0;
+            var poor = Student("poor", "视力差");
+            poor.Vision = 4.0;
+            var students = new List<Student> { good, poor };
+            var favorGood = new SeatingRule(RuleType.VisionPriorityReversed, "视力好坐前排")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = goodVisionPriority
+            };
+            var favorPoor = new SeatingRule(RuleType.VisionPriority, "视力差坐前排")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = poorVisionPriority
+            };
+            var solver = new SeatingSolver(room, students, [favorGood, favorPoor])
+            {
+                Seed = 20261125
+            };
+            solver.Solve();
+            Assert(room.Seats[0, 0].Student != null, "求解后前排空置");
+            return room.Seats[0, 0].Student.Id;
+        }
+
+        Assert(SolveFront(RulePriority.High, RulePriority.Low) == "good",
+            "高优先级规则未在冲突中优先满足");
+        Assert(SolveFront(RulePriority.Low, RulePriority.High) == "poor",
+            "交换优先级后冲突让步顺序未反转");
+    }
+
+    /// <summary>
+    /// “坐在指定座位范围（前 N 排）”作为硬约束时，即使目标学生视力更差，
+    /// 初始化也必须先落位，且最终结果所有目标学生都在范围内。
+    /// </summary>
+    private static void RangeHardRuleSeededInInitialLayout()
+    {
+        var room = new Classroom(3, 3);
+        List<Student> students = [];
+        for (int i = 0; i < 6; i++)
+        {
+            Student s = Student("s" + i, "学生" + i);
+            s.Vision = i < 3 ? 4.0 : 5.0; // 班干部视力更差，避免排序规则“顺带”满足
+            s.IsLeader = i < 3;
+            students.Add(s);
+        }
+        var rule = new SeatingRule(RuleType.MustInSeatRange, "班干部坐前2排")
+        {
+            StudentSelector = StudentSelectorType.ByLeader,
+            StudentSelectorValue = "True",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "2",
+            Priority = RulePriority.Hard
+        };
+        var solver = new SeatingSolver(room, students, [rule]) { Seed = 20261125 };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "座位范围硬约束未满足：" + result.Message);
+
+        foreach (Student s in students)
+        {
+            if (!s.IsLeader) continue;
+            bool found = false;
+            for (int r = 0; r < room.Rows && !found; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    if (room.Seats[r, c].Student?.Id != s.Id) continue;
+                    Assert(r < 2, "班干部未坐在前2排：" + s.Name + " 在第" + (r + 1) + "排");
+                    found = true;
+                    break;
+                }
+            }
+            Assert(found, "班干部没有落座：" + s.Name);
+        }
+    }
+
+    /// <summary>
+    /// 同时启用视力与身高排序时，谁坐第一排应由规则优先级决定，
+    /// 初始化排序键不能固定为“先视力后身高”。
+    /// </summary>
+    private static void SortRulesRespectPriority()
+    {
+        static string FrontStudent(RulePriority heightPriority, RulePriority visionPriority)
+        {
+            var room = new Classroom(4, 1);
+            var a = Student("a", "甲"); a.Height = 170; a.Vision = 4.0;
+            var b = Student("b", "乙"); b.Height = 150; b.Vision = 5.0;
+            var c = Student("c", "丙"); c.Height = 160; c.Vision = 4.5;
+            var d = Student("d", "丁"); d.Height = 180; d.Vision = 5.2;
+            var students = new List<Student> { a, b, c, d };
+            var height = new SeatingRule(RuleType.HeightSort, "身高排序")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = heightPriority
+            };
+            var vision = new SeatingRule(RuleType.VisionPriority, "视力优先")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = visionPriority
+            };
+            // 验证优先级决定的精确排序结果，阈值语义下提前收敛可能破坏严格序。
+            height.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+            vision.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+            var solver = new SeatingSolver(room, students, [height, vision]) { Seed = 11 };
+            solver.Solve();
+            return room.Seats[0, 0].Student?.Id;
+        }
+
+        Assert(FrontStudent(RulePriority.High, RulePriority.Low) == "b",
+            "身高优先时最矮的学生应坐第一排");
+        Assert(FrontStudent(RulePriority.Low, RulePriority.High) == "a",
+            "视力优先时视力最差的学生应坐第一排");
+    }
+
+    private static void BroadRuleSatisfactionAnalysis()
+    {
+        var room = new Classroom(3, 1);
+        var a = Student("a", "甲"); a.Vision = 4.0;
+        var b = Student("b", "乙"); b.Vision = 4.5;
+        var c = Student("c", "丙"); c.Vision = 5.0;
+        var students = new List<Student> { a, b, c };
+        var rule = new SeatingRule(RuleType.VisionPriority, "视力优先")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        // 满足程度分析测试验证 1/3 逆序被判未满足，需关闭阈值宽容。
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        var engine = new RuleEngine(room, students, [rule]);
+
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 0].Student = b;
+        room.Seats[2, 0].Student = c;
+        RuleAnalysis perfect = engine.AnalyzeRule(rule);
+        Assert(perfect.IsGraded && perfect.IsSatisfied && perfect.SatisfactionPercentage == 100.0,
+            "完美排序未显示 100% 满足程度");
+        Assert(perfect.EvaluatedCount == 3 && perfect.IssueCount == 0
+            && perfect.GetMetricText() == "0/3 对比较逆序", "完美排序未给出可比数量");
+        Assert(perfect.Explanation.Contains("原始顺序率 100.0%"), "完美排序缺少量化解释");
+
+        room.Seats[1, 0].Student = c;
+        room.Seats[2, 0].Student = b;
+        engine.InvalidateCache();
+        RuleAnalysis partial = engine.AnalyzeRule(rule);
+        Assert(partial.IsGraded && !partial.IsSatisfied, "部分逆序仍被当作完全满足");
+        Assert(partial.SatisfactionPercentage > 0 && partial.SatisfactionPercentage < 100,
+            "部分逆序未给出中间满足程度");
+        Assert(partial.EvaluatedCount == 3 && partial.IssueCount == 1
+            && partial.GetMetricText() == "1/3 对比较逆序", "部分逆序数量统计错误");
+        Assert(partial.Seats.Count == 2 && partial.Explanation.Contains("1/3"),
+            "部分逆序未定位涉事座位或未解释数量");
+
+        var solver = new SeatingSolver(room, students, [rule]) { Seed = 42 };
+        SeatingResult result = solver.Solve();
+        Assert(result.RuleAnalyses.Count == 1 && result.RuleAnalyses[0].IsGraded
+            && result.RuleAnalyses[0].SatisfactionPercentage == 100.0,
+            "排座结果未携带完整规则满足程度分析");
+
+        var strictRule = new SeatingRule(RuleType.FixedPosition, "固定甲")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        RuleAnalysis strict = engine.AnalyzeRule(strictRule);
+        Assert(!strict.IsGraded && strict.IsSatisfied && strict.SatisfactionPercentage == 100.0,
+            "严格规则被错误地显示成宽泛分级");
+
+        var cls = new ClassGroup { Name = "分析班", Classroom = room, Students = students, Rules = [rule] };
+        string html = SeatingReportHtml.BuildHtml(result, cls, null);
+        Assert(html.Contains("宽泛规则满足程度") && html.Contains("100.0%"),
+            "排座报告未展示规则满足程度");
+    }
+
+    /// <summary>
+    /// 硬约束互相冲突时必须给出具体诊断：
+    /// 固定座位落在前后排要求之外、前排名额不足、同一学生又被要求前又被要求后。
+    /// </summary>
+    private static void DiagnosisFindsHardConflicts()
+    {
+        static bool Has(List<string> messages, string fragment)
+        {
+            return messages.Any(m => m.Contains(fragment));
+        }
+
+        // 1) 固定座位不在“必须坐前1排”范围内
+        {
+            var cls = new ClassGroup { Name = "诊断班", Classroom = new Classroom(3, 2) };
+            var a = Student("a", "甲");
+            var b = Student("b", "乙");
+            cls.Students.Add(a);
+            cls.Students.Add(b);
+            cls.Rules.Add(new SeatingRule(RuleType.FixedPosition, "乙固定后排")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["b"],
+                TargetRow = 2,
+                TargetColumn = 0,
+                Priority = RulePriority.Hard
+            });
+            var frontRule = new SeatingRule(RuleType.MustBeFrontRow, "乙坐前1排")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["b"],
+                Priority = RulePriority.Hard
+            };
+            frontRule.SetParam(SeatingRule.ParamKeys.N, 1);
+            cls.Rules.Add(frontRule);
+            List<string> messages = SeatingDiagnosis.Build(new SeatingResult { IsSuccess = false }, cls, false);
+            Assert(Has(messages, "无法同时满足") && Has(messages, "乙"), "未诊断出固定座位与前后排冲突");
+        }
+
+        // 2) 多条规则把学生塞进同一小片前排，名额不足
+        {
+            var cls = new ClassGroup { Name = "容量班", Classroom = new Classroom(2, 2) };
+            for (int i = 0; i < 3; i++)
+            {
+                Student s = Student("s" + i, "学生" + i);
+                s.IsLeader = true;
+                cls.Students.Add(s);
+            }
+            cls.Rules.Add(new SeatingRule(RuleType.MustInSeatRange, "班干部坐前1排")
+            {
+                StudentSelector = StudentSelectorType.ByLeader,
+                SeatRange = SeatRangeType.FrontRows,
+                SeatRangeValue = "1",
+                Priority = RulePriority.Hard
+            });
+            var allFront = new SeatingRule(RuleType.MustBeFrontRow, "全体坐前1排")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Hard
+            };
+            allFront.SetParam(SeatingRule.ParamKeys.N, 1);
+            cls.Rules.Add(allFront);
+            List<string> messages = SeatingDiagnosis.Build(new SeatingResult { IsSuccess = false }, cls, false);
+            Assert(Has(messages, "有效座位"), "未诊断出前排名额不足");
+        }
+
+        // 3) 同一学生同时被要求坐前排和后排
+        {
+            var cls = new ClassGroup { Name = "矛盾班", Classroom = new Classroom(3, 2) };
+            var s = Student("s", "学生");
+            cls.Students.Add(s);
+            cls.Rules.Add(new SeatingRule(RuleType.MustBeFrontRow, "学生坐前1排")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["s"],
+                Priority = RulePriority.Hard
+            });
+            cls.Rules.Add(new SeatingRule(RuleType.MustBeBackRow, "学生坐后1排")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["s"],
+                Priority = RulePriority.Hard
+            });
+            List<string> messages = SeatingDiagnosis.Build(new SeatingResult { IsSuccess = false }, cls, false);
+            Assert(Has(messages, "无法同时满足"), "未诊断出同时要求前/后排的矛盾");
+        }
+    }
+
+    /// <summary>
+    /// 所有规则类型都要有统一口径文字；排序类必须暴露“最小差异”参数并在口径中说明。
+    /// </summary>
+    private static void CatalogCriteriaComplete()
+    {
+        foreach (RuleTypeInfo info in RuleCatalog.All)
+            Assert(!string.IsNullOrWhiteSpace(RuleCatalog.GetCriteria(info)),
+                "规则类型缺少判定口径：" + info.Type);
+
+        RuleTypeInfo vision = RuleCatalog.Get(RuleType.VisionPriority);
+        Assert(vision.Criteria.Contains("最小差异"), "视力优先的判定口径未说明最小差异");
+        Assert(vision.Params.Any(p => p.Key == SeatingRule.ParamKeys.MinGap),
+            "视力优先缺少最小差异参数");
+
+        RuleTypeInfo height = RuleCatalog.Get(RuleType.HeightSort);
+        Assert(height.Criteria.Contains("最小差异"), "身高排序的判定口径未说明最小差异");
+        Assert(height.Params.Any(p => p.Key == SeatingRule.ParamKeys.MinGap),
+            "身高排序缺少最小差异参数");
+    }
+
+    private static void MandatoryHardFixedRules()
+    {
+        var room = new Classroom(2, 2);
+        var students = new List<Student> { Student("a", "甲"), Student("b", "乙") };
+        SeatingRule Fixed(string id, RulePriority priority, RuleUsage usage = RuleUsage.Standalone)
+        {
+            return new SeatingRule(RuleType.FixedPosition, id)
+            {
+                Id = id,
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"],
+                Priority = priority,
+                Usage = usage
+            };
+        }
+        var soft = Fixed("soft", RulePriority.Low);
+        var hard = Fixed("hard", RulePriority.Hard);
+        var andChild = Fixed("and-child", RulePriority.Low, RuleUsage.SubRuleOnly);
+        var andRoot = new SeatingRule(RuleType.CompositeAnd, "硬且")
+        {
+            Id = "and-root", IsComposite = true, CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [andChild.Id], Priority = RulePriority.Hard
+        };
+        var orChild = Fixed("or-child", RulePriority.Hard, RuleUsage.SubRuleOnly);
+        var orRoot = new SeatingRule(RuleType.CompositeOr, "硬或")
+        {
+            Id = "or-root", IsComposite = true, CompositeOp = CompositeOperator.Or,
+            ChildRuleIds = [orChild.Id], Priority = RulePriority.Hard
+        };
+        var area = Fixed("area", RulePriority.Hard);
+        area.StudentSelector = StudentSelectorType.ByArea;
+        var rules = new List<SeatingRule> { soft, hard, andChild, andRoot, orChild, orRoot, area };
+        var engine = new RuleEngine(room, students, rules);
+        string[] locked = engine.CollectFixedPositionRules().Select(r => r.Id).OrderBy(id => id).ToArray();
+        Assert(locked.SequenceEqual(new[] { "and-child", "hard" }),
+            "界面/求解器锁座口径不一致：" + string.Join(",", locked));
+    }
+
+    /// <summary>
+    /// 同一布局分别构造可满足的软/硬固定竞争：软固定让位于硬排序，硬固定不被软排序移动。
+    /// </summary>
+    private static void SoftFixedPositionCanMoveButHardFixedPositionCannot()
+    {
+        static (Classroom Room, SeatingResult Result) Solve(RulePriority fixedPriority)
+        {
+            var room = new Classroom(2, 1);
+            var a = Student("a", "甲");
+            a.Height = 150;
+            var b = Student("b", "乙");
+            b.Height = 180;
+            var students = new List<Student> { a, b };
+            room.Seats[0, 0].Student = b;
+            room.Seats[1, 0].Student = a;
+
+            var fixedRule = new SeatingRule(RuleType.FixedPosition, "固定甲")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"],
+                Priority = fixedPriority,
+                TargetRow = 1,
+                TargetColumn = 0
+            };
+            var heightSort = new SeatingRule(RuleType.HeightSort, "身高排序竞争")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = fixedPriority == RulePriority.Hard ? RulePriority.Medium : RulePriority.Hard
+            };
+            var solver = new SeatingSolver(room, students, [fixedRule, heightSort])
+            {
+                MaxSeconds = 1,
+                Strength = SolveStrength.Low,
+                Seed = 20261126
+            };
+            return (room, solver.Solve());
+        }
+
+        var soft = Solve(RulePriority.Low);
+        Assert(soft.Result.IsSuccess, "软固定不应阻止硬性身高排序满足：" + soft.Result.Message);
+        Assert(soft.Room.Seats[0, 0].Student?.Id == "a"
+            && soft.Room.Seats[1, 0].Student?.Id == "b",
+            "软固定学生仍被锁在目标座位，实际布局=" + FlattenLayout(soft.Room));
+
+        var hard = Solve(RulePriority.Hard);
+        Assert(hard.Result.IsSuccess, "硬固定与软排序竞争时仍应满足全部硬约束：" + hard.Result.Message);
+        Assert(hard.Room.Seats[1, 0].Student?.Id == "a"
+            && hard.Room.Seats[0, 0].Student?.Id == "b",
+            "硬固定学生在规则冲突时被移动，实际布局=" + FlattenLayout(hard.Room));
+    }
+
+    /// <summary>
+    /// 软前排规则不能进入硬约束初始化；硬前排规则即使与身高排序相反也必须先落位。
+    /// </summary>
+    private static void SoftMustBeFrontRowIsNotForcedByInitialization()
+    {
+        static Classroom Initialize(RulePriority frontPriority)
+        {
+            var room = new Classroom(2, 1);
+            var a = Student("a", "高个甲");
+            a.Height = 180;
+            var b = Student("b", "矮个乙");
+            b.Height = 150;
+            var front = new SeatingRule(RuleType.MustBeFrontRow, "甲坐第一排")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"],
+                Priority = frontPriority
+            };
+            front.SetParam(SeatingRule.ParamKeys.N, 1);
+            var heightSort = new SeatingRule(RuleType.HeightSort, "矮个在前")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Medium
+            };
+            var solver = new SeatingSolver(room, [a, b], [front, heightSort]) { Seed = 20261126 };
+            MethodInfo initialize = typeof(SeatingSolver).GetMethod("GreedyInitialization",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(initialize != null, "找不到求解器初始化入口");
+            initialize.Invoke(solver, null);
+            return room;
+        }
+
+        Classroom softInitial = Initialize(RulePriority.Low);
+        Assert(softInitial.Seats[0, 0].Student?.Id == "b"
+            && softInitial.Seats[1, 0].Student?.Id == "a",
+            "软前排规则在初始化阶段被当成硬约束，实际布局=" + FlattenLayout(softInitial));
+
+        Classroom hardInitial = Initialize(RulePriority.Hard);
+        Assert(hardInitial.Seats[0, 0].Student?.Id == "a"
+            && hardInitial.Seats[1, 0].Student?.Id == "b",
+            "硬前排规则未在初始化阶段满足，实际布局=" + FlattenLayout(hardInitial));
+
+        static (Classroom Room, SeatingResult Result) SolveFinal(RulePriority frontPriority,
+            bool conflictWithHardBack)
+        {
+            var room = new Classroom(2, 1);
+            var a = Student("a", "甲");
+            var b = Student("b", "乙");
+            var front = new SeatingRule(RuleType.MustBeFrontRow, "前排要求")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"],
+                Priority = frontPriority
+            };
+            front.SetParam(SeatingRule.ParamKeys.N, 1);
+            List<SeatingRule> rules = [front];
+            if (conflictWithHardBack)
+            {
+                var back = new SeatingRule(RuleType.MustBeBackRow, "硬性后排要求")
+                {
+                    StudentSelector = StudentSelectorType.Individual,
+                    StudentIds = ["a"],
+                    Priority = RulePriority.Hard
+                };
+                back.SetParam(SeatingRule.ParamKeys.N, 1);
+                rules.Add(back);
+            }
+            var solver = new SeatingSolver(room, [a, b], rules)
+            {
+                MaxSeconds = 1,
+                Strength = SolveStrength.Low,
+                Seed = 20261126
+            };
+            return (room, solver.Solve());
+        }
+
+        var softFinal = SolveFinal(RulePriority.Low, true);
+        Assert(softFinal.Result.IsSuccess && softFinal.Room.Seats[1, 0].Student?.Id == "a",
+            "软前排规则未让位于硬性后排规则，实际布局=" + FlattenLayout(softFinal.Room));
+
+        var hardFinal = SolveFinal(RulePriority.Hard, false);
+        Assert(hardFinal.Result.IsSuccess && hardFinal.Room.Seats[0, 0].Student?.Id == "a",
+            "硬前排规则最终未满足，实际布局=" + FlattenLayout(hardFinal.Room));
+    }
+
+    /// <summary>
+    /// 前后排均衡必须把当前布局算作一轮；一份后排历史可与当前前排互相抵消。
+    /// </summary>
+    private static void FrontBackBalanceIncludesCurrentLayout()
+    {
+        var room = new Classroom(2, 1);
+        var a = Student("a", "甲");
+        room.Seats[0, 0].Student = a;
+        var rule = new SeatingRule(RuleType.FrontBackBalance, "前后排各一轮")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            HistoryCompareCount = 1
+        };
+        rule.SetParam(SeatingRule.ParamKeys.N, 1);
+        rule.SetParam(SeatingRule.ParamKeys.MaxDiff, 0);
+        var engine = new RuleEngine(room, [a], [rule]);
+
+        Assert(!engine.EvaluateRule(rule) && engine.GetRulePenalty(rule) > 0,
+            "无历史时当前前排布局没有被评价，前后排次数差 1 应违规");
+
+        var history = new SeatingSnapshot { Name = "上一轮坐后排", Rows = 2, Columns = 1 };
+        history.Assignments.Add(Pair("a", 1, 0));
+        engine.SetHistorySnapshots([history]);
+        Assert(engine.EvaluateRule(rule) && engine.GetRulePenalty(rule) == 0,
+            "历史后排与当前前排应合计为一前一后并达到均衡");
+
+        room.Seats[0, 0].Student = null;
+        room.Seats[1, 0].Student = a;
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(rule) && engine.GetRulePenalty(rule) > 0,
+            "历史后排与当前后排应累计为两次后排，不能误判均衡");
+    }
+
+    /// <summary>
+    /// 小组干部规则必须按明确座位区域评价；交换干部后应能通过求解修复恢复满足。
+    /// </summary>
+    private static void GroupLeaderRequiredUsesSeatRange()
+    {
+        RuleTypeInfo info = RuleCatalog.Get(RuleType.GroupLeaderRequired);
+        Assert(info != null && info.Subject == RuleSubjectKind.SeatRange,
+            "GroupLeaderRequired 的主题元数据应为 SeatRange，编辑器才会显示区域选择器");
+
+        var room = new Classroom(2, 2);
+        var leaderA = Student("leader-a", "一组干部");
+        leaderA.Group = "一组";
+        leaderA.IsLeader = true;
+        var memberA = Student("member-a", "一组组员");
+        memberA.Group = "一组";
+        var leaderB = Student("leader-b", "二组干部");
+        leaderB.Group = "二组";
+        leaderB.IsLeader = true;
+        var memberB = Student("member-b", "二组组员");
+        memberB.Group = "二组";
+        List<Student> students = [leaderA, memberA, leaderB, memberB];
+        room.Seats[0, 0].Student = leaderA;
+        room.Seats[0, 1].Student = leaderB;
+        room.Seats[1, 0].Student = memberA;
+        room.Seats[1, 1].Student = memberB;
+
+        var rule = new SeatingRule(RuleType.GroupLeaderRequired, "第一排每组有干部")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Hard,
+            SeatRange = SeatRangeType.SingleRow,
+            SeatRangeValue = "1"
+        };
+        rule.SetParam(SeatingRule.ParamKeys.N, 1);
+        var engine = new RuleEngine(room, students, [rule]);
+        Assert(engine.EvaluateRule(rule), "两组干部都在第一排时应满足区域干部规则");
+
+        // 一组干部与一组组员交换：第一排仍有二组干部，但一组只剩非干部。
+        (room.Seats[0, 0].Student, room.Seats[1, 0].Student) =
+            (room.Seats[1, 0].Student, room.Seats[0, 0].Student);
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(rule) && engine.GetRulePenalty(rule) > 0,
+            "一组干部离开第一排后，区域干部规则仍误报满足");
+
+        var solver = new SeatingSolver(room, students, [rule])
+        {
+            MaxSeconds = 1,
+            Strength = SolveStrength.Low,
+            Seed = 20261126
+        };
+        Assert(RepairCurrentLayout(solver, 0), "求解器没有通过交换座位修复区域干部缺口");
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(rule), "修复后第一排仍存在有组员但无干部的区域小组");
+    }
+
+    /// <summary>
+    /// 配置两轮历史时，第二轮的后排记录也必须参与补偿判断，不能只读 snapshots[0]。
+    /// </summary>
+    private static void RowCompensationUsesAllConfiguredHistory()
+    {
+        var room = new Classroom(2, 1);
+        var a = Student("a", "甲");
+        room.Seats[1, 0].Student = a;
+        var latest = new SeatingSnapshot { Name = "最近一轮在前排", Rows = 2, Columns = 1 };
+        latest.Assignments.Add(Pair("a", 0, 0));
+        var older = new SeatingSnapshot { Name = "上一轮在后排", Rows = 2, Columns = 1 };
+        older.Assignments.Add(Pair("a", 1, 0));
+
+        var rule = new SeatingRule(RuleType.RowCompensation, "综合两轮后排补偿")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            HistoryCompareCount = 2
+        };
+        rule.SetParam(SeatingRule.ParamKeys.N, 1);
+        var engine = new RuleEngine(room, [a], [rule]);
+        engine.SetHistorySnapshots([latest]);
+        Assert(engine.EvaluateRule(rule), "最近一轮在前排时不应要求后排补偿");
+
+        engine.SetHistorySnapshots([latest, older]);
+        Assert(!engine.EvaluateRule(rule),
+            "第二轮历史中学生坐过后排，当前仍坐后排时必须判为未补偿");
+
+        room.Seats[1, 0].Student = null;
+        room.Seats[0, 0].Student = a;
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(rule), "当前已前移到第一排，应满足第二轮历史的后排补偿");
+    }
+
+    /// <summary>
+    /// 直接检查实际预设对象（RulePresets 已链接到回归项目），避免依赖源码路径与正则文本匹配。
+    /// </summary>
+    private static void AreaRotationPresetHasCompleteParams()
+    {
+        RulePreset preset = RulePresets.All().Find(p => p.Name == "区域轮换");
+        Assert(preset != null, "缺少区域轮换预设");
+        SeatingRule area = preset.Rules.Find(r => r.RuleType == RuleType.NotSameAreaAsPrev);
+        Assert(area != null, "区域轮换预设缺少历史区域规则");
+        Assert(area.GetParamInt(SeatingRule.ParamKeys.Distance, 0) == 3,
+            "区域轮换预设应包含区域半径 Distance=3 的历史区域规则");
+        Assert(area.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2,
+            "区域轮换预设的区域规则应对比最近 2 轮");
+        SeatingRule edge = preset.Rules.Find(r => r.RuleType == RuleType.NotSameEdgeAsPrev);
+        Assert(edge != null && edge.GetParamString(SeatingRule.ParamKeys.Edges, "") == "四条边",
+            "区域轮换预设应包含四条边的连续坐边规则");
+        SeatingRule rowComp = preset.Rules.Find(r => r.RuleType == RuleType.RowCompensation);
+        Assert(rowComp != null && rowComp.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 3,
+            "区域轮换预设的后排补偿应统计最近 3 轮");
+    }
+
+    private static void DisciplinePresetUsesUnifiedConsecutiveRule()
+    {
+        // 旧的“连续坐最后一排/第一排”与通用“座位范围连续次数上限”重复，目录不再暴露。
+        Assert(RuleCatalog.Get(RuleType.NotBackRowConsecutive) == null
+            && RuleCatalog.Get(RuleType.NotFrontRowConsecutive) == null,
+            "重复的旧连续后排/前排规则已隐藏但目录仍返回条目");
+        List<RuleType> historyTypes = RuleCatalog.ByCategory(RuleCatalog.CatHistory)
+            .Select(i => i.Type).ToList();
+        Assert(!historyTypes.Contains(RuleType.NotBackRowConsecutive)
+            && !historyTypes.Contains(RuleType.NotFrontRowConsecutive)
+            && historyTypes.Contains(RuleType.NotConsecutiveInSeatRange),
+            "历史分类仍列出重复的连续后排/前排规则或缺少通用座位范围连续规则");
+
+        RuleTypeInfo info = RuleCatalog.Get(RuleType.NotConsecutiveInSeatRange);
+        Assert(info != null && info.Help.Contains("最后一排") && info.Help.Contains("第一排"),
+            "通用连续次数的说明应提示可用于最后一排/第一排");
+
+        RulePreset preset = RulePresets.All().Find(p => p.Name == "纪律优先");
+        Assert(preset != null, "缺少纪律优先预设");
+        SeatingRule consecutive = preset.Rules.Find(r => r.RuleType == RuleType.NotConsecutiveInSeatRange);
+        Assert(consecutive != null, "纪律优先预设缺少通用座位范围连续规则");
+        Assert(consecutive.SeatRange == SeatRangeType.BackRows && consecutive.SeatRangeValue == "1",
+            "纪律优先预设应把连续上限定位到最后一排（后1排）");
+        Assert(consecutive.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2,
+            "纪律优先预设的连续上限必须写入 Count=2");
+    }
+
+    private static void PresetRulesSeedCatalogDefaults()
+    {
+        List<RulePreset> presets = RulePresets.All();
+        Assert(presets.Count >= 5, "内置规则预设不完整");
+        foreach (RulePreset preset in presets)
+        {
+            Assert(preset.Rules.Count > 0, "预设缺少规则：" + preset.Name);
+            foreach (SeatingRule rule in preset.Rules)
+            {
+                RuleTypeInfo info = RuleCatalog.Get(rule.RuleType);
+                Assert(info != null, "预设使用了已移除的规则类型：" + rule.RuleType);
+                foreach (RuleParamSpec spec in info.Params)
+                    Assert(rule.HasParam(spec.Key),
+                        "预设“" + preset.Name + "”的规则“" + rule.Name + "”缺少目录默认参数 " + spec.Key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 旧文件里的“连续坐最后一排/第一排”规则加载时要合并成通用的座位范围连续规则：
+    /// 保留原上限次数，座位范围对应到后1排/前1排，并按同样的连续语义评价。
+    /// </summary>
+    private static void LegacyConsecutiveRulesMigrateToSeatRange()
+    {
+        foreach (RuleType type in new[] { RuleType.NotBackRowConsecutive, RuleType.NotFrontRowConsecutive })
+        {
+            var legacy = new SeatingRule
+            {
+                RuleType = type,
+                Name = "旧连续次数规则",
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"]
+            };
+            legacy.Parameters.Clear();
+            legacy.SetParam(SeatingRule.ParamKeys.Count, 2);
+            var cls = new ClassGroup();
+            cls.Students.Add(Student("a", "甲"));
+            cls.Rules.Add(legacy);
+            string path = TempFile("legacy-consecutive-" + type + ".seat");
+            ClassFileService.Save(cls, path);
+            SeatingRule loaded = ClassFileService.Load(path).Rules.Single();
+            Assert(loaded.RuleType == RuleType.NotConsecutiveInSeatRange,
+                type + " 旧类型未合并为通用座位范围连续规则");
+            Assert(loaded.SeatRange == (type == RuleType.NotBackRowConsecutive
+                ? SeatRangeType.BackRows : SeatRangeType.FrontRows)
+                && loaded.SeatRangeValue == "1", type + " 迁移后座位范围未对应到最后/第一排");
+            Assert(loaded.GetParamInt(SeatingRule.ParamKeys.Count, -1) == 2,
+                type + " 的旧 Count=2 加载后未保留为连续次数上限 2");
+            Assert(!loaded.HasParam(SeatingRule.ParamKeys.N), type + " 迁移后仍残留旧 N 参数");
+
+            int targetRow = type == RuleType.NotBackRowConsecutive ? 1 : 0;
+            var room = new Classroom(2, 1);
+            var a = Student("a", "甲");
+            room.Seats[targetRow, 0].Student = a;
+            var first = new SeatingSnapshot { Rows = 2, Columns = 1 };
+            first.Assignments.Add(Pair("a", targetRow, 0));
+            var second = new SeatingSnapshot { Rows = 2, Columns = 1 };
+            second.Assignments.Add(Pair("a", targetRow, 0));
+            var engine = new RuleEngine(room, [a], [loaded]);
+            engine.SetHistorySnapshots([first, second]);
+            Assert(!engine.EvaluateRule(loaded),
+                type + " 当前加两轮历史已连续三次，超过上限 2 应违规");
+            engine.SetHistorySnapshots([first]);
+            Assert(engine.EvaluateRule(loaded),
+                type + " 当前加一轮历史仅连续两次，上限 2 应允许");
+        }
+
+        // 只设置了旧 N 参数的规则（没有旧 Count）同样要按 N 保留上限。
+        var explicitN = new SeatingRule(RuleType.NotFrontRowConsecutive, "旧N=3")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"]
+        };
+        explicitN.SetParam(SeatingRule.ParamKeys.N, 3);
+        RuleDefaults.Apply(explicitN);
+        Assert(explicitN.RuleType == RuleType.NotConsecutiveInSeatRange
+            && explicitN.SeatRange == SeatRangeType.FrontRows
+            && explicitN.GetParamInt(SeatingRule.ParamKeys.Count, -1) == 3,
+            "旧 N 上限未在合并迁移中保留");
+    }
+
+    /// <summary>
+    /// 硬 AND 中的固定条件必须锁死；硬 OR 中的固定条件只是可选分支，不能限制学生移动。
+    /// </summary>
+    private static void HardAndFixedPositionLocksButHardOrDoesNot()
+    {
+        static (Classroom Room, SeatingResult Result, SeatingRule Root,
+            SeatingRule FixedChild, SeatingRule RowChild) Solve(CompositeOperator op)
+        {
+            var room = new Classroom(2, 1);
+            var a = Student("a", "矮个甲");
+            a.Height = 150;
+            var b = Student("b", "高个乙");
+            b.Height = 180;
+            var fixedChild = new SeatingRule(RuleType.FixedPosition, "甲固定后排")
+            {
+                Id = "fixed-child",
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"],
+                Usage = RuleUsage.SubRuleOnly,
+                Priority = RulePriority.Hard,
+                TargetRow = 1,
+                TargetColumn = 0
+            };
+            bool isAnd = op == CompositeOperator.And;
+            var rowChild = new SeatingRule(isAnd ? RuleType.MustBeFrontRow : RuleType.MustBeBackRow,
+                isAnd ? "乙坐前排" : "乙坐后排")
+            {
+                Id = "row-child",
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["b"],
+                Usage = RuleUsage.SubRuleOnly,
+                Priority = RulePriority.Hard
+            };
+            rowChild.SetParam(SeatingRule.ParamKeys.N, 1);
+            var root = new SeatingRule(isAnd ? RuleType.CompositeAnd : RuleType.CompositeOr, "硬性组合")
+            {
+                Id = "hard-root",
+                IsComposite = true,
+                CompositeOp = op,
+                Priority = RulePriority.Hard,
+                ChildRuleIds = [fixedChild.Id, rowChild.Id]
+            };
+            var heightSort = new SeatingRule(RuleType.HeightSort, "矮个优先")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Medium
+            };
+            var solver = new SeatingSolver(room, [a, b], [fixedChild, rowChild, root, heightSort])
+            {
+                MaxSeconds = 1,
+                Strength = SolveStrength.Low,
+                Seed = 20261126
+            };
+            return (room, solver.Solve(), root, fixedChild, rowChild);
+        }
+
+        var andCase = Solve(CompositeOperator.And);
+        Assert(andCase.Result.IsSuccess && andCase.Room.Seats[1, 0].Student?.Id == "a"
+            && andCase.Room.Seats[0, 0].Student?.Id == "b",
+            "硬 AND 中的固定座位未锁死，实际布局=" + FlattenLayout(andCase.Room));
+        Assert(new RuleEngine(andCase.Room, [Student("a", "甲"), Student("b", "乙")],
+            [andCase.FixedChild, andCase.RowChild, andCase.Root]).EvaluateRule(andCase.Root),
+            "硬 AND 固定分支最终未满足");
+
+        var orCase = Solve(CompositeOperator.Or);
+        Assert(orCase.Result.IsSuccess && orCase.Room.Seats[0, 0].Student?.Id == "a"
+            && orCase.Room.Seats[1, 0].Student?.Id == "b",
+            "硬 OR 中的可选固定条件仍锁死学生，实际布局=" + FlattenLayout(orCase.Room));
+        Assert(new RuleEngine(orCase.Room, [Student("a", "甲"), Student("b", "乙")],
+            [orCase.FixedChild, orCase.RowChild, orCase.Root]).EvaluateRule(orCase.Root),
+            "硬 OR 应通过乙坐后排分支满足");
+    }
+
+    private static void IncrementalEvaluationMatchesFullAfterRandomMoves()
+    {
+        var room = new Classroom(4, 4);
+        room.Seats[3, 3].IsActive = false;
+        List<Student> students = [];
+        for (int i = 0; i < 12; i++)
+        {
+            Student student = Student("s" + i, "学生" + i);
+            student.Vision = 4.2 + (i % 6) * 0.15;
+            student.Height = 150 + (i % 5) * 7;
+            student.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            student.Group = "组" + (i % 3);
+            student.IsLeader = i % 4 == 0;
+            student.Grade = 60 + (i % 7) * 6;
+            students.Add(student);
+        }
+        List<Seat> initialSeats = room.GetActiveSeats();
+        for (int i = 0; i < students.Count; i++) initialSeats[i].Student = students[i];
+        List<SeatingSnapshot> history = [SeatingSnapshot.FromClassroom(room, "初始布局", SnapshotType.Manual)];
+
+        var fixedRule = new SeatingRule(RuleType.FixedPosition, "固定甲")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["s0"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        var sortChild = new SeatingRule(RuleType.VisionPriority, "组合内视力排序")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.High
+        };
+        var pairChild = new SeatingRule(RuleType.SameRowRequired, "组合内同排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["s1", "s2"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.High
+        };
+        var composite = new SeatingRule(RuleType.CompositeAnd, "排序与同排组合")
+        {
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [sortChild.Id, pairChild.Id],
+            Priority = RulePriority.High
+        };
+        var reverseVision = new SeatingRule(RuleType.VisionPriorityReversed, "反向视力")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        var heightAsc = new SeatingRule(RuleType.HeightSort, "身高升序")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        var heightDesc = new SeatingRule(RuleType.HeightSort, "身高降序")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low
+        };
+        heightDesc.SetParam(SeatingRule.ParamKeys.Direction, "降序");
+        var genderMix = new SeatingRule(RuleType.GenderMix, "男女同桌")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low
+        };
+        var groupMix = new SeatingRule(RuleType.GroupMix, "小组分散")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low
+        };
+        groupMix.SetParam(SeatingRule.ParamKeys.Distance, "2");
+        var occlusion = new SeatingRule(RuleType.AvoidOcclusion, "避免遮挡")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        occlusion.SetParam(SeatingRule.ParamKeys.MaxHeightGap, "10");
+        var historyRule = new SeatingRule(RuleType.NotSameSeatAsPrev, "不重复历史座位")
+        {
+            StudentSelector = StudentSelectorType.All,
+            HistoryCompareCount = 2,
+            Priority = RulePriority.Low
+        };
+        List<SeatingRule> rules =
+            [fixedRule, sortChild, pairChild, composite, reverseVision, heightAsc, heightDesc,
+                genderMix, groupMix, occlusion, historyRule];
+        var engine = new RuleEngine(room, students, rules)
+        {
+            VerifyIncremental = true
+        };
+        engine.SetHistorySnapshots(history);
+        AssertObjectiveMatchesFull(engine, room, students, rules, history, "首次全量");
+        Assert(engine.FullEvaluationCount == 1 && engine.IncrementalEvaluationCount == 0,
+            "首次评价应记为全量");
+
+        Random random = new(20261126);
+        for (int step = 0; step < 60; step++)
+        {
+            List<Seat> occupied = room.GetActiveSeats().Where(seat => seat.Student != null).ToList();
+            if (step % 7 == 6 && occupied.Count >= 2)
+            {
+                int start = random.Next(occupied.Count - 1);
+                int end = Math.Min(occupied.Count - 1, start + random.Next(1, 4));
+                Student[] original = new Student[end - start + 1];
+                for (int i = start; i <= end; i++) original[i - start] = occupied[i].Student;
+                for (int i = end; i > start; i--) occupied[i].Student = occupied[i - 1].Student;
+                occupied[start].Student = original[^1];
+                engine.NotifySeatChange(occupied.Skip(start).Take(end - start + 1).ToArray());
+                AssertObjectiveMatchesFull(engine, room, students, rules, history, "区段旋转-" + step);
+                for (int i = start; i <= end; i++) occupied[i].Student = original[i - start];
+                engine.NotifySeatChange(occupied.Skip(start).Take(end - start + 1).ToArray());
+                AssertObjectiveMatchesFull(engine, room, students, rules, history, "旋转回滚-" + step);
+            }
+            else if (step % 5 == 4)
+            {
+                List<Seat> empty = room.GetActiveSeats().Where(seat => seat.Student == null).ToList();
+                if (occupied.Count > 0 && empty.Count > 0)
+                {
+                    Seat from = occupied[random.Next(occupied.Count)];
+                    Seat to = empty[random.Next(empty.Count)];
+                    (from.Student, to.Student) = (to.Student, from.Student);
+                    engine.NotifySeatChange(from, to);
+                    AssertObjectiveMatchesFull(engine, room, students, rules, history, "移动空座-" + step);
+                }
+            }
+            else if (step % 3 == 2 && occupied.Count >= 3)
+            {
+                Seat a = occupied[random.Next(occupied.Count)];
+                Seat b = occupied[random.Next(occupied.Count)];
+                Seat c = occupied[random.Next(occupied.Count)];
+                if (a != b && b != c && a != c)
+                {
+                    Student sa = a.Student, sb = b.Student, sc = c.Student;
+                    a.Student = sc; b.Student = sa; c.Student = sb;
+                    engine.NotifySeatChange(a, b, c);
+                    AssertObjectiveMatchesFull(engine, room, students, rules, history, "三循环-" + step);
+                }
+            }
+            else if (occupied.Count >= 2)
+            {
+                Seat a = occupied[random.Next(occupied.Count)];
+                Seat b = occupied[random.Next(occupied.Count)];
+                if (a != b)
+                {
+                    (a.Student, b.Student) = (b.Student, a.Student);
+                    engine.NotifySeatChange(a, b);
+                    AssertObjectiveMatchesFull(engine, room, students, rules, history, "随机交换-" + step);
+                }
+            }
+            Assert(engine.EvaluationCount == engine.FullEvaluationCount + engine.IncrementalEvaluationCount,
+                "评价统计口径不一致");
+        }
+        Seat removedSeat = room.GetActiveSeats().First(seat => seat.Student != null);
+        Student removedStudent = removedSeat.Student;
+        removedSeat.Student = null;
+        engine.NotifySeatChange(removedSeat);
+        AssertObjectiveMatchesFull(engine, room, students, rules, history, "学生移到空座集合");
+        removedSeat.Student = removedStudent;
+        engine.NotifySeatChange(removedSeat);
+        AssertObjectiveMatchesFull(engine, room, students, rules, history, "学生从空座集合恢复");
+
+        Assert(engine.IncrementalEvaluationCount > 0, "随机座位变化未产生增量评价");
+        Assert(engine.LastVerificationError == null, "增量自校验失败：" + engine.LastVerificationError);
+        Assert(room.Seats[3, 3].Student == null, "停用座位被随机操作误用");
+    }
+
+    private static void CompositeHistoryIncrementalAndFallback()
+    {
+        var room = new Classroom(3, 3);
+        List<Student> students =
+        [
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")
+        ];
+        for (int i = 0; i < students.Count; i++)
+        {
+            students[i].Vision = 4.4 + i * 0.2;
+            students[i].Height = 150 + i * 8;
+            room.Seats[i / 3, i % 3].Student = students[i];
+        }
+        var sort = new SeatingRule(RuleType.HeightSort, "历史组合排序")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Usage = RuleUsage.SubRuleOnly
+        };
+        var history = new SeatingRule(RuleType.NotSameSeatAsPrev, "历史组合换座")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Usage = RuleUsage.SubRuleOnly,
+            HistoryCompareCount = 2
+        };
+        var root = new SeatingRule(RuleType.CompositeAnd, "历史与排序组合")
+        {
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [sort.Id, history.Id],
+            Priority = RulePriority.High
+        };
+        List<SeatingRule> rules = [sort, history, root];
+        List<SeatingSnapshot> snapshots = [];
+        var engine = new RuleEngine(room, students, rules) { VerifyIncremental = true };
+        engine.SetHistorySnapshots(snapshots);
+        AssertObjectiveMatchesFull(engine, room, students, rules, snapshots, "零历史");
+
+        snapshots = [SeatingSnapshot.FromClassroom(room, "历史一", SnapshotType.Manual)];
+        engine.SetHistorySnapshots(snapshots);
+        AssertObjectiveMatchesFull(engine, room, students, rules, snapshots, "一份历史");
+        (room.Seats[0, 0].Student, room.Seats[0, 1].Student) =
+            (room.Seats[0, 1].Student, room.Seats[0, 0].Student);
+        engine.NotifySeatChange(room.Seats[0, 0], room.Seats[0, 1]);
+        AssertObjectiveMatchesFull(engine, room, students, rules, snapshots, "一份历史交换");
+
+        var second = SeatingSnapshot.FromClassroom(room, "历史二", SnapshotType.Manual);
+        snapshots = [snapshots[0], second];
+        engine.SetHistorySnapshots(snapshots);
+        AssertObjectiveMatchesFull(engine, room, students, rules, snapshots, "多历史");
+        (room.Seats[1, 0].Student, room.Seats[1, 1].Student) =
+            (room.Seats[1, 1].Student, room.Seats[1, 0].Student);
+        engine.NotifySeatChange(room.Seats[1, 0], room.Seats[1, 1]);
+        AssertObjectiveMatchesFull(engine, room, students, rules, snapshots, "多历史三循环前");
+
+        Seat cycleA = room.Seats[0, 0], cycleB = room.Seats[0, 1], cycleC = room.Seats[0, 2];
+        Student sa = cycleA.Student, sb = cycleB.Student, sc = cycleC.Student;
+        cycleA.Student = sc; cycleB.Student = sa; cycleC.Student = sb;
+        engine.NotifySeatChange(cycleA, cycleB, cycleC);
+        AssertObjectiveMatchesFull(engine, room, students, rules, snapshots, "多历史三循环");
+
+        var valid = new SeatingRule(RuleType.MustBeFrontRow, "有效前排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"]
+        };
+        valid.SetParam(SeatingRule.ParamKeys.N, "1");
+        var missingRoot = new SeatingRule(RuleType.CompositeAnd, "缺失子规则")
+        {
+            IsComposite = true,
+            ChildRuleIds = [valid.Id, "missing-child"]
+        };
+        List<SeatingRule> missingRules = [valid, missingRoot];
+        var missingEngine = new RuleEngine(room, students, missingRules) { VerifyIncremental = true };
+        AssertObjectiveMatchesFull(missingEngine, room, students, missingRules, snapshots, "缺失子规则首次");
+        (room.Seats[2, 0].Student, room.Seats[2, 1].Student) =
+            (room.Seats[2, 1].Student, room.Seats[2, 0].Student);
+        missingEngine.NotifySeatChange(room.Seats[2, 0], room.Seats[2, 1]);
+        AssertObjectiveMatchesFull(missingEngine, room, students, missingRules, snapshots, "缺失子规则变化");
+        Assert(missingEngine.IncrementalEvaluationCount == 0, "缺失子规则未回退全量");
+
+        var unknown = new SeatingRule(RuleType.Custom, "未知规则")
+        {
+            TypeUnknown = true,
+            StudentSelector = StudentSelectorType.All
+        };
+        var unknownRoot = new SeatingRule(RuleType.CompositeOr, "未知子规则")
+        {
+            IsComposite = true,
+            ChildRuleIds = [unknown.Id, valid.Id]
+        };
+        List<SeatingRule> unknownRules = [unknown, valid, unknownRoot];
+        var unknownEngine = new RuleEngine(room, students, unknownRules) { VerifyIncremental = true };
+        AssertObjectiveMatchesFull(unknownEngine, room, students, unknownRules, snapshots, "未知规则首次");
+        unknownEngine.NotifySeatChange(room.Seats[2, 0], room.Seats[2, 1]);
+        AssertObjectiveMatchesFull(unknownEngine, room, students, unknownRules, snapshots, "未知规则变化");
+        Assert(unknownEngine.IncrementalEvaluationCount == 0, "未知规则未回退全量");
+
+        var cycleRootA = new SeatingRule(RuleType.CompositeAnd, "环A")
+        {
+            Id = "cycle-a", IsComposite = true, ChildRuleIds = ["cycle-b"]
+        };
+        var cycleRootB = new SeatingRule(RuleType.CompositeOr, "环B")
+        {
+            Id = "cycle-b", IsComposite = true, ChildRuleIds = ["cycle-a"]
+        };
+        List<SeatingRule> cycleRules = [cycleRootA, cycleRootB, valid];
+        var cycleEngine = new RuleEngine(room, students, cycleRules) { VerifyIncremental = true };
+        AssertObjectiveMatchesFull(cycleEngine, room, students, cycleRules, snapshots, "环路首次");
+        cycleEngine.NotifySeatChange(room.Seats[2, 0], room.Seats[2, 1]);
+        AssertObjectiveMatchesFull(cycleEngine, room, students, cycleRules, snapshots, "环路变化");
+        Assert(cycleEngine.IncrementalEvaluationCount == 0, "环路规则未回退全量");
+    }
+
+    private static void HardFeasibleBestCannotDegrade()
+    {
+        var room = new Classroom(2, 1);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        List<Student> students = [a, b];
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 0].Student = b;
+        var hard = new SeatingRule(RuleType.FixedPosition, "甲固定前排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        var solver = new SeatingSolver(room, students, [hard]) { Seed = 20261126 };
+        double[] penalties = new double[RuleEngine.PriorityLevelCount];
+        int[] violations = new int[RuleEngine.PriorityLevelCount];
+        double[] deviations = new double[RuleEngine.PriorityLevelCount];
+        double[] worst = new double[RuleEngine.PriorityLevelCount];
+        new RuleEngine(room, students, [hard]).FastEvaluateByPriority(penalties, violations, deviations, worst);
+        Assert(violations[0] == 0, "测试构造的初始最佳解应满足 Hard");
+
+        SetSolverArray(solver, "_curPenalties", penalties);
+        SetSolverArray(solver, "_curViolations", violations);
+        SetSolverArray(solver, "_curDeviationSums", deviations);
+        SetSolverArray(solver, "_curWorstDeviations", worst);
+        SetSolverArray(solver, "_bestPenalties", penalties);
+        SetSolverArray(solver, "_bestViolations", violations);
+        SetSolverArray(solver, "_bestDeviationSums", deviations);
+        SetSolverArray(solver, "_bestWorstDeviations", worst);
+        MethodInfo save = typeof(SeatingSolver).GetMethod("SaveAssignment", BindingFlags.Instance | BindingFlags.NonPublic);
+        StudentSeatPair[] best = (StudentSeatPair[])save.Invoke(solver, null);
+
+        (room.Seats[0, 0].Student, room.Seats[1, 0].Student) =
+            (room.Seats[1, 0].Student, room.Seats[0, 0].Student);
+        MethodInfo tryAccept = typeof(SeatingSolver).GetMethod("TryAccept", BindingFlags.Instance | BindingFlags.NonPublic);
+        object[] arguments = [1.0, best, 0];
+        bool accepted = (bool)tryAccept.Invoke(solver, arguments);
+        Assert(!accepted, "已有 Hard=0 最佳解时接受了 Hard>0 候选");
+        best = (StudentSeatPair[])arguments[1];
+        Assert(best.Any(pair => pair.StudentId == "a" && pair.Row == 0 && pair.Column == 0),
+            "拒绝退化候选后最佳快照被破坏");
+    }
+
+    private static void WorstDeviationObjectiveAndTieBreak()
+    {
+        var room = new Classroom(3, 1);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        room.Seats[2, 0].Student = a;
+        room.Seats[1, 0].Student = b;
+        room.Seats[0, 0].Student = c;
+        var frontA = new SeatingRule(RuleType.MustBeFrontRow, "甲前排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.High
+        };
+        frontA.SetParam(SeatingRule.ParamKeys.N, "1");
+        var frontB = new SeatingRule(RuleType.MustBeFrontRow, "乙前排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["b"],
+            Priority = RulePriority.High
+        };
+        frontB.SetParam(SeatingRule.ParamKeys.N, "1");
+        ObjectiveVector objective = new RuleEngine(room, [a, b, c], [frontA, frontB]).EvaluateObjective();
+        ObjectiveLevelSummary high = objective[RulePriority.High];
+        Assert(high.UnmetCount == 2 && Math.Abs(high.DeviationSum - 1.0) < 1e-9
+            && Math.Abs(high.WorstDeviation - 2.0 / 3.0) < 1e-9,
+            "目标向量未按归一化偏差聚合最坏值：" + high.DeviationSum + "/" + high.WorstDeviation);
+
+        MethodInfo compare = typeof(SeatingSolver).GetMethod("CompareScoreWithSoftTiebreak", BindingFlags.Static | BindingFlags.NonPublic);
+        int[] leftViolations = [0, 1, 0, 0];
+        int[] rightViolations = [0, 1, 0, 0];
+        double[] leftSums = [0, 1, 0, 0];
+        double[] rightSums = [0, 1, 0, 0];
+        double[] leftWorst = [0, 0.5, 0, 0];
+        double[] rightWorst = [0, 2.0 / 3.0, 0, 0];
+        int result = (int)compare.Invoke(null,
+            [leftViolations, leftSums, leftWorst, rightViolations, rightSums, rightWorst]);
+        Assert(result < 0, "同未满足数和偏差和时，求解器未用 WorstDeviation 决胜");
+    }
+
+    private static void SolverProgressStages()
+    {
+        var room = new Classroom(3, 2);
+        List<Student> students = [];
+        for (int i = 0; i < 6; i++)
+        {
+            var student = Student("p" + i, "进度" + i);
+            student.Vision = 4.0 + i * 0.1;
+            student.Height = 180 - i * 5;
+            students.Add(student);
+        }
+        List<SeatingRule> rules =
+        [
+            new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium },
+            new(RuleType.HeightSort, "身高") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low }
+        ];
+        var progress = new RecordingProgress();
+        var solver = new SeatingSolver(room, students, rules)
+        {
+            MaxSeconds = 1,
+            Strength = SolveStrength.Low,
+            Seed = 20261126,
+            Progress = progress
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.Evaluations > 0, "进度测试未产生候选评价");
+        Assert(progress.Items.Any(p => p.Stage == "初始化")
+            && progress.Items.Any(p => p.Stage == "退火")
+            && progress.Items.Any(p => p.Stage == "修复")
+            && progress.Items.Any(p => p.Stage == "完成"),
+            "进度报告缺少初始化、退火、修复或完成阶段");
+        Assert(progress.Items[^1].Stage == "完成", "完成进度不是最后一条");
+        for (int i = 1; i < progress.Items.Count; i++)
+        {
+            SolveProgress previous = progress.Items[i - 1];
+            SolveProgress current = progress.Items[i];
+            Assert(current.Evaluations >= previous.Evaluations
+                && current.ElapsedMilliseconds >= previous.ElapsedMilliseconds,
+                "进度评价数或耗时发生倒退");
+            if (previous.Stage == current.Stage)
+                Assert(current.ElapsedMilliseconds - previous.ElapsedMilliseconds >= 140,
+                    "同一阶段进度报告频率高于约150ms节流阈值");
+        }
+    }
+
+    private static SeatingRule NotAtSeat(string studentId, int column)
+    {
+        return new SeatingRule(RuleType.NotFixedPosition, "禁止座位" + studentId)
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [studentId],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = column
+        };
+    }
+
+    private static void HardRangeAugmentingMatchFeasible()
+    {
+        var room = new Classroom(1, 3);
+        var a = Student("a", "甲"); a.Vision = 4.0;
+        var b = Student("b", "乙"); b.Vision = 4.1;
+        var c = Student("c", "丙"); c.Vision = 4.2;
+        List<Student> students = [a, b, c];
+        // 三人的域都为两个座位；按偏好落座后必须为丙增广改派甲，不能静默放宽 Hard。
+        List<SeatingRule> rules = [NotAtSeat("a", 2), NotAtSeat("b", 1), NotAtSeat("c", 1)];
+        var solver = new SeatingSolver(room, students, rules)
+        {
+            Strength = SolveStrength.Low, MaxSeconds = 1, Seed = 20261126
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "可行 Hard 允许域增广匹配失败：" + result.Message);
+        Assert(room.Seats[0, 2].Student?.Id != "a", "甲被错误放到禁止座位");
+        Assert(room.Seats[0, 1].Student?.Id is not ("b" or "c"), "乙/丙被错误放到禁止座位");
+        var engine = new RuleEngine(room, students, rules);
+        Assert(rules.All(engine.EvaluateRule), "最终布局破坏 Hard 允许域");
+    }
+
+    private static void HardRangeAugmentingMatchDiagnostic()
+    {
+        var room = new Classroom(1, 2);
+        List<Student> students = [Student("a", "甲"), Student("b", "乙")];
+        var fixedA = new SeatingRule(RuleType.FixedPosition, "甲固定")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+        };
+        var fixedB = new SeatingRule(RuleType.FixedPosition, "乙固定")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["b"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+        };
+        var solver = new SeatingSolver(room, students, [fixedA, fixedB]) { Seed = 20261126 };
+        SeatingResult result = solver.Solve();
+        Assert(!result.IsSuccess, "同一 Hard 允许座位被两名学生争用时不应报告成功");
+        Assert(result.PreflightMessages.Any(message => message.Contains("Hard允许座位增广匹配失败")
+            && message.Contains("甲") && message.Contains("允许座位")), "匹配失败缺少学生和允许域诊断");
+        var placed = room.GetActiveSeats().Where(seat => seat.Student != null).Select(seat => seat.Student.Id).ToList();
+        Assert(placed.Count == 2 && placed.Distinct().Count() == 2, "诊断回退布局仍应完整且不重复落座");
+    }
+
+    private static void RuleAwareCandidatesKeepHardAndCache()
+    {
+        var room = new Classroom(3, 4);
+        List<Student> students = [];
+        for (int i = 0; i < 10; i++)
+        {
+            var student = Student("s" + i, "学生" + i);
+            student.Vision = 4.2 + (i % 5) * 0.15;
+            student.Height = 150 + (i * 7) % 35;
+            student.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            students.Add(student);
+        }
+        var front = new SeatingRule(RuleType.MustBeFrontRow, "甲前排")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["s0"],
+            Priority = RulePriority.Hard
+        };
+        front.SetParam(SeatingRule.ParamKeys.N, "1");
+        var back = new SeatingRule(RuleType.MustBeBackRow, "乙后排")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["s1"],
+            Priority = RulePriority.Hard
+        };
+        back.SetParam(SeatingRule.ParamKeys.N, "1");
+        var height = new SeatingRule(RuleType.HeightSort, "身高排序")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        var solver = new SeatingSolver(room, students, [front, back, height])
+        {
+            Strength = SolveStrength.Low, MaxSeconds = 1, Seed = 20261126,
+            VerifyIncremental = true
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "规则感知搜索破坏 Hard：" + result.Message);
+        Assert(room.Seats[0, 0].Student?.Id == "s0" || room.Seats[0, 1].Student?.Id == "s0"
+            || room.Seats[0, 2].Student?.Id == "s0" || room.Seats[0, 3].Student?.Id == "s0",
+            "Hard 前排学生被候选移动出允许域");
+        Assert(room.Seats[2, 0].Student?.Id == "s1" || room.Seats[2, 1].Student?.Id == "s1"
+            || room.Seats[2, 2].Student?.Id == "s1" || room.Seats[2, 3].Student?.Id == "s1",
+            "Hard 后排学生被候选移动出允许域");
+        Assert(solver.LastVerificationError == null, "规则感知候选增量结果不一致：" + solver.LastVerificationError);
+        Assert(result.IncrementalEvaluations > 0, "候选搜索未复用增量缓存");
+    }
+
+    private static void HighKeepsBalancedPrefix()
+    {
+        static (Classroom Room, SeatingResult Result, SeatingSolver Solver) Run(SolveStrength strength)
+        {
+            var room = new Classroom(3, 4);
+            List<Student> students = [];
+            int[] heights = { 178, 151, 166, 158, 181, 154, 169, 163 };
+            for (int i = 0; i < 8; i++)
+            {
+                var student = Student("s" + i, "学生" + i);
+                student.Vision = 4.1 + (i % 4) * 0.15;
+                student.Height = heights[i];
+                student.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+                student.IsLeader = i == 0;
+                students.Add(student);
+            }
+            var leader = new SeatingRule(RuleType.MustInSeatRange, "干部前排")
+            {
+                StudentSelector = StudentSelectorType.ByLeader, SeatRange = SeatRangeType.FrontRows,
+                SeatRangeValue = "1", Priority = RulePriority.Hard
+            };
+            var vision = new SeatingRule(RuleType.VisionPriority, "视力排序")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            };
+            var height = new SeatingRule(RuleType.HeightSort, "身高排序")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+            };
+            var gender = new SeatingRule(RuleType.GenderMix, "性别搭配")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            };
+            // High 档需在 Balanced 前缀之上继续执行 LNS 等额外策略，软约束不能提前达标。
+            foreach (SeatingRule rule in (SeatingRule[]) [vision, height, gender])
+            {
+                rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+            }
+            var solver = new SeatingSolver(room, students, [leader, vision, height, gender])
+            {
+                Strength = strength, MaxSeconds = 0, Seed = 20261126
+            };
+            return (room, solver.Solve(), solver);
+        }
+
+        var balanced = Run(SolveStrength.Balanced);
+        var high = Run(SolveStrength.High);
+        MethodInfo save = typeof(SeatingSolver).GetMethod("SaveAssignment", BindingFlags.Instance | BindingFlags.NonPublic);
+        StudentSeatPair[] balancedAssignment = (StudentSeatPair[])save.Invoke(balanced.Solver, null);
+        StudentSeatPair[] prefix = (StudentSeatPair[])GetSolverField(high.Solver, "_balancedPrefixAssignment");
+        Assert(prefix != null && prefix.Length == balancedAssignment.Length,
+            "High 未保存完整的均衡前缀快照");
+        string LayoutKey(StudentSeatPair[] assignment) => string.Join(";", assignment
+            .OrderBy(pair => pair.StudentId, StringComparer.Ordinal)
+            .Select(pair => pair.StudentId + "@" + pair.Row + "," + pair.Column));
+        MethodInfo restore = typeof(SeatingSolver).GetMethod("RestoreAssignment", BindingFlags.Instance | BindingFlags.NonPublic);
+        restore.Invoke(high.Solver, [prefix]);
+        var prefixEngine = (RuleEngine)GetSolverField(high.Solver, "_ruleEngine");
+        prefixEngine.InvalidateCache();
+        ObjectiveVector prefixObjective = prefixEngine.EvaluateObjective();
+        Assert(LayoutKey(prefix) == LayoutKey(balancedAssignment),
+            "High 均衡前缀内容与独立 Balanced 结果不一致");
+        Assert(prefixObjective.CompareTo(balanced.Result.BestObjective) == 0,
+            "High 均衡前缀目标劣于独立 Balanced 结果");
+        Assert(high.Result.PrefixEvaluations == balanced.Result.PrefixEvaluations,
+            "High 与 Balanced 的确定性前缀工作量不一致");
+        Assert(CompareObjective(high.Result.BestObjective, balanced.Result.BestObjective) <= 0,
+            "High 额外策略劣化了 Balanced 前缀目标");
+        Assert(high.Result.LnsAttempts > 0,
+            "High 未实际执行额外破坏重建：LNS=" + high.Result.LnsAttempts);
+    }
+
+    private static void HighSkipsLnsWithTwoMovableStudents()
+    {
+        var room = new Classroom(1, 5);
+        List<Student> students =
+        [
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"),
+            Student("d", "丁"), Student("e", "戊")
+        ];
+        students[0].Vision = 4.2;
+        students[1].Vision = 4.1;
+        students[2].Vision = 4.0;
+        students[3].Vision = 5.0;
+        students[4].Vision = 4.9;
+        for (int i = 0; i < students.Count; i++) room.Seats[0, i].Student = students[i];
+        List<SeatingRule> rules =
+        [
+            new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium }
+        ];
+        for (int i = 0; i < 3; i++)
+        {
+            var fixedRule = new SeatingRule(RuleType.FixedPosition, "固定" + i)
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [students[i].Id],
+                Priority = RulePriority.Hard,
+                TargetRow = 0,
+                TargetColumn = i
+            };
+            rules.Add(fixedRule);
+        }
+        var solver = new SeatingSolver(room, students, rules)
+        {
+            Strength = SolveStrength.High,
+            MaxSeconds = 1,
+            Seed = 20261126
+        };
+        var sw = Stopwatch.StartNew();
+        SeatingResult result = solver.Solve();
+        sw.Stop();
+        Assert(result.IsSuccess, "两个可移动学生的Hard固定布局被破坏");
+        Assert(result.LnsAttempts == 0, "少于3个可移动学生仍执行LNS：" + result.LnsAttempts);
+        Assert(sw.ElapsedMilliseconds < 1500,
+            "两个可移动学生时High仍空转到LNS截止：" + sw.ElapsedMilliseconds + "ms");
+    }
+
+    private static void DestroyRebuildEscapesLocalOptimum()
+    {
+        var room = new Classroom(1, 5);
+        List<Student> students =
+        [
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"),
+            Student("d", "丁"), Student("e", "戊")
+        ];
+        var rules = BuildExactSeatRules(students);
+        AssignOrder(room, students, ["c", "b", "e", "d", "a"]);
+        var engine = new RuleEngine(room, students, rules.Rules);
+        Assert(!engine.EvaluateRule(rules.Root), "局部最优测试初始布局不应满足精确座位组合");
+        var solver = new SeatingSolver(room, students, rules.Rules)
+        {
+            Strength = SolveStrength.High, Seed = 20261126
+        };
+        Dictionary<string, SeatingSolver.AllowedSeatDomain> domains = FullSeatDomains(room, students);
+        SetSolverField(solver, "_hardAllowedSeats", domains);
+        double[] penalties = new double[RuleEngine.PriorityLevelCount];
+        int[] violations = new int[RuleEngine.PriorityLevelCount];
+        double[] sums = new double[RuleEngine.PriorityLevelCount];
+        double[] worst = new double[RuleEngine.PriorityLevelCount];
+        engine.FastEvaluateByPriority(penalties, violations, sums, worst);
+        SetSolverArray(solver, "_curPenalties", penalties);
+        SetSolverArray(solver, "_curViolations", violations);
+        SetSolverArray(solver, "_curDeviationSums", sums);
+        SetSolverArray(solver, "_curWorstDeviations", worst);
+        SetSolverArray(solver, "_bestPenalties", (double[])penalties.Clone());
+        SetSolverArray(solver, "_bestViolations", (int[])violations.Clone());
+        SetSolverArray(solver, "_bestDeviationSums", (double[])sums.Clone());
+        SetSolverArray(solver, "_bestWorstDeviations", (double[])worst.Clone());
+        MethodInfo save = typeof(SeatingSolver).GetMethod("SaveAssignment", BindingFlags.Instance | BindingFlags.NonPublic);
+        StudentSeatPair[] best = (StudentSeatPair[])save.Invoke(solver, null);
+        List<Seat> movable = (List<Seat>)InvokeSolver(solver, "CollectMovableSeats");
+        var sw = Stopwatch.StartNew();
+        object[] arguments = [sw, CancellationToken.None, movable, long.MaxValue, 160, best, 0, 0];
+        InvokeSolver(solver, "RunLargeNeighborhoodSearch", arguments);
+        sw.Stop();
+        Assert((int)arguments[7] > 0 && (int)GetSolverField(solver, "_lnsAttempts") > 0,
+            "破坏重建尝试计数未反映实际额外操作");
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(rules.Root), "破坏重建未跳出已知局部最优，当前布局=" + FlattenLayout(room));
+        AssertLayout(room, ["a", "b", "c", "d", "e"]);
+    }
+
+    private static void RuleLevelLnsTargetsViolatedRules()
+    {
+        var room = new Classroom(1, 5);
+        List<Student> students =
+        [
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"),
+            Student("d", "丁"), Student("e", "戊")
+        ];
+        AssignOrder(room, students, ["a", "b", "c", "d", "e"]);
+        List<SeatingRule> rules = [];
+        foreach (Student student in students.Take(3))
+        {
+            rules.Add(new SeatingRule(RuleType.FixedPosition, student.Id + "固定")
+            {
+                Id = student.Id + "-rule",
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [student.Id],
+                Priority = RulePriority.Medium,
+                TargetRow = 0,
+                TargetColumn = 0
+            });
+        }
+        var engine = new RuleEngine(room, students, rules);
+        var solver = new SeatingSolver(room, students, rules) { Seed = 20261126 };
+        Dictionary<string, SeatingSolver.AllowedSeatDomain> domains = FullSeatDomains(room, students);
+        SetSolverField(solver, "_hardAllowedSeats", domains);
+        double[] penalties = new double[RuleEngine.PriorityLevelCount];
+        int[] violations = new int[RuleEngine.PriorityLevelCount];
+        double[] sums = new double[RuleEngine.PriorityLevelCount];
+        double[] worst = new double[RuleEngine.PriorityLevelCount];
+        engine.FastEvaluateByPriority(penalties, violations, sums, worst);
+        SetSolverArray(solver, "_curPenalties", penalties);
+        SetSolverArray(solver, "_curViolations", violations);
+        SetSolverArray(solver, "_curDeviationSums", sums);
+        SetSolverArray(solver, "_curWorstDeviations", worst);
+        SetSolverArray(solver, "_bestPenalties", (double[])penalties.Clone());
+        SetSolverArray(solver, "_bestViolations", (int[])violations.Clone());
+        SetSolverArray(solver, "_bestDeviationSums", (double[])sums.Clone());
+        SetSolverArray(solver, "_bestWorstDeviations", (double[])worst.Clone());
+        MethodInfo save = typeof(SeatingSolver).GetMethod("SaveAssignment", BindingFlags.Instance | BindingFlags.NonPublic);
+        StudentSeatPair[] best = (StudentSeatPair[])save.Invoke(solver, null);
+        List<Seat> movable = (List<Seat>)InvokeSolver(solver, "CollectMovableSeats");
+        var sw = Stopwatch.StartNew();
+        object[] arguments = [sw, CancellationToken.None, movable, long.MaxValue, 16, best, 0, 0];
+        InvokeSolver(solver, "RunLargeNeighborhoodSearch", arguments);
+        sw.Stop();
+        var targeted = (HashSet<string>)GetSolverField(solver, "_lnsTargetedRuleIds");
+        Assert(targeted.Contains("b-rule") && targeted.Contains("c-rule") && !targeted.Contains("a-rule"),
+            "LNS未按当前违规规则轮转： " + string.Join(",", targeted));
+        object[] finalizeArguments = [new SeatingResult(), sw, best, 0, 0, 0, 0.0,
+            SolveStopReason.Completed, null];
+        SeatingResult result = (SeatingResult)InvokeSolver(solver, "FinalizeResult", finalizeArguments);
+        Assert(result.LnsRulesTargeted == 2, "LNS规则定向指标未反映实际规则数：" + result.LnsRulesTargeted);
+    }
+
+    private static void HighSolverCancellationIsPrompt()
+    {
+        var room = new Classroom(8, 8);
+        List<Student> students = [];
+        for (int i = 0; i < 40; i++)
+        {
+            var student = Student("s" + i, "学生" + i);
+            student.Vision = 4.2 + (i % 6) * 0.15;
+            student.Height = 150 + (i * 7) % 40;
+            students.Add(student);
+        }
+        var rules = new List<SeatingRule>
+        {
+            new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All },
+            new(RuleType.HeightSort, "身高") { StudentSelector = StudentSelectorType.All }
+        };
+        // 取消响应测试要求强力搜索持续运行，软约束不能提前达标。
+        foreach (SeatingRule rule in rules)
+        {
+            rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        }
+        var solver = new SeatingSolver(room, students, rules)
+        {
+            Strength = SolveStrength.High, MaxSeconds = 5, Seed = 20261126
+        };
+        using var cancellation = new CancellationTokenSource();
+        using var timer = new Timer(_ => cancellation.Cancel(), null, 100, Timeout.Infinite);
+        var sw = Stopwatch.StartNew();
+        bool cancelled = false;
+        try { solver.Solve(cancellation.Token); }
+        catch (OperationCanceledException) { cancelled = true; }
+        sw.Stop();
+        Assert(cancelled, "强力档求解未响应取消令牌");
+        Assert(sw.ElapsedMilliseconds < 3000, "强力档取消响应过慢：" + sw.ElapsedMilliseconds + "ms");
+    }
+
+    private static void SolverStopsWhenObjectiveIsZero()
+    {
+        var room = new Classroom(1, 2);
+        List<Student> students = [Student("a", "甲"), Student("b", "乙")];
+        var solver = new SeatingSolver(room, students, [])
+        {
+            Strength = SolveStrength.High,
+            MaxSeconds = 5,
+            Seed = 20261126
+        };
+        var sw = Stopwatch.StartNew();
+        SeatingResult result = solver.Solve();
+        sw.Stop();
+        Assert(result.IsSuccess && result.BestObjective.Levels.All(level => level.UnmetCount == 0
+            && Math.Abs(level.DeviationSum) < 1e-9 && Math.Abs(level.WorstDeviation) < 1e-9),
+            "空规则集未达到零目标");
+        Assert(sw.ElapsedMilliseconds < 1000,
+            "全部规则已满足仍继续强力搜索：" + sw.ElapsedMilliseconds + "ms");
+    }
+
+    private static void SolverEnhancementSettingsRoundTrip()
+    {
+        string path = TempFile("solver-enhancement-settings.seat");
+        var cls = new ClassGroup { Name = "增强设置班" };
+        cls.SetSetting(ClassGroup.SettingKeys.UseGeneticAlgorithm, true);
+        cls.SetSetting(ClassGroup.SettingKeys.UseParetoPopulation, true);
+        cls.SetSetting(ClassGroup.SettingKeys.SearchRandomness, 83);
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.GetSettingBool(ClassGroup.SettingKeys.UseGeneticAlgorithm, false), "GA设置未往返");
+        Assert(loaded.GetSettingBool(ClassGroup.SettingKeys.UseParetoPopulation, false), "Pareto设置未往返");
+        Assert(loaded.GetSettingInt(ClassGroup.SettingKeys.SearchRandomness, 100) == 83, "随机程度未往返");
+    }
+
+    private static void ParetoPopulationRejectsCrossPriorityTradeoff()
+    {
+        ObjectiveVector best = new();
+        best[2].UnmetCount = 1;
+        best[2].DeviationSum = 0.4;
+        best[2].WorstDeviation = 0.4;
+        var population = new ParetoPopulation(4);
+        Assert(population.Add([0, 1, 2, 3], best.Clone(), best), "Pareto应接纳全局最佳解");
+
+        ObjectiveVector highTradeoff = best.Clone();
+        highTradeoff[1].UnmetCount = 1;
+        highTradeoff[1].DeviationSum = 0.1;
+        Assert(!population.Add([1, 0, 2, 3], highTradeoff, best), "Pareto不得牺牲High换Medium");
+
+        ObjectiveVector balancedA = best.Clone();
+        balancedA[2].DeviationSum = 0.2;
+        balancedA[2].WorstDeviation = 0.3;
+        ObjectiveVector balancedB = best.Clone();
+        balancedB[2].DeviationSum = 0.3;
+        balancedB[2].WorstDeviation = 0.2;
+        Assert(population.Add([0, 1, 3, 2], balancedA, best), "Pareto应接纳同层非支配解A");
+        Assert(population.Add([0, 2, 1, 3], balancedB, best), "Pareto应接纳同层非支配解B");
+        Assert(population.Count == 2, "同层非支配解被错误剪枝：" + population.Count);
+    }
+
+    private static void ParetoOnlyDoesNotClaimSearch()
+    {
+        var room = new Classroom(1, 3);
+        List<Student> students = [Student("a", "甲"), Student("b", "乙"), Student("c", "丙")];
+        for (int i = 0; i < students.Count; i++)
+        {
+            students[i].Vision = 4.0 + i * 0.1;
+            students[i].Height = 180 - i * 5;
+        }
+        List<SeatingRule> rules =
+        [
+            new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium },
+            new(RuleType.HeightSort, "身高") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low }
+        ];
+        var solver = new SeatingSolver(room, students, rules)
+        {
+            Strength = SolveStrength.Low,
+            MaxSeconds = 1,
+            Seed = 20261126,
+            UseParetoPopulation = true,
+            UseGeneticAlgorithm = false
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.Evaluations > 0 && !result.UsedParetoPopulation && result.ParetoPeak == 0,
+            "Pareto单独开启仍被虚报为参与搜索");
+    }
+
+    private static void GeneticSearchKeepsPermutationAndHardGate()
+    {
+        ObjectiveVector best = new();
+        best[2].UnmetCount = 1;
+        best[2].DeviationSum = 2;
+        best[2].WorstDeviation = 2;
+        GeneticSearchResult result = GeneticSeatingSearch.Run(
+            5, 4, [new[] { 0, 1, 2, 3, 4 }, new[] { 1, 0, 2, 3, 4 }], best,
+            genome =>
+            {
+                ObjectiveVector objective = best.Clone();
+                int position = Array.IndexOf(genome, 0);
+                objective[2].DeviationSum = position;
+                objective[2].WorstDeviation = position;
+                return objective;
+            },
+            genome => genome[0] != 0,
+            () => new[] { 0 },
+            source => Enumerable.Range(0, 5).Where(index => index != source).ToArray(),
+            50, new Random(20261126), 4, 32, () => true, null, CancellationToken.None);
+        Assert(result.Evaluations > 0 && result.BestGenome != null, "GA未产生有效候选");
+        Assert(result.BestGenome.Distinct().Count() == 5 && result.BestGenome.Take(4).Distinct().Count() == 4,
+            "GA基因组不是完整排列");
+        Assert(result.BestGenome[0] != 0, "GA绕过Hard允许域门禁");
+        Assert(result.BestObjective[0].UnmetCount == 0, "GA产生Hard违规解");
+    }
+
+    private static void ZeroRandomnessIsDeterministicAcrossSeeds()
+    {
+        static string Run(int seed)
+        {
+            var room = new Classroom(3, 3);
+            List<Student> students = [];
+            for (int i = 0; i < 6; i++)
+            {
+                var student = Student("s" + i, "学生" + i);
+                student.Vision = 4.0 + i * 0.1;
+                student.Height = 180 - i * 5;
+                students.Add(student);
+            }
+            List<SeatingRule> rules =
+            [
+                new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium },
+                new(RuleType.HeightSort, "身高") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low }
+            ];
+            var solver = new SeatingSolver(room, students, rules)
+            {
+                Strength = SolveStrength.Low, MaxSeconds = 0, Seed = seed, SearchRandomness = 0
+            };
+            solver.Solve();
+            return FlattenLayout(room);
+        }
+        Assert(Run(11111) == Run(99999), "随机度0仍随种子产生不同布局");
+    }
+
+    private static void ZeroRandomnessWithGeneticAndParetoIsDeterministic()
+    {
+        static string Run(int seed)
+        {
+            var room = new Classroom(3, 3);
+            List<Student> students = [];
+            for (int i = 0; i < 6; i++)
+            {
+                var student = Student("s" + i, "学生" + i);
+                student.Vision = 4.0 + i * 0.1;
+                student.Height = 180 - i * 5;
+                students.Add(student);
+            }
+            var solver = new SeatingSolver(room, students,
+                [new(RuleType.VisionPriority, "视力"), new(RuleType.HeightSort, "身高")])
+            {
+                Strength = SolveStrength.Low, MaxSeconds = 0, Seed = seed, SearchRandomness = 0,
+                UseGeneticAlgorithm = true, UseParetoPopulation = true
+            };
+            solver.Solve();
+            return FlattenLayout(room);
+        }
+        Assert(Run(11111) == Run(99999), "随机度0下GA/Pareto仍随种子产生不同布局");
+    }
+
+    private static void MaximumRandomnessKeepsHardConstraints()
+    {
+        var room = new Classroom(3, 4);
+        List<Student> students = [];
+        for (int i = 0; i < 8; i++)
+        {
+            var student = Student("s" + i, "学生" + i);
+            student.Vision = 4.1 + (i % 4) * 0.15;
+            student.Height = 150 + i * 4;
+            students.Add(student);
+        }
+        var front = new SeatingRule(RuleType.MustBeFrontRow, "Hard前排")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["s0"], Priority = RulePriority.Hard
+        };
+        front.SetParam(SeatingRule.ParamKeys.N, 1);
+        var solver = new SeatingSolver(room, students, [front])
+        {
+            Strength = SolveStrength.Low, MaxSeconds = 1, Seed = 20261126, SearchRandomness = 100
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess && (room.Seats[0, 0].Student?.Id == "s0"
+            || room.Seats[0, 1].Student?.Id == "s0" || room.Seats[0, 2].Student?.Id == "s0"
+            || room.Seats[0, 3].Student?.Id == "s0"), "随机度100放松了Hard前排");
+    }
+
+    private static void GeneticAndParetoSearchRunWithCacheVerification()
+    {
+        var room = new Classroom(3, 4);
+        List<Student> students = [];
+        for (int i = 0; i < 10; i++)
+        {
+            var student = Student("s" + i, "学生" + i);
+            student.Vision = 4.2 + (i % 5) * 0.15;
+            student.Height = 150 + (i * 7) % 35;
+            student.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            students.Add(student);
+        }
+        var front = new SeatingRule(RuleType.MustBeFrontRow, "甲前排")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["s0"], Priority = RulePriority.Hard
+        };
+        front.SetParam(SeatingRule.ParamKeys.N, 1);
+        var back = new SeatingRule(RuleType.MustBeBackRow, "乙后排")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["s1"], Priority = RulePriority.Hard
+        };
+        back.SetParam(SeatingRule.ParamKeys.N, 1);
+        var vision = new SeatingRule(RuleType.VisionPriority, "视力");
+        var height = new SeatingRule(RuleType.HeightSort, "身高");
+        // GA/Pareto 需要在软约束未达标时实际运行，关闭阈值宽容。
+        vision.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        height.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        var solver = new SeatingSolver(room, students,
+            [front, back, vision, height])
+        {
+            Strength = SolveStrength.Balanced, MaxSeconds = 2, Seed = 20261126,
+            UseGeneticAlgorithm = true, UseParetoPopulation = true, SearchRandomness = 100,
+            VerifyIncremental = true
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "GA/Pareto搜索破坏Hard");
+        Assert(result.UsedGeneticAlgorithm && result.GaGenerations > 0 && result.GaEvaluations > 0,
+            "GA设置启用但未实际运行");
+        Assert(result.UsedParetoPopulation && result.ParetoPeak > 0, "Pareto设置启用但未形成种群");
+        Assert(solver.LastVerificationError == null, "GA/Pareto增量校验失败：" + solver.LastVerificationError);
+    }
+
+    private static void SearchRandomnessClamps()
+    {
+        var solver = new SeatingSolver(new Classroom(1, 1), [], []);
+        solver.SearchRandomness = -20;
+        Assert(solver.SearchRandomness == 0, "随机度下界未钳制");
+        solver.SearchRandomness = 180;
+        Assert(solver.SearchRandomness == 100, "随机度上界未钳制");
+    }
+
+    private static void MaximumRandomnessProducesDistinctLayouts()
+    {
+        static string Run(int seed)
+        {
+            var room = new Classroom(3, 4);
+            List<Student> students = [];
+            // 两组同质学生：组间按视力分前后，组内全等等价，等优改善大量存在，
+            // 用于检验随机化不会被确定性吸引子压成单一结果。
+            for (int i = 0; i < 10; i++)
+            {
+                var student = Student("s" + i, "学生" + i);
+                student.Vision = i < 5 ? 4.0 : 5.0;
+                student.Height = 160;
+                students.Add(student);
+            }
+            List<SeatingRule> rules =
+            [
+                new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium },
+                new(RuleType.HeightSort, "身高") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low }
+            ];
+            var solver = new SeatingSolver(room, students, rules)
+            {
+                Strength = SolveStrength.Balanced, MaxSeconds = 1, Seed = seed, SearchRandomness = 100
+            };
+            SeatingResult result = solver.Solve();
+            Assert(result.IsSuccess && result.HardConstraintsSatisfied == result.HardConstraintsTotal,
+                "随机度100求解失败");
+            return FlattenLayout(room);
+        }
+        var layouts = new HashSet<string> { Run(11), Run(29), Run(47), Run(83) };
+        Assert(layouts.Count >= 3, "随机度100应产生明显不同的布局，实际仅 " + layouts.Count + " 种");
+    }
+
+    private static void SolutionSpaceEstimateExactCounts()
+    {
+        // 无约束 4 座 4 人：精确计数应为 4! = 24。
+        List<List<int>> full = [new List<int> { 0, 1, 2, 3 }, new List<int> { 0, 1, 2, 3 },
+            new List<int> { 0, 1, 2, 3 }, new List<int> { 0, 1, 2, 3 }];
+        SolutionSpaceEstimate estimate = SolutionSpaceEstimator.Estimate(full, 4, new Random(7));
+        Assert(estimate.Success && estimate.Exact && estimate.Feasible, "无约束估算应精确可行");
+        Assert(Math.Abs(estimate.Log10Count - Math.Log10(24)) < 1e-6,
+            "无约束 4! 计数错误：实际 " + estimate.Log10Count);
+
+        // 一人固定座位：3! = 6。
+        List<List<int>> pinned = [new List<int> { 0 }, new List<int> { 1, 2, 3 },
+            new List<int> { 1, 2, 3 }, new List<int> { 1, 2, 3 }];
+        SolutionSpaceEstimate pinnedEstimate = SolutionSpaceEstimator.Estimate(pinned, 4, new Random(7));
+        Assert(pinnedEstimate.Exact, "小规模应精确计数");
+        Assert(Math.Abs(pinnedEstimate.Log10Count - Math.Log10(6)) < 1e-6,
+            "固定一人计数错误：实际 " + pinnedEstimate.Log10Count);
+
+        // 空座存在时必须只统计真实学生的落座方式，空座彼此不可区分：
+        // 2 人 4 座全灵活 = P(4,2) = 12（不是 4! = 24）；1 人固定、1 人灵活 = 3 种。
+        List<List<int>> fullWithEmpty = [new List<int> { 0, 1, 2, 3 }, new List<int> { 0, 1, 2, 3 }];
+        SolutionSpaceEstimate emptyEstimate = SolutionSpaceEstimator.Estimate(fullWithEmpty, 4, new Random(7));
+        Assert(emptyEstimate.Success && emptyEstimate.Exact, "空座全灵活场景应精确计数");
+        Assert(Math.Abs(emptyEstimate.Log10Count - Math.Log10(12)) < 1e-6,
+            "2 人 4 座应计为 P(4,2)=12，实际 " + emptyEstimate.Log10Count);
+        List<List<int>> pinnedWithEmpty = [new List<int> { 0 }, new List<int> { 0, 1, 2, 3 }];
+        SolutionSpaceEstimate pinnedEmpty = SolutionSpaceEstimator.Estimate(pinnedWithEmpty, 4, new Random(7));
+        Assert(pinnedEmpty.Exact && Math.Abs(pinnedEmpty.Log10Count - Math.Log10(3)) < 1e-6,
+            "固定 1 人 + 灵活 1 人 4 座应计为 3 种，实际 " + pinnedEmpty.Log10Count);
+        List<List<int>> threeInFive = [new List<int> { 0, 1, 2, 3, 4 }, new List<int> { 0, 1, 2, 3, 4 },
+            new List<int> { 0, 1, 2, 3, 4 }];
+        SolutionSpaceEstimate fiveEstimate = SolutionSpaceEstimator.Estimate(threeInFive, 5, new Random(7));
+        Assert(fiveEstimate.Exact && Math.Abs(fiveEstimate.Log10Count - Math.Log10(60)) < 1e-6,
+            "3 人 5 座应计为 P(5,3)=60，实际 " + fiveEstimate.Log10Count);
+
+        // 学生多于座位：无解。
+        List<List<int>> overfull = [new List<int> { 0, 1 }, new List<int> { 0, 1 }, new List<int> { 0, 1 }];
+        SolutionSpaceEstimate overEstimate = SolutionSpaceEstimator.Estimate(overfull, 2, new Random(7));
+        Assert(overEstimate.Success && !overEstimate.Feasible, "座位不足应判无解");
+    }
+
+    private static void SolutionSpaceEstimateSamplingFallback()
+    {
+        // 8 人 10 座，每人禁止坐“自己的”座位：精确计数应为 808393（容斥），
+        // 选择乘积 9^8 超过精确枚举上限，必须走 Knuth 采样并落在合理区间。
+        List<List<int>> domains = [];
+        for (int i = 0; i < 8; i++)
+        {
+            List<int> domain = [];
+            for (int seat = 0; seat < 10; seat++)
+                if (seat != i) domain.Add(seat);
+            domains.Add(domain);
+        }
+        SolutionSpaceEstimate estimate = SolutionSpaceEstimator.Estimate(domains, 10, new Random(7));
+        double expected = Math.Log10(808393);
+        Assert(estimate.Success && estimate.Feasible && !estimate.Exact, "大规模应采样估算");
+        // 8 人 10 座存在 2 个空座；旧实现多乘 2! 会把估计抬高约 0.30 个数量级。
+        Assert(Math.Abs(estimate.Log10Count - expected) < 0.2,
+            "采样估算偏离理论值 10^" + expected.ToString("0.000") + "：实际 10^"
+            + estimate.Log10Count.ToString("0.000"));
+    }
+
+    private static void SolveResultCarriesFeasibilityEstimate()
+    {
+        var room = new Classroom(2, 2);
+        List<Student> students = [];
+        for (int i = 0; i < 4; i++) students.Add(Student("s" + i, "学生" + i));
+        var solver = new SeatingSolver(room, students, []) { Seed = 20261126 };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "无约束求解应成功");
+        Assert(result.FeasibleSolutionExact && Math.Abs(result.FeasibleSolutionLog10 - Math.Log10(24)) < 1e-6,
+            "结果未携带正确的可行解估算");
+        Assert(result.PreflightMessages.Any(message => message.Contains("硬约束可行方案")),
+            "预检提示缺少可行方案估算");
+        Assert(result.GetSummary().Contains("硬约束可行方案"), "结果摘要未包含可行方案估算");
+    }
+
+    private static void PairHardPreflightWarnsInfeasibleRelation()
+    {
+        var room = new Classroom(1, 4);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var fixedA = new SeatingRule(RuleType.FixedPosition, "甲固定")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+        };
+        var fixedB = new SeatingRule(RuleType.FixedPosition, "乙固定")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["b"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 3
+        };
+        var pair = new SeatingRule(RuleType.DeskmatePair, "甲乙同桌")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a", "b"],
+            Priority = RulePriority.Hard
+        };
+        var solver = new SeatingSolver(room, [a, b], [fixedA, fixedB, pair]) { Seed = 20261126 };
+        SeatingResult result = solver.Solve();
+        Assert(result.PreflightMessages.Any(message => message.Contains("不存在任何可行组合")),
+            "成对硬约束冲突未在预检预警");
+    }
+
+    private static void SoftTiebreakActiveWhenHardUnmet()
+    {
+        // 甲固定第1列、乙固定第4列（二者非同桌列组）：硬性“甲乙同桌”必然落空，
+        // 但允许域匹配正常。旧逻辑硬层未满足时完全忽略软规则；
+        // 新逻辑硬层同分应继续优化身高排序，使丙(150)在丁(160)前面。
+        var room = new Classroom(1, 4);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        var d = Student("d", "丁");
+        a.Height = 190;
+        b.Height = 180;
+        c.Height = 150;
+        d.Height = 160;
+        var fixedA = new SeatingRule(RuleType.FixedPosition, "甲固定")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+        };
+        var fixedB = new SeatingRule(RuleType.FixedPosition, "乙固定")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["b"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 3
+        };
+        var pair = new SeatingRule(RuleType.DeskmatePair, "甲乙同桌")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a", "b"],
+            Priority = RulePriority.Hard
+        };
+        var heightSort = new SeatingRule(RuleType.HeightSort, "身高")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+        };
+        var solver = new SeatingSolver(room, [a, b, c, d], [fixedA, fixedB, pair, heightSort])
+        {
+            Seed = 20261126, SearchRandomness = 0, MaxSeconds = 2
+        };
+        SeatingResult result = solver.Solve();
+        Assert(!result.IsSuccess, "无解的同桌硬约束不应报告全部满足");
+        Assert(room.Seats[0, 1].Student?.Height == 150 && room.Seats[0, 2].Student?.Height == 160,
+            "硬约束未满足时软规则（身高排序）未被继续优化："
+            + room.Seats[0, 1].Student?.Height + "/" + room.Seats[0, 2].Student?.Height);
+    }
+
+    private static void GenderMixRatioInfeasibilityPreflight()
+    {
+        var room = new Classroom(2, 4);
+        List<Student> students = [];
+        for (int i = 0; i < 8; i++)
+        {
+            var student = Student("s" + i, "学生" + i);
+            student.Gender = Gender.Male;
+            students.Add(student);
+        }
+        var mix = new SeatingRule(RuleType.GenderMix, "异性同桌")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        mix.SetParam(SeatingRule.ParamKeys.Ratio, 0.5);
+        var engine = new RuleEngine(room, students, [mix]);
+        System.Collections.Generic.List<string> messages = engine.CollectPreflightMessages();
+        Assert(messages.Any(message => message.Contains("单一性别")),
+            "单一性别班级的异性搭配规则未给出不可行提示");
+    }
+
+    private static void GenderMixPreflightHandlesMultiDeskAndSubset()
+    {
+        // 三人桌：5 人（4 男 1 女）坐 2 张三人桌，可做到 1 张混合桌 + 1 张单性别桌，50% 可达。
+        var room = new Classroom(2, 3);
+        room.StudentsPerDesk = 3;
+        room.DeskmateGroups = new List<List<int>> { new List<int> { 0, 1, 2 } };
+        List<Student> students = [];
+        for (int i = 0; i < 5; i++)
+        {
+            var student = Student("m" + i, "多桌" + i);
+            student.Gender = i < 4 ? Gender.Male : Gender.Female;
+            students.Add(student);
+        }
+        var mix = new SeatingRule(RuleType.GenderMix, "多桌异性搭配")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        mix.SetParam(SeatingRule.ParamKeys.Ratio, 0.5);
+        var engine = new RuleEngine(room, students, [mix]);
+        List<string> messages = engine.CollectPreflightMessages();
+        Assert(!messages.Any(message => message.Contains("比例最高") || message.Contains("永远无法达到")),
+            "三人桌 50% 可行时不应误报不可行：" + string.Join(" | ", messages));
+
+        // 单一性别但人数少到可以分散到不同桌而不形成同桌时，规则会直接视为满足，不应报警。
+        var smallRoom = new Classroom(2, 4);
+        List<Student> twoBoys = [];
+        for (int i = 0; i < 2; i++)
+        {
+            var student = Student("b" + i, "分散" + i);
+            student.Gender = Gender.Male;
+            twoBoys.Add(student);
+        }
+        var spread = new SeatingRule(RuleType.GenderMix, "分散不形成同桌")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        spread.SetParam(SeatingRule.ParamKeys.Ratio, 0.5);
+        var spreadEngine = new RuleEngine(smallRoom, twoBoys, [spread]);
+        List<string> spreadMessages = spreadEngine.CollectPreflightMessages();
+        Assert(!spreadMessages.Any(message => message.Contains("单一性别")),
+            "两人可分散到两张空桌时不应误报单一性别不可行：" + string.Join(" | ", spreadMessages));
+        smallRoom.Seats[0, 0].Student = twoBoys[0];
+        smallRoom.Seats[0, 2].Student = twoBoys[1];
+        Assert(spreadEngine.EvaluateRule(spread), "分散入座未形成同桌时性别搭配规则应视为满足");
+
+        // 子集选择器只选男生：他们仍可与未选中的女生同桌成为混合桌，不应误报单一性别不可行。
+        var subsetRoom = new Classroom(2, 2);
+        List<Student> mixed = [];
+        for (int i = 0; i < 4; i++)
+        {
+            var student = Student("g" + i, "子集" + i);
+            student.Gender = i < 2 ? Gender.Male : Gender.Female;
+            mixed.Add(student);
+        }
+        var subset = new SeatingRule(RuleType.GenderMix, "只选男生")
+        {
+            StudentSelector = StudentSelectorType.ByGender,
+            StudentSelectorValue = "男",
+            Priority = RulePriority.Medium
+        };
+        subset.SetParam(SeatingRule.ParamKeys.Ratio, 0.5);
+        var subsetEngine = new RuleEngine(subsetRoom, mixed, [subset]);
+        List<string> subsetMessages = subsetEngine.CollectPreflightMessages();
+        Assert(!subsetMessages.Any(message => message.Contains("单一性别") || message.Contains("永远无法达到")),
+            "子集选择器不应按所选子集单性别误报不可行：" + string.Join(" | ", subsetMessages));
+        subsetRoom.Seats[0, 0].Student = mixed[0];
+        subsetRoom.Seats[0, 1].Student = mixed[2];
+        subsetRoom.Seats[1, 0].Student = mixed[1];
+        subsetRoom.Seats[1, 1].Student = mixed[3];
+        Assert(subsetEngine.EvaluateRule(subset), "只选男生但均与女生同桌时应满足性别搭配规则");
+
+        // 真正不可达的比例仍要提示实际可达上限（2 女 6 男 / 22% 桌目标 80% 最高 50%）。
+        var limitedRoom = new Classroom(2, 4);
+        List<Student> limited = [];
+        for (int i = 0; i < 8; i++)
+        {
+            var student = Student("l" + i, "受限" + i);
+            student.Gender = i < 2 ? Gender.Female : Gender.Male;
+            limited.Add(student);
+        }
+        var limitedRule = new SeatingRule(RuleType.GenderMix, "高比例不可达")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        limitedRule.SetParam(SeatingRule.ParamKeys.Ratio, 0.8);
+        var limitedEngine = new RuleEngine(limitedRoom, limited, [limitedRule]);
+        List<string> limitedMessages = limitedEngine.CollectPreflightMessages();
+        Assert(limitedMessages.Any(message => message.Contains("比例最高") && message.Contains("50%")),
+            "真正不可达的性别比例仍应提示 50% 上限：" + string.Join(" | ", limitedMessages));
+    }
+
+    /// <summary>
+    /// 宽泛规则达到用户设定的最低满足度即视为达标（即使设为硬约束）；
+    /// 固定座位等精确规则不受该参数影响，始终严格判定。
+    /// </summary>
+    private static void MinSatisfactionThresholdMarksSoftSatisfied()
+    {
+        var room = new Classroom(2, 3);
+        var a = Student("a", "甲"); a.Vision = 4.0;
+        var b = Student("b", "乙"); b.Vision = 4.1;
+        var d = Student("d", "丁"); d.Vision = 4.35;
+        var c = Student("c", "丙"); c.Vision = 4.2;
+        var e = Student("e", "戊"); e.Vision = 5.0;
+        var f = Student("f", "己"); f.Vision = 5.2;
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].Student = d;
+        room.Seats[1, 0].Student = c;
+        room.Seats[1, 1].Student = e;
+        room.Seats[1, 2].Student = f;
+        var students = new List<Student> { a, b, c, d, e, f };
+        var soft = new SeatingRule(RuleType.VisionPriority, "视力优先")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+        };
+        var engine = new RuleEngine(room, students, [soft]);
+        Assert(engine.EvaluateRule(soft), "默认 90% 最低满足度下轻微逆序应视为达标");
+        RuleAnalysis graded = engine.AnalyzeRule(soft);
+        Assert(graded.IsGraded && graded.SatisfactionPercentage < 100.0,
+            "达标时满足程度分析仍应保留真实百分比：" + graded.SatisfactionPercentage);
+        Assert(graded.IssueCount == 1, "达标时逆序定位明细不应丢失");
+
+        soft.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(soft), "最低满足度设为 100% 后逆序仍应判未满足");
+
+        soft.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 50);
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(soft), "调低最低满足度后应视为达标");
+
+        // 宽泛规则设为硬约束时同样按最低满足度判定：硬性视力排序在默认阈值下达标。
+        var hardGraded = new SeatingRule(RuleType.VisionPriority, "硬性视力排序")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Hard
+        };
+        var hardEngine = new RuleEngine(room, students, [hardGraded]);
+        Assert(hardEngine.EvaluateRule(hardGraded),
+            "硬性宽泛规则未达到最低满足度阈值时应按达标处理");
+        RuleAnalysis hardAnalysis = hardEngine.AnalyzeRule(hardGraded);
+        Assert(hardAnalysis.IsSatisfied && hardAnalysis.SatisfactionPercentage < 100.0,
+            "硬性宽泛规则达标时分析不应虚报 100%：" + hardAnalysis.SatisfactionPercentage);
+        hardGraded.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        hardEngine.InvalidateCache();
+        Assert(!hardEngine.EvaluateRule(hardGraded),
+            "硬性宽泛规则在 100% 阈值下逆序仍应判未满足");
+
+        var strict = new SeatingRule(RuleType.FixedPosition, "固定甲")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 1
+        };
+        strict.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 50);
+        Assert(!engine.EvaluateRule(strict), "精确规则不受最低满足度参数影响");
+
+        var solver = new SeatingSolver(room, students, [soft]) { Seed = 42, MaxSeconds = 5 };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess && result.SoftConstraintsSatisfied == 1 && result.SoftConstraintsTotal == 1,
+            "默认阈值下软约束统计应计为已满足：" + result.SoftConstraintsSatisfied + "/" + result.SoftConstraintsTotal);
+    }
+
+    /// <summary>
+    /// 精确规则（座位范围、前后排排除等）的偏差是“违规数/总数”，少数人违规时
+    /// 数值很小，但不能被最低满足度阈值吞成“已满足”。
+    /// </summary>
+    private static void StrictRulesIgnoreSatisfactionThreshold()
+    {
+        var room = new Classroom(3, 4);
+        List<Student> students = [];
+        for (int i = 0; i < 12; i++)
+        {
+            Student s = Student("s" + i, "学生" + i);
+            students.Add(s);
+            room.Seats[i / 4, i % 4].Student = s;
+        }
+        // 把第 5 名学生与第 3 名学生对调，使其恰好 1 人坐在被禁止的前 1 排（偏差 1/12 < 10%）
+        room.Seats[0, 3].Student = students[5];
+        room.Seats[1, 1].Student = students[3];
+        var rule = new SeatingRule(RuleType.NotInSeatRange, "禁止坐第一排")
+        {
+            StudentSelector = StudentSelectorType.All,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Medium
+        };
+        var engine = new RuleEngine(room, students, [rule]);
+        Assert(!engine.EvaluateRule(rule), "精确规则 1/12 违规不应被默认阈值吞成已满足");
+        RuleAnalysis analysis = engine.AnalyzeRule(rule);
+        Assert(!analysis.IsGraded && !analysis.IsSatisfied,
+            "精确规则不应按宽泛规则分级展示");
+
+        // 即使把参数调到最低，精确规则也保持严格判定（参数对它不生效）。
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 1);
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(rule), "精确规则不受最低满足度参数影响");
+    }
+
+    private static void RuleCatalogExposesMinSatisfactionParam()
+    {
+        foreach (RuleType type in new[] { RuleType.VisionPriority, RuleType.HeightSort, RuleType.DeskmateRepeatLimit, RuleType.MultiTogether })
+        {
+            RuleParamSpec spec = RuleCatalog.Get(type).Params
+                .FirstOrDefault(p => p.Key == SeatingRule.ParamKeys.MinSatisfaction);
+            Assert(spec != null && spec.DefaultValue == "90" && spec.Min == 1 && spec.Max == 100,
+                "宽泛规则目录未提供最低满足度参数：" + type);
+        }
+        foreach (RuleType type in new[] { RuleType.FixedPosition, RuleType.MustBeFrontRow, RuleType.DeskmatePair, RuleType.NotInSeatRange })
+        {
+            RuleParamSpec spec = RuleCatalog.Get(type).Params
+                .FirstOrDefault(p => p.Key == SeatingRule.ParamKeys.MinSatisfaction);
+            Assert(spec == null, "精确规则不应显示最低满足度参数：" + type);
+        }
+        var unset = new SeatingRule(RuleType.VisionPriority, "视力") { Priority = RulePriority.Medium };
+        Assert(unset.GetParamInt(SeatingRule.ParamKeys.MinSatisfaction, 0) == 90,
+            "新建宽泛规则应从目录播种默认最低满足度 90%");
+        Assert(RuleCatalog.IsBroadType(RuleType.VisionPriority) && !RuleCatalog.IsBroadType(RuleType.FixedPosition),
+            "宽泛/精确类型标记与目录不一致");
+    }
+
+    private static void FinalizeRestoresHardFeasibleSnapshot()
+    {
+        var room = new Classroom(1, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var fixedA = new SeatingRule(RuleType.FixedPosition, "甲固定")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+            Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+        };
+        var solver = new SeatingSolver(room, [a, b], [fixedA]) { Seed = 20261126 };
+        Assert(solver.Solve().IsSuccess, "Hard可行快照测试初始化失败");
+        (room.Seats[0, 0].Student, room.Seats[0, 1].Student) = (room.Seats[0, 1].Student, room.Seats[0, 0].Student);
+        MethodInfo save = typeof(SeatingSolver).GetMethod("SaveAssignment", BindingFlags.Instance | BindingFlags.NonPublic);
+        StudentSeatPair[] invalid = (StudentSeatPair[])save.Invoke(solver, null);
+        var sw = Stopwatch.StartNew();
+        object[] arguments = [new SeatingResult(), sw, invalid, 0, 0, 0, 0.0, SolveStopReason.TimeLimit, null];
+        SeatingResult finalized = (SeatingResult)InvokeSolver(solver, "FinalizeResult", arguments);
+        Assert(finalized.IsSuccess && room.Seats[0, 0].Student?.Id == "a",
+            "最终输出未优先恢复Hard可行快照");
+    }
+
+    private static void FinalizeKeepsCurrentLayoutWhenHardSatisfied()
+    {
+        var room = new Classroom(1, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var solver = new SeatingSolver(room, [a, b], []) { Seed = 20261126 };
+        solver.Solve();
+        (room.Seats[0, 0].Student, room.Seats[0, 1].Student) = (room.Seats[0, 1].Student, room.Seats[0, 0].Student);
+        string expectedLayout = FlattenLayout(room);
+        MethodInfo save = typeof(SeatingSolver).GetMethod("SaveAssignment", BindingFlags.Instance | BindingFlags.NonPublic);
+        StudentSeatPair[] current = (StudentSeatPair[])save.Invoke(solver, null);
+        var sw = Stopwatch.StartNew();
+        object[] arguments = [new SeatingResult(), sw, current, 0, 0, 0, 0.0, SolveStopReason.Completed, null];
+        SeatingResult finalized = (SeatingResult)InvokeSolver(solver, "FinalizeResult", arguments);
+        Assert(finalized.IsSuccess && FlattenLayout(room) == expectedLayout,
+            "Hard已满足时错误回退到旧可行快照");
+    }
+
+    private static void GeneticHighStrengthHonorsTimeBudget()
+    {
+        var room = new Classroom(8, 8);
+        List<Student> students = [];
+        for (int i = 0; i < 40; i++)
+        {
+            var student = Student("s" + i, "学生" + i);
+            student.Vision = 4.2 + (i % 6) * 0.15;
+            student.Height = 150 + (i * 7) % 40;
+            student.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            students.Add(student);
+        }
+        var front = new SeatingRule(RuleType.MustBeFrontRow, "甲前排")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["s0"], Priority = RulePriority.Hard
+        };
+        front.SetParam(SeatingRule.ParamKeys.N, 1);
+        var back = new SeatingRule(RuleType.MustBeBackRow, "乙后排")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["s1"], Priority = RulePriority.Hard
+        };
+        back.SetParam(SeatingRule.ParamKeys.N, 1);
+        var solver = new SeatingSolver(room, students,
+            [front, back, new(RuleType.VisionPriority, "视力"), new(RuleType.HeightSort, "身高"),
+                new(RuleType.GenderMix, "性别")])
+        {
+            Strength = SolveStrength.High, MaxSeconds = 1, Seed = 20261126,
+            UseGeneticAlgorithm = true, UseParetoPopulation = true, SearchRandomness = 100
+        };
+        var sw = Stopwatch.StartNew();
+        SeatingResult result = solver.Solve();
+        sw.Stop();
+        Assert(result.IsSuccess, "GA强力档超时后丢失Hard可行解");
+        Assert(sw.ElapsedMilliseconds < 3000, "GA强力档超出时间预算过多：" + sw.ElapsedMilliseconds + "ms");
+        Assert(result.GaEvaluations <= 64, "GA强力档评估次数超过上限：" + result.GaEvaluations);
+    }
+
+    private static void ParetoParentSelectionTerminates()
+    {
+        ObjectiveVector best = new();
+        best[2].UnmetCount = 1;
+        best[2].DeviationSum = 0.4;
+        best[2].WorstDeviation = 0.4;
+        var population = new ParetoPopulation(4);
+        Assert(population.Add([0, 1, 2, 3], best.Clone(), best), "Pareto未接纳全局最佳解");
+
+        ObjectiveVector balancedA = best.Clone();
+        balancedA[2].DeviationSum = 0.2;
+        balancedA[2].WorstDeviation = 0.3;
+        ObjectiveVector balancedB = best.Clone();
+        balancedB[2].DeviationSum = 0.3;
+        balancedB[2].WorstDeviation = 0.2;
+        Assert(population.Add([0, 1, 3, 2], balancedA, best), "Pareto未接纳非支配解A");
+        Assert(population.Add([0, 2, 1, 3], balancedB, best), "Pareto未接纳非支配解B");
+
+        bool completed = false;
+        Exception failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                (int[] first, int[] second) = population.SelectParents(new Random(20261126), 100);
+                completed = first != null && second != null && first.Length == second.Length
+                    && first.Where((value, index) => value != second[index]).Any();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }) { IsBackground = true };
+        thread.Start();
+        Assert(thread.Join(10000), "Pareto双父代选择发生死循环");
+        Assert(failure == null, "Pareto父代选择异常：" + failure?.Message);
+        Assert(completed, "Pareto未选出两个不同父代");
+    }
+
+    private static void ObjectiveDeviationTolerance()
+    {
+        ObjectiveVector left = new();
+        left[RulePriority.High].UnmetCount = 1;
+        left[RulePriority.High].DeviationSum = 0.5;
+        left[RulePriority.High].WorstDeviation = 0.5;
+        left[RulePriority.Low].DeviationSum = 0.1;
+        ObjectiveVector right = left.Clone();
+        right[RulePriority.High].DeviationSum = 0.5005;
+        right[RulePriority.High].WorstDeviation = 0.5005;
+        right[RulePriority.Low].DeviationSum = 0.2;
+        Assert(left.CompareTo(right) < 0, "小于0.001的高层偏差波动不应覆盖低层明显改善");
+
+        right = left.Clone();
+        right[RulePriority.High].DeviationSum = 0.5011;
+        right[RulePriority.High].WorstDeviation = 0.5011;
+        right[RulePriority.Low].DeviationSum = 0;
+        Assert(left.CompareTo(right) < 0, "达到0.001的高层偏差改善仍应严格优先");
+
+        right = left.Clone();
+        right[RulePriority.High].UnmetCount = 2;
+        Assert(left.CompareTo(right) < 0, "偏差容差不得放宽未满足规则数");
+
+        right = left.Clone();
+        right[RulePriority.High].DeviationSum = 0.5005;
+        right[RulePriority.High].WorstDeviation = 0.5005;
+        right[RulePriority.Low].DeviationSum = 0.1005;
+        Assert(left.CompareTo(right) < 0, "所有层都只有微小恶化时仍应判为更差，避免中性漂移");
+    }
+
+    private static void WriteLegacyRuleFile(string path, params string[] rules)
+    {
+        List<string> lines =
+        [
+            "CLSSEAT 3",
+            "[Class]",
+            "Id=legacy-class",
+            "Name=旧规则班",
+            "[Classroom]",
+            "Rows=3",
+            "Columns=3",
+            "Direction=North",
+            "HasDeskmates=True",
+            "StudentsPerDesk=2",
+            "DeskmateGroups=0,1|2",
+            "[Students]",
+            "Student=a|甲|Male|160|5.0|||0|80|",
+            "Student=b|乙|Female|150|4.8|||0|90|",
+            "[Rules]",
+            .. rules,
+            "[End]"
+        ];
+        File.WriteAllText(path, string.Join(Environment.NewLine, lines));
+    }
+
+    private static void LegacyRawRuleFieldsMigrate()
+    {
+        string path = TempFile("legacy-raw-fields.seat");
+        WriteLegacyRuleFile(path,
+            "Rule=Id=fixed|Type=FixedPosition|Name=固定|Priority=Hard|Selector=Individual|Students=a|TargetRow=1|TargetCol=2|Params=|Description=",
+            "Rule=Id=front|Type=MustBeFrontRow|Name=前排|Selector=Individual|Students=a|Numeric=1|Params=|Description=",
+            "Rule=Id=history|Type=SameSeatAsPrev|Name=历史|Selector=Individual|Students=a|HistoryCount=3|HistoryAll=0|Params=|Description=");
+        ClassGroup loaded = ClassFileService.Load(path);
+        SeatingRule fixedRule = loaded.Rules.Find(rule => rule.Id == "fixed");
+        SeatingRule frontRule = loaded.Rules.Find(rule => rule.Id == "front");
+        SeatingRule historyRule = loaded.Rules.Find(rule => rule.Id == "history");
+        Assert(fixedRule.TargetRow == 1 && fixedRule.TargetColumn == 2, "旧TargetRow/TargetCol未迁移");
+        Assert(frontRule.GetParamInt(SeatingRule.ParamKeys.N, 0) == 1, "旧Numeric未迁移到前排行数");
+        Assert(historyRule.HistoryCompareCount == 3 && !historyRule.HistoryCompareAll,
+            "旧HistoryCount/HistoryAll未迁移");
+
+        string roundTrip = TempFile("legacy-raw-fields-roundtrip.seat");
+        ClassFileService.Save(loaded, roundTrip);
+        ClassGroup reloaded = ClassFileService.Load(roundTrip);
+        Assert(reloaded.Rules.Find(rule => rule.Id == "fixed").TargetRow == 1
+            && reloaded.Rules.Find(rule => rule.Id == "front").GetParamInt(SeatingRule.ParamKeys.N, 0) == 1
+            && reloaded.Rules.Find(rule => rule.Id == "history").HistoryCompareCount == 3,
+            "旧字段迁移后保存/重载不幂等");
+    }
+
+    private static void LegacyDeskmateAliasMigrates()
+    {
+        string path = TempFile("legacy-deskmate-alias.seat");
+        WriteLegacyRuleFile(path,
+            "Rule=Id=alias-name|Type=LeftRightSameDesk|Name=旧同桌|Selector=Individual|Students=a,b|Params=|Description=",
+            "Rule=Id=alias-number|Type=37|Name=旧同桌数值|Selector=Individual|Students=a,b|Params=|Description=");
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Rules.Count == 2 && loaded.Rules.TrueForAll(rule => rule.RuleType == RuleType.DeskmatePair
+            && !rule.TypeUnknown), "LeftRightSameDesk/37未迁移为DeskmatePair");
+        loaded.Classroom.Seats[0, 0].Student = loaded.Students[0];
+        loaded.Classroom.Seats[0, 1].Student = loaded.Students[1];
+        var engine = new RuleEngine(loaded.Classroom, loaded.Students, loaded.Rules);
+        Assert(loaded.Rules.TrueForAll(engine.EvaluateRule), "迁移后的旧同桌规则未按同桌语义评价");
+    }
+
+    private static void ConsecutiveMigrationAllowsExplicitThree()
+    {
+        var rule = new SeatingRule(RuleType.NotBackRowConsecutive, "连续后排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"]
+        };
+        rule.Parameters.Clear();
+        rule.SetParam(SeatingRule.ParamKeys.Count, 2);
+        Assert(rule.GetParamInt(SeatingRule.ParamKeys.N, 0) == 2, "旧Count未迁移为N");
+        Assert(!rule.HasParam(SeatingRule.ParamKeys.Count), "迁移成功后仍保留旧Count");
+        rule.SetParam(SeatingRule.ParamKeys.N, 3);
+        Assert(rule.GetParamInt(SeatingRule.ParamKeys.N, 0) == 3, "显式N=3被旧Count覆盖");
+    }
+
+    private static void InvalidRulesFailClosed()
+    {
+        var room = new Classroom(2, 1);
+        var a = Student("a", "甲");
+        room.Seats[0, 0].Student = a;
+        var valid = new SeatingRule(RuleType.MustInSeatRange, "有效子规则")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Hard,
+            SeatRange = SeatRangeType.SingleSeat,
+            SeatRangeValue = "1,1"
+        };
+        var missingRoot = new SeatingRule(RuleType.CompositeAnd, "缺失子规则")
+        {
+            IsComposite = true,
+            ChildRuleIds = [valid.Id, "missing"],
+            Priority = RulePriority.Hard
+        };
+        var unknown = new SeatingRule(RuleType.Custom, "未知子规则")
+        {
+            TypeUnknown = true,
+            Usage = RuleUsage.SubRuleOnly
+        };
+        var unknownRoot = new SeatingRule(RuleType.CompositeAnd, "未知组合")
+        {
+            IsComposite = true,
+            ChildRuleIds = [valid.Id, unknown.Id],
+            Priority = RulePriority.Hard
+        };
+        var invalidCustom = new SeatingRule(RuleType.Custom, "无效条件")
+        {
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = "Grade >",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        var ghost = new SeatingRule(RuleType.MustInSeatRange, "悬空学生")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["ghost"],
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        var engine = new RuleEngine(room, [a], [valid, missingRoot, unknown, unknownRoot, invalidCustom, ghost]);
+        Assert(!engine.EvaluateRule(missingRoot), "Hard AND缺失子规则被静默忽略");
+        Assert(!engine.EvaluateRule(unknownRoot), "Hard AND未知子规则被静默忽略");
+        Assert(!engine.EvaluateRule(invalidCustom), "无效自定义条件被当作空集合满足");
+        Assert(!engine.EvaluateRule(ghost), "悬空学生ID被当作空集合满足");
+        Assert(engine.CollectPreflightMessages().Count > 0, "异常规则缺少预检说明");
+    }
+
+    private static void LeaderFalseAndDistanceExplicitIds()
+    {
+        var room = new Classroom(2, 1);
+        var leader = Student("leader", "干部");
+        leader.IsLeader = true;
+        var member = Student("member", "非干部");
+        room.Seats[0, 0].Student = leader;
+        room.Seats[1, 0].Student = member;
+        var leaderRule = new SeatingRule(RuleType.LeaderPosition, "非干部前排")
+        {
+            StudentSelector = StudentSelectorType.ByLeader,
+            StudentSelectorValue = "False",
+            Priority = RulePriority.High
+        };
+        leaderRule.SetParam(SeatingRule.ParamKeys.N, 1);
+        leaderRule.SetParam(SeatingRule.ParamKeys.Ratio, 1);
+        var engine = new RuleEngine(room, [leader, member], [leaderRule]);
+        Assert(!engine.EvaluateRule(leaderRule), "ByLeader=False仍只检查干部");
+        (room.Seats[0, 0].Student, room.Seats[1, 0].Student) = (member, leader);
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(leaderRule), "非干部进入前排后仍未满足");
+
+        var distanceRoom = new Classroom(1, 3);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        distanceRoom.Seats[0, 0].Student = a;
+        distanceRoom.Seats[0, 1].Student = b;
+        distanceRoom.Seats[0, 2].Student = c;
+        var distance = new SeatingRule(RuleType.DistanceLessThan, "甲乙近距离")
+        {
+            StudentSelector = StudentSelectorType.All,
+            StudentIds = ["a", "b"],
+            PairAllRequired = true
+        };
+        distance.SetParam(SeatingRule.ParamKeys.Distance, 2);
+        var distanceEngine = new RuleEngine(distanceRoom, [a, b, c], [distance]);
+        Assert(distanceEngine.EvaluateRule(distance),
+            "All+显式名单的距离规则仍计入第三名学生");
+        Assert(Math.Abs(distanceEngine.AnalyzeRule(distance).Deviation) < 1e-9,
+            "小于N距离规则在满足时仍产生偏差");
+    }
+
+    private static void DistanceBoundaryDeviationGradient()
+    {
+        var room = new Classroom(1, 3);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 2].Student = b;
+        var less = new SeatingRule(RuleType.DistanceLessThan, "小于2")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        less.SetParam(SeatingRule.ParamKeys.Distance, 2);
+        var engine = new RuleEngine(room, [a, b], [less]);
+        RuleAnalysis boundary = engine.AnalyzeRule(less);
+        Assert(!boundary.IsSatisfied && boundary.Deviation > 0 && boundary.Deviation < 0.5,
+            "严格距离边界相等应产生小正偏差：" + boundary.Deviation);
+
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].Student = null;
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(less), "距离小于N在边界内应满足");
+
+        var greater = new SeatingRule(RuleType.DistanceGreaterThan, "大于1")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        greater.SetParam(SeatingRule.ParamKeys.Distance, 1);
+        engine = new RuleEngine(room, [a, b], [greater]);
+        boundary = engine.AnalyzeRule(greater);
+        Assert(!boundary.IsSatisfied && Math.Abs(boundary.Deviation - 0.5) < 1e-9,
+            "严格大于边界相等偏差应为1/(2N)：" + boundary.Deviation);
+
+        var atMost = new SeatingRule(RuleType.DistanceAtMost, "至多1")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        atMost.SetParam(SeatingRule.ParamKeys.Distance, 1);
+        Assert(new RuleEngine(room, [a, b], [atMost]).EvaluateRule(atMost),
+            "包容距离边界相等应满足");
+    }
+
+    private static void UnknownRuleTypeRoundTrip()
+    {
+        string path = TempFile("unknown-rule.seat");
+        var cls = new ClassGroup { Name = "未知规则班" };
+        cls.Rules.Add(new SeatingRule(RuleType.Custom, "未来规则")
+        {
+            Id = "future-rule",
+            TypeUnknown = true,
+            OriginalTypeName = "FutureSeatingRule",
+            Description = "保留原始类型"
+        });
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Rules.Count == 1 && loaded.Rules[0].TypeUnknown
+            && loaded.Rules[0].OriginalTypeName == "FutureSeatingRule",
+            "未知规则类型未原样往返");
+        string text = File.ReadAllText(path);
+        Assert(text.Contains("Type=FutureSeatingRule"), "保存时未知类型被回退为Custom");
+    }
+
+    private static void GradedRuleTinyDeviationIsUnmet()
+    {
+        var room = new Classroom(7, 60);
+        List<Student> students = [];
+        int deskCount = 0;
+        for (int row = 0; row < room.Rows && students.Count < 402; row++)
+        for (int column = 0; column < room.Columns && students.Count < 402; column += 2)
+        {
+            bool badDesk = deskCount == 200;
+            for (int offset = 0; offset < 2 && students.Count < 402; offset++)
+            {
+                var student = Student("s" + students.Count, "学生" + students.Count);
+                student.Height = badDesk && offset == 1 ? 151 : 100;
+                students.Add(student);
+                room.Seats[row, column + offset].Student = student;
+            }
+            deskCount++;
+        }
+        var rule = new SeatingRule(RuleType.DeskmateHeightLimit, "同桌身高差")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low
+        };
+        rule.SetParam(SeatingRule.ParamKeys.N, 50);
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        var engine = new RuleEngine(room, students, [rule]);
+        Assert(!engine.EvaluateRule(rule), "201桌中1桌真实违规被0.0001容差吞掉");
+    }
+
+    private static void GradeStratificationIntegerBalance()
+    {
+        var room = new Classroom(1, 3);
+        List<Student> students =
+        [
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙")
+        ];
+        students[0].Grade = 100;
+        students[1].Grade = 90;
+        students[2].Grade = 80;
+        for (int i = 0; i < students.Count; i++) room.Seats[0, i].Student = students[i];
+        var rule = new SeatingRule(RuleType.GradeStratification, "整数均衡")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        rule.SetParam(SeatingRule.ParamKeys.Tiers, 2);
+        Assert(new RuleEngine(room, students, [rule]).EvaluateRule(rule),
+            "3人分2层时2/1的最优整数分布仍被判未满足");
+
+        var imbalance = new Classroom(2, 3);
+        for (int i = 0; i < students.Count; i++) imbalance.Seats[0, i].Student = students[i];
+        imbalance.Seats[1, 0].Student = Student("d", "丁");
+        imbalance.Seats[1, 1].Student = Student("e", "戊");
+        List<Student> five = [.. students, imbalance.Seats[1, 0].Student, imbalance.Seats[1, 1].Student];
+        five[3].Grade = 70;
+        five[4].Grade = 60;
+        Assert(!new RuleEngine(imbalance, five, [rule]).EvaluateRule(rule),
+            "同一排集中两个成绩层仍被判均衡");
+
+        MethodInfo minimumL1 = typeof(RuleEngine).GetMethod("GetMinimumTierL1",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        object[] arguments = [new[] { 5, 0, 0 }, 5, 3, 0, 0, 0];
+        Assert((int)minimumL1.Invoke(null, arguments) == 6,
+            "成绩分层最小L1未正确处理某一层严重超编");
+    }
+
+    private static void CompositePenaltyUsesRootPriority()
+    {
+        var room = new Classroom(2, 1);
+        var a = Student("a", "甲");
+        room.Seats[1, 0].Student = a;
+        var child = new SeatingRule(RuleType.MustBeFrontRow, "甲前排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Hard
+        };
+        child.SetParam(SeatingRule.ParamKeys.N, 1);
+        var root = new SeatingRule(RuleType.CompositeAnd, "低优先级组合")
+        {
+            IsComposite = true,
+            ChildRuleIds = [child.Id],
+            Priority = RulePriority.Low
+        };
+        double penalty = new RuleEngine(room, [a], [child, root]).GetRulePenalty(root);
+        Assert(penalty > 0 && penalty < 1000, "组合根罚分被子规则Hard优先级污染：" + penalty);
+    }
+
+    private static void CompositeChildMissingFieldStats()
+    {
+        var room = new Classroom(1, 1);
+        var student = Student("a", "甲");
+        student.Height = 0;
+        room.Seats[0, 0].Student = student;
+        var child = new SeatingRule(RuleType.HeightSort, "组合内身高")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Usage = RuleUsage.SubRuleOnly
+        };
+        var root = new SeatingRule(RuleType.CompositeAnd, "组合")
+        {
+            IsComposite = true,
+            ChildRuleIds = [child.Id]
+        };
+        var engine = new RuleEngine(room, [student], [child, root]);
+        Assert(engine.CollectMissingFieldStats().TryGetValue("身高规则", out int skipped)
+            && skipped == 1, "组合子规则缺字段统计被漏掉");
+    }
+
+    private static void SemanticSignatureIgnoresNoise()
+    {
+        var first = new SeatingRule(RuleType.VisionPriority, "视力规则")
+        {
+            StudentSelector = StudentSelectorType.All,
+            SeatRange = SeatRangeType.BackRows,
+            SeatRangeValue = "1",
+            Description = "说明一"
+        };
+        var second = new SeatingRule(RuleType.VisionPriority, "视力规则副本")
+        {
+            StudentSelector = StudentSelectorType.All,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "",
+            Description = "说明二"
+        };
+        second.SetParam(SeatingRule.ParamKeys.Count, 9);
+        Assert(first.GetSemanticSignature() == second.GetSemanticSignature(),
+            "无关名称/说明/旧字段污染了排序规则语义签名");
+        Assert(new RuleEngine(new Classroom(1, 1), [], [first, second]).CollectPreflightMessages()
+            .Any(message => message.Contains("判定条件完全相同")),
+            "相同语义规则仍未被预检识别");
+
+        var pairAll = new SeatingRule(RuleType.SameRowRequired, "全部同排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"],
+            PairAllRequired = true
+        };
+        var pairAny = new SeatingRule(RuleType.SameRowRequired, "任一同排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["b", "a"],
+            PairAllRequired = false
+        };
+        Assert(pairAll.GetSemanticSignature() != pairAny.GetSemanticSignature(),
+            "PairAllRequired未进入关系规则语义签名");
+    }
+
+    private static void NonFiniteRuleParametersFallBack()
+    {
+        var rule = new SeatingRule(RuleType.GenderMix, "非有限参数");
+        rule.SetParam(SeatingRule.ParamKeys.Ratio, 0.5);
+        bool rejected = false;
+        try { rule.SetParam(SeatingRule.ParamKeys.Ratio, double.NaN); }
+        catch (ArgumentException) { rejected = true; }
+        Assert(rejected && Math.Abs(rule.GetParamDouble(SeatingRule.ParamKeys.Ratio, 0.25) - 0.5) < 1e-9,
+            "NaN未被拒绝或覆盖了已有有限参数");
+        rule.Parameters[SeatingRule.ParamKeys.Ratio] = "NaN";
+        Assert(Math.Abs(rule.GetParamDouble(SeatingRule.ParamKeys.Ratio, 0.5) - 0.5) < 1e-9,
+            "文本NaN参数未回退");
+        var height = new SeatingRule(RuleType.HeightSort, "无限最小差");
+        rejected = false;
+        try { height.SetParam(SeatingRule.ParamKeys.MinGap, double.PositiveInfinity); }
+        catch (ArgumentException) { rejected = true; }
+        Assert(rejected && Math.Abs(height.GetParamDouble(SeatingRule.ParamKeys.MinGap, 3) - 3) < 1e-9,
+            "Infinity未被拒绝或未回退到默认值");
+
+        var room = new Classroom(1, 2);
+        var invalidVision = Student("invalid", "无效视力");
+        invalidVision.Vision = double.PositiveInfinity;
+        var validVision = Student("valid", "有效视力");
+        validVision.Vision = 5.0;
+        room.Seats[0, 0].Student = invalidVision;
+        room.Seats[0, 1].Student = validVision;
+        var sort = new SeatingRule(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All };
+        Assert(new RuleEngine(room, [invalidVision, validVision], [sort]).EvaluateRule(sort),
+            "Infinity视力未作为无效字段跳过");
+    }
+
+    private static void LayoutMetadataInvalidatesCache()
+    {
+        var room = new Classroom(2, 1);
+        var a = Student("a", "甲");
+        room.Seats[1, 0].Student = a;
+        var back = new SeatingRule(RuleType.MustBeBackRow, "后排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"]
+        };
+        back.SetParam(SeatingRule.ParamKeys.N, 1);
+        var engine = new RuleEngine(room, [a], [back]);
+        Assert(engine.EvaluateRule(back), "2排时第2排应满足后排");
+
+        Seat preserved = room.Seats[1, 0];
+        room.Rows = 3;
+        room.Seats = new Seat[3, 1];
+        for (int row = 0; row < room.Rows; row++) room.Seats[row, 0] = new Seat(row, 0, true);
+        room.Seats[1, 0] = preserved;
+        engine.NotifySeatChange(preserved);
+        Assert(!engine.EvaluateRule(back), "教室扩容后缓存仍把第2排当作最后一排");
+
+        var deskRoom = new Classroom(1, 4);
+        var male1 = Student("m1", "男1"); male1.Gender = Gender.Male;
+        var male2 = Student("m2", "男2"); male2.Gender = Gender.Male;
+        var female1 = Student("f1", "女1"); female1.Gender = Gender.Female;
+        var female2 = Student("f2", "女2"); female2.Gender = Gender.Female;
+        List<Student> deskStudents = [male1, male2, female1, female2];
+        for (int i = 0; i < deskStudents.Count; i++) deskRoom.Seats[0, i].Student = deskStudents[i];
+        var mix = new SeatingRule(RuleType.GenderMix, "男女同桌") { StudentSelector = StudentSelectorType.All };
+        mix.SetParam(SeatingRule.ParamKeys.Ratio, 1);
+        var deskEngine = new RuleEngine(deskRoom, deskStudents, [mix]);
+        Assert(!deskEngine.EvaluateRule(mix), "初始两桌同性应不满足");
+        deskRoom.ToggleDeskmateAdjacent(1);
+        deskEngine.NotifySeatChange(deskRoom.Seats[0, 1]);
+        Assert(deskEngine.EvaluateRule(mix), "同桌分组变化未使性别规则缓存失效");
+
+        deskRoom.DeskmateGroups = [[0, 1], [2, 3]];
+        Assert(!deskEngine.EvaluateRule(mix), "恢复初始同性分组后应不满足");
+        deskRoom.DeskmateGroups = [[0, 2], [1, 3]];
+        Assert(deskEngine.EvaluateRule(mix), "同数量但成员变化的同桌分组未使缓存失效");
+
+        deskRoom.DeskmateGroups = [[0, 1], [2, 3]];
+        Assert(!deskEngine.EvaluateRule(mix), "原地变更测试初始布局应不满足");
+        deskRoom.DeskmateGroups[0] = [0, 2];
+        deskRoom.DeskmateGroups[1] = [1, 3];
+        deskRoom.NotifyDeskmateGroupsChanged();
+        Assert(deskEngine.EvaluateRule(mix), "同桌分组原地变更通知未使缓存失效");
+    }
+
+    private static void OffenderSeatsCoverCompositeAndHistory()
+    {
+        var room = new Classroom(2, 1);
+        var a = Student("a", "甲");
+        room.Seats[1, 0].Student = a;
+        var history = new SeatingSnapshot { Rows = 2, Columns = 1 };
+        history.Assignments.Add(Pair("a", 1, 0));
+        var consecutive = new SeatingRule(RuleType.NotBackRowConsecutive, "连续后排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Hard
+        };
+        consecutive.SetParam(SeatingRule.ParamKeys.N, 1);
+        var root = new SeatingRule(RuleType.CompositeAnd, "连续后排组合")
+        {
+            IsComposite = true,
+            ChildRuleIds = [consecutive.Id],
+            Priority = RulePriority.Hard
+        };
+        var engine = new RuleEngine(room, [a], [consecutive, root]);
+        engine.SetHistorySnapshots([history]);
+        Assert(!engine.EvaluateRule(root), "连续两轮后排应违规");
+        HashSet<int> seats = engine.CollectOffenderSeatKeys(root.Id);
+        Assert(seats.Contains(SeatKey(room.Seats[1, 0])), "组合历史规则未汇总违规座位");
+    }
+
+    private static void ZeroRandomnessTargetExcludesSource()
+    {
+        var room = new Classroom(2, 2);
+        List<Student> students = [Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")];
+        for (int i = 0; i < students.Count; i++) room.Seats[i / 2, i % 2].Student = students[i];
+        var solver = new SeatingSolver(room, students, []) { Seed = 7, SearchRandomness = 0 };
+        List<Seat> movable = (List<Seat>)InvokeSolver(solver, "CollectMovableSeats");
+        List<Seat> active = room.GetActiveSeats();
+        Seat source = movable[0];
+        Seat target = (Seat)InvokeSolver(solver, "SelectRuleAwareTarget", source, movable, active, null);
+        Assert(target != null && target != source, "随机度0仍把源座位作为交换目标");
+    }
+
+    private static void ByAreaHardRuleIsDynamic()
+    {
+        var room = new Classroom(3, 1);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[2, 0].Student = b;
+        var rule = new SeatingRule(RuleType.MustInSeatRange, "前两排学生坐第一排")
+        {
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "前2排",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        var solver = new SeatingSolver(room, [a, b], [rule])
+        {
+            Strength = SolveStrength.Low,
+            MaxSeconds = 1,
+            Seed = 20261126
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "动态ByArea硬规则被静态允许域误判为无解");
+        Assert(new RuleEngine(room, [a, b], [rule]).EvaluateRule(rule), "最终布局未满足动态ByArea规则");
+    }
+
+    private static void AllRuleTypesIncrementalMatch()
+    {
+        var room = new Classroom(3, 6);
+        List<Student> students =
+        [
+            Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")
+        ];
+        for (int i = 0; i < students.Count; i++)
+        {
+            students[i].Vision = 4.2 + i * 0.2;
+            students[i].Height = 150 + i * 7;
+            students[i].Grade = 70 + i * 5;
+            students[i].Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            students[i].Group = "组" + i % 2;
+            students[i].IsLeader = i == 0;
+            room.Seats[i / 2, (i % 2) * 2].Student = students[i];
+        }
+        List<SeatingSnapshot> history = [SeatingSnapshot.FromClassroom(room, "历史", SnapshotType.Manual)];
+        List<string> ids = students.Select(student => student.Id).ToList();
+        foreach (RuleType type in Enum.GetValues(typeof(RuleType)))
+        {
+            var rule = new SeatingRule(type, type.ToString())
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [.. ids],
+                TargetRow = 0,
+                TargetColumn = 0,
+                SeatRangeValue = "1"
+            };
+            RuleDefaults.Apply(rule);
+            List<SeatingRule> rules = [rule];
+            var engine = new RuleEngine(room, students, rules) { VerifyIncremental = true };
+            engine.SetHistorySnapshots(history);
+            AssertObjectiveMatchesFull(engine, room, students, rules, history, type + "首次");
+            HashSet<int> detailedKeys = engine.CollectViolationsDetailed()
+                .Where(violation => violation.RuleId == rule.Id)
+                .SelectMany(violation => violation.Seats)
+                .Select(seat => seat.Row * 1000 + seat.Column).ToHashSet();
+            HashSet<int> lightweightKeys = engine.CollectOffenderSeatKeys(rule.Id);
+            Assert(detailedKeys.SetEquals(lightweightKeys),
+                type + "轻量违规座位与详细诊断不一致");
+            (room.Seats[0, 0].Student, room.Seats[0, 2].Student) = (room.Seats[0, 2].Student, room.Seats[0, 0].Student);
+            engine.NotifySeatChange(room.Seats[0, 0], room.Seats[0, 2]);
+            AssertObjectiveMatchesFull(engine, room, students, rules, history, type + "交换");
+            (room.Seats[0, 0].Student, room.Seats[0, 2].Student) = (room.Seats[0, 2].Student, room.Seats[0, 0].Student);
+            engine.NotifySeatChange(room.Seats[0, 0], room.Seats[0, 2]);
+        }
+    }
+
+    private static void PublicSolveInvariantMatrix()
+    {
+        (SolveStrength Strength, bool Ga, bool Pareto)[] configurations =
+        [
+            (SolveStrength.Low, false, false),
+            (SolveStrength.Balanced, false, false),
+            (SolveStrength.High, false, false),
+            (SolveStrength.High, true, true)
+        ];
+        foreach ((SolveStrength strength, bool ga, bool pareto) in configurations)
+        {
+            var room = new Classroom(3, 3);
+            List<Student> students = [];
+            for (int i = 0; i < 6; i++)
+            {
+                var student = Student("s" + i, "学生" + i);
+                student.Vision = 4.1 + i * 0.15;
+                student.Height = 150 + i * 5;
+                student.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+                students.Add(student);
+            }
+            var front = new SeatingRule(RuleType.MustBeFrontRow, "甲前排")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["s0"],
+                Priority = RulePriority.Hard
+            };
+            front.SetParam(SeatingRule.ParamKeys.N, 1);
+            List<SeatingRule> rules =
+            [
+                front,
+                new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium },
+                new(RuleType.HeightSort, "身高") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low }
+            ];
+            var solver = new SeatingSolver(room, students, rules)
+            {
+                Strength = strength,
+                MaxSeconds = 1,
+                Seed = 20261126,
+                UseGeneticAlgorithm = ga,
+                UseParetoPopulation = pareto
+            };
+            SeatingResult result = solver.Solve();
+            List<string> seatedIds = room.GetActiveSeats().Where(seat => seat.Student != null)
+                .Select(seat => seat.Student.Id).ToList();
+            Assert(result.IsSuccess && seatedIds.Count == students.Count
+                && seatedIds.Distinct().Count() == students.Count
+                && seatedIds.All(id => students.Any(student => student.Id == id)),
+                "公开Solve未形成有效座位上的完整排列");
+            var engine = new RuleEngine(room, students, rules);
+            Assert(engine.EvaluateAllRules(out int hardSat, out int hardTotal, out int softSat, out int softTotal, out _) >= 0,
+                "独立全量评价失败");
+            Assert(result.HardConstraintsSatisfied == hardSat && result.HardConstraintsTotal == hardTotal
+                && result.SoftConstraintsSatisfied == softSat && result.SoftConstraintsTotal == softTotal,
+                "结果Hard/Soft统计与独立全量评价不一致");
+            Assert(result.BestObjective.CompareTo(result.InitialObjective) <= 0,
+                "最终目标劣于初始可行目标");
+            Assert(engine.EvaluateObjective().CompareTo(result.BestObjective) == 0,
+                "最终布局目标与BestObjective不一致");
+        }
+    }
+
+    private static void SmallInstanceMatchesExhaustiveOptimum()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲"); a.Vision = 4.0; a.Height = 180;
+        var b = Student("b", "乙"); b.Vision = 5.0; b.Height = 150;
+        var c = Student("c", "丙"); c.Vision = 4.5; c.Height = 160;
+        var d = Student("d", "丁"); d.Vision = 5.2; d.Height = 170;
+        List<Student> students = [a, b, c, d];
+        var frontA = new SeatingRule(RuleType.MustBeFrontRow, "甲前排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Medium
+        };
+        frontA.SetParam(SeatingRule.ParamKeys.N, 1);
+        List<SeatingRule> rules =
+        [
+            new(RuleType.VisionPriority, "视力") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.High },
+            frontA,
+            new(RuleType.HeightSort, "身高") { StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low }
+        ];
+        List<Seat> seats = room.GetActiveSeats();
+        List<Student[]> permutations = [];
+        void Permute(List<Student> remaining, List<Student> current)
+        {
+            if (remaining.Count == 0)
+            {
+                permutations.Add(current.ToArray());
+                return;
+            }
+            for (int i = 0; i < remaining.Count; i++)
+            {
+                Student selected = remaining[i];
+                remaining.RemoveAt(i);
+                current.Add(selected);
+                Permute(remaining, current);
+                current.RemoveAt(current.Count - 1);
+                remaining.Insert(i, selected);
+            }
+        }
+        Permute(students, []);
+        ObjectiveVector best = null;
+        foreach (Student[] permutation in permutations)
+        {
+            room.ClearAllAssignments();
+            for (int i = 0; i < seats.Count; i++) seats[i].Student = permutation[i];
+            ObjectiveVector objective = new RuleEngine(room, students, rules).EvaluateObjective();
+            if (best == null || objective.CompareTo(best) < 0) best = objective;
+        }
+
+        room.ClearAllAssignments();
+        var solver = new SeatingSolver(room, students, rules)
+        {
+            Strength = SolveStrength.High,
+            MaxSeconds = 0,
+            Seed = 20261126
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.BestObjective.CompareTo(best) == 0,
+            "小实例求解结果未达到穷举最优：" + result.BestObjective + " / " + best);
+    }
+
+    private static void VisionLegacyBoundaryTwoPointZero()
+    {
+        Assert(VisionHelper.TryParse("2.0", out double value) && Math.Abs(value - 5.3) < 0.001,
+            "旧写法 2.0 应换算并舍入为标准对数视力 5.3，实际：" + value);
+        Assert(Math.Abs(VisionHelper.Parse(2.0) - 5.3) < 0.001, "Parse 与 TryParse 对 2.0 口径不一致");
+        Assert(!VisionHelper.TryParse("2.9", out _), "超出换算范围的 2.9 不应视为有效");
+        Assert(!VisionHelper.TryParse("5.31", out _), "超出 5.3 的数值不应被舍入放行");
+    }
+
+    private static void CrossClassClipboardSuffixAndSparseMask()
+    {
+        var full = new Student("张三")
+        {
+            Id = "s1", StudentNumber = "001", Gender = Gender.Male, Height = 171,
+            Vision = 4.8, Group = "第一组", IsLeader = true, Grade = 96, Notes = "备注"
+        };
+        full.CustomProperties["特长"] = "合唱";
+        var sparse = new Student("李四") { Id = "s2" };
+        string json = CrossClassClipboard.BuildJson(null, [full, sparse]);
+        RuleTransferPackage withSuffix = CrossClassClipboard.Read(json + "\n以上是导出说明 {不含JSON}");
+        Assert(withSuffix != null && withSuffix.Students.Count == 2, "JSON 尾部附带说明时未能解析");
+        List<StudentImportRow> rows = CrossClassClipboard.ImportStudents(withSuffix.Students);
+        Assert(rows[0].Provided == StudentImportFields.All, "完整学生掩码不应缺少字段");
+        StudentImportFields sparseMask = rows[1].Provided;
+        Assert(sparseMask.HasFlag(StudentImportFields.Name)
+            && !sparseMask.HasFlag(StudentImportFields.Height)
+            && !sparseMask.HasFlag(StudentImportFields.Vision)
+            && !sparseMask.HasFlag(StudentImportFields.Grade)
+            && !sparseMask.HasFlag(StudentImportFields.Group)
+            && !sparseMask.HasFlag(StudentImportFields.Notes)
+            && !sparseMask.HasFlag(StudentImportFields.Gender)
+            && !sparseMask.HasFlag(StudentImportFields.IsLeader)
+            && !sparseMask.HasFlag(StudentImportFields.CustomProperties)
+            && !sparseMask.HasFlag(StudentImportFields.StudentNumber),
+            "未填写字段不应进入覆盖掩码，否则会清空目标班学生信息：" + sparseMask);
+
+        // 稀疏学生覆盖同名学生时，不应把目标班原有的班干部标记清掉。
+        var target = new Student("李四") { Id = "keep", IsLeader = true };
+        target.CustomProperties["保留项"] = "原值";
+        List<Student> existing = [target];
+        StudentImportPlan overwrite = StudentImportPlanner.Build([rows[1]], existing,
+            ImportConflictStrategy.Overwrite);
+        StudentImportPlanner.Apply(overwrite, existing);
+        Assert(existing.Count == 1 && ReferenceEquals(existing[0], target),
+            "稀疏跨班学生覆盖改动了学生集合");
+        Assert(target.IsLeader && target.CustomProperties["保留项"] == "原值",
+            "稀疏跨班学生覆盖误清空了目标班班干部标记或自定义属性");
+
+        string v2 = json.Replace("\"Version\":1", "\"Version\":2");
+        Assert(v2 != json && CrossClassClipboard.Read(v2) == null, "未知载荷版本应被拒绝");
+    }
+
+    private static void CsvUnspecifiedGenderAndApostropheRoundTrip()
+    {
+        string csv = "姓名,性别,备注\r\n张三,未填,'说明\r\n李四,未填写,''=重点\r\n\"王五\",女,''- 提醒\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 3, "CSV 行数错误：" + rows.Count);
+        Assert(rows[0].Student.Gender == Gender.Unspecified
+            && !rows[0].Warnings.Any(w => w.Contains("性别")),
+            "导出文件中的“未填”性别不应产生警告");
+        Assert(rows[0].Student.Notes == "'说明", "原有单引号开头的普通备注被改写：" + rows[0].Student.Notes);
+        Assert(rows[1].Student.Notes == "'=重点", "原值以单引号+公式字符开头时往返丢失引号：" + rows[1].Student.Notes);
+        Assert(rows[2].Student.Notes == "'- 提醒" && rows[2].Student.Gender == Gender.Female,
+            "带引号包裹的单引号公式样式备注往返错误：" + rows[2].Student.Notes);
+    }
+
+    private static void TsvMultilineQuotedCommaDetectSeparator()
+    {
+        string tsv = "姓名\t备注\r\n张三\t\"第一行\r\n, a,b\r\n第二行\"\r\n李四\t普通\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(tsv);
+        Assert(rows.Count == 2, "TSV 被误判为逗号分隔，记录数：" + rows.Count);
+        Assert(rows[0].Student.Name == "张三"
+            && rows[0].Student.Notes.Contains("第一行") && rows[0].Student.Notes.Contains(", a,b"),
+            "引号内多行逗号内容解析错误：" + (rows[0].Student == null ? "" : rows[0].Student.Notes));
+        Assert(rows[1].Student.Name == "李四" && rows[1].Student.Notes == "普通",
+            "第二条 TSV 记录解析错误");
+    }
+
+    private static void FairnessDeskmateChangedWhileUnchanged()
+    {
+        var room = new Classroom(1, 4) { DeskmateGroups = [[0, 1], [2, 3]] };
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        var d = Student("d", "丁");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = c;
+        room.Seats[0, 2].Student = b;
+        room.Seats[0, 3].Student = d;
+        var snap = new SeatingSnapshot { Rows = 1, Columns = 4, HasDeskmates = true, DeskmateGroups = [[0, 1], [2, 3]] };
+        snap.Assignments.Add(Pair("a", 0, 0));
+        snap.Assignments.Add(Pair("b", 0, 1));
+        snap.Assignments.Add(Pair("c", 0, 2));
+        snap.Assignments.Add(Pair("d", 0, 3));
+        SnapshotDiff diff = FairnessAnalyzer.Diff(room, [a, b, c, d], snap);
+        Assert(diff.Unchanged == 2 && diff.Moved == 2, "未移动/移动人数统计错误");
+        Assert(diff.DeskmateChanged == 4, "位置未变但同桌被换掉的学生未计入换同桌，实际：" + diff.DeskmateChanged);
+    }
+
+    private static void LibrarySearchMatchesBeyondScanLimit()
+    {
+        string dir = Path.Combine(TempRoot, "library-search-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        DateTime baseTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (int i = 0; i < 301; i++)
+        {
+            string path = Path.Combine(dir, "c" + i.ToString("000") + ".seat");
+            var cls = new ClassGroup { Name = i == 300 ? "目标班级" : "普通班级" + i };
+            ClassFileService.Save(cls, path);
+            // 目标文件最旧，按修改时间排序会落在第 301 位（超出旧扫描上限）。
+            File.SetLastWriteTimeUtc(path, i == 300 ? baseTime : baseTime.AddMinutes(i + 1));
+        }
+        List<LibraryItem> found = ClassLibraryService.ScanFolder(dir, null, "目标班级", "测试");
+        Assert(found.Count == 1 && found[0].ClassName == "目标班级",
+            "按名称搜索时目标文件排在第 301 位被漏掉，命中数：" + found.Count);
+    }
+
+    private static void DiagnosisIgnoresDisabledCompositeChildren()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(2, 3) };
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        cls.Students.Add(a);
+        cls.Students.Add(b);
+        var childRow = new SeatingRule(RuleType.SameRowRequired, "同排要求")
+        {
+            Id = "child-row", StudentSelector = StudentSelectorType.Individual, StudentIds = ["a", "b"],
+            Usage = RuleUsage.SubRuleOnly, IsEnabled = true
+        };
+        var childMissing = new SeatingRule(RuleType.MustBeFrontRow, "缺学生")
+        {
+            Id = "child-missing", StudentSelector = StudentSelectorType.Individual, StudentIds = ["missing"],
+            Usage = RuleUsage.SubRuleOnly, IsEnabled = true
+        };
+        var disabledGroup = new SeatingRule(RuleType.CompositeAnd, "已停用规则组")
+        {
+            Id = "group", IsComposite = true, IsEnabled = false,
+            ChildRuleIds = ["child-row", "child-missing"]
+        };
+        var forbiddenRow = new SeatingRule(RuleType.SameRowForbidden, "不同排")
+        {
+            Id = "neg-row", StudentSelector = StudentSelectorType.Individual, StudentIds = ["a", "b"]
+        };
+        cls.Rules.AddRange([childRow, childMissing, disabledGroup, forbiddenRow]);
+        List<string> messages = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(!messages.Any(m => m.Contains("互相矛盾")), "停用规则组内的子规则仍被诊断为矛盾");
+        Assert(!messages.Any(m => m.Contains("已不存在")), "停用规则组内的子规则仍被诊断为学生缺失");
+    }
+
+    private static void CompositeCycleAndFolderNormalize()
+    {
+        string path = TempFile("cycle-normalize.seat");
+        var cls = new ClassGroup { Classroom = new Classroom(2, 2) };
+        cls.Students.Add(Student("a", "甲"));
+        cls.Students.Add(Student("b", "乙"));
+        var groupA = new SeatingRule(RuleType.CompositeAnd, "组A")
+        {
+            Id = "A", IsComposite = true, CompositeOp = CompositeOperator.And,
+            Priority = RulePriority.Hard
+        };
+        var groupB = new SeatingRule(RuleType.CompositeAnd, "组B")
+        {
+            Id = "B", IsComposite = true, CompositeOp = CompositeOperator.And
+        };
+        groupA.ChildRuleIds = ["B"];
+        groupB.ChildRuleIds = ["A"];
+        cls.Rules.Add(groupA);
+        cls.Rules.Add(groupB);
+        cls.RuleFolders.Add(new RuleFolder { Id = "f1", Name = "架1", ParentId = "f2" });
+        cls.RuleFolders.Add(new RuleFolder { Id = "f2", Name = "架2", ParentId = "f1" });
+        ClassFileService.Save(cls, path);
+
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.LoadWarnings.Any(w => w.Contains("循环引用")),
+            "组合规则循环引用未产生警告");
+        Assert(loaded.Rules.Any(r => r.HasInvalidCompositeReferences),
+            "循环组合规则未标记引用损坏（失败关闭）");
+        Assert(!loaded.Rules.All(r => r.Usage == RuleUsage.SubRuleOnly),
+            "循环环内规则全部被标记为仅子规则，顶层评价会静默跳过");
+        var engine = new RuleEngine(loaded.Classroom, loaded.Students, loaded.Rules);
+        Assert(loaded.Rules.Any(r => engine.IsStandaloneRule(r)),
+            "循环组合规则没有任何顶层入口");
+        engine.EvaluateAllRules(out int hardSatisfied, out int hardTotal, out _, out _, out _);
+        Assert(hardTotal >= 1 && hardSatisfied == 0,
+            "损坏的循环硬性规则组未按未满足计入统计：" + hardSatisfied + "/" + hardTotal);
+
+        Assert(loaded.LoadWarnings.Any(w => w.Contains("规则架") && w.Contains("循环")),
+            "规则架父子循环未产生警告");
+        Assert(loaded.RuleFolders.All(f => string.IsNullOrEmpty(f.ParentId)
+                || loaded.RuleFolders.Count(p => p.Id == f.ParentId) == 1),
+            "规则架存在重复/悬空父级");
+        Assert(loaded.RuleFolders.Any(f => string.IsNullOrEmpty(f.ParentId)),
+            "规则架循环断开后缺少顶层规则架");
+    }
+
+    private static void KnuthSamplingCountsDeadEnds()
+    {
+        // 12 座 12 人：11 人只能坐 0..10，1 人只能坐 0 或 11，真实方案数 = 11!。
+        // Knuth 采样有一半走不通，旧实现丢弃 0 样本会把结果高估约 2 倍。
+        List<List<int>> domains = [];
+        for (int i = 0; i < 11; i++) domains.Add([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        domains.Add([0, 11]);
+        SolutionSpaceEstimate estimate = SolutionSpaceEstimator.Estimate(domains, 12, new Random(12345));
+        double expected = Math.Log10(39916800); // 11!
+        Assert(estimate.Success && estimate.Feasible && !estimate.Exact, "该场景应走采样估算");
+        Assert(Math.Abs(estimate.Log10Count - expected) < 0.2,
+            "采样估计受死路样本影响偏离 11!：expected 10^" + expected.ToString("0.000")
+            + "，actual 10^" + estimate.Log10Count.ToString("0.000"));
+    }
+
+    private static void CustomConditionPropertyWithSpaces()
+    {
+        var student = Student("a", "甲");
+        student.CustomProperties["数学 成绩"] = "90";
+        student.CustomProperties["Math Score"] = "85";
+        Assert(StudentCondition.TryParse("数学 成绩 >= 80", out StudentCondition chinese, out string e1),
+            "含空格中文属性条件解析失败：" + e1);
+        Assert(chinese.IsMatch(student), "含空格中文自定义属性无法被条件匹配");
+        Assert(StudentCondition.TryParse("MathScore >= 80", out StudentCondition english, out string e2),
+            "去空格英文属性条件解析失败：" + e2);
+        Assert(english.IsMatch(student), "英文自定义属性去空格后无法匹配含空格属性名");
+    }
+
+    private static void VisionStringParseStrict()
+    {
+        Assert(double.IsNaN(VisionHelper.Parse("0", double.NaN)),
+            "字符串视力 0 不应被钳位成 3.0");
+        Assert(double.IsNaN(VisionHelper.Parse("-1", double.NaN)),
+            "负数字符串视力不应被钳位成 3.0");
+        Assert(double.IsNaN(VisionHelper.Parse("9.9", double.NaN)),
+            "超出 5.3 的字符串视力不应被钳位成 5.3");
+        Assert(Math.Abs(VisionHelper.Parse("2.0", double.NaN) - 5.3) < 0.001,
+            "合法旧写法 2.0 仍应换算为 5.3");
+
+        string path = TempFile("vision-strict.seat");
+        var cls = new ClassGroup { Classroom = new Classroom(2, 2) };
+        var a = Student("a", "甲");
+        a.Height = 160; a.Vision = 4.9; a.Grade = 80;
+        var b = Student("b", "乙");
+        b.Height = 165; b.Vision = 5.0; b.Grade = 85;
+        cls.Students.Add(a);
+        cls.Students.Add(b);
+        ClassFileService.Save(cls, path);
+        string text = File.ReadAllText(path);
+        text = text.Replace("|4.9|", "|0|").Replace("|5.0|", "|9.9|");
+        File.WriteAllText(path, text);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Students.All(s => !s.HasVision && double.IsNaN(s.Vision)),
+            "损坏的视力字段未按未填写加载，仍被钳位参与规则");
+    }
+
+    private static void GenderSelectorCaseInsensitive()
+    {
+        var male = Student("m", "男"); male.Gender = Gender.Male;
+        var female = Student("f", "女"); female.Gender = Gender.Female;
+        var other = Student("o", "其他"); other.Gender = Gender.Other;
+        SeatingRule Make(string value)
+        {
+            return new SeatingRule(RuleType.MustBeFrontRow, "按性别")
+            {
+                StudentSelector = StudentSelectorType.ByGender,
+                StudentSelectorValue = value
+            };
+        }
+        Assert(Make("male").IsStudentMatch(male) && Make("MALE").IsStudentMatch(male),
+            "按性别选择器未忽略大小写");
+        Assert(Make("female").IsStudentMatch(female), "Female 未匹配女生");
+        Assert(Make("other").IsStudentMatch(other) && Make("其他").IsStudentMatch(other),
+            "按性别选择器无法匹配“其他”");
+        Assert(!Make("male").IsStudentMatch(female), "男生选择器误匹配女生");
+    }
+
+    private static void IdsWithCommaRoundTrip()
+    {
+        string path = TempFile("comma-ids.seat");
+        var cls = new ClassGroup { Classroom = new Classroom(2, 2) };
+        var s = Student("a,b", "甲");
+        cls.Students.Add(s);
+        var child = new SeatingRule(RuleType.MustBeFrontRow, "子规则")
+        {
+            Id = "r,1", StudentSelector = StudentSelectorType.Individual, StudentIds = ["a,b"]
+        };
+        var parent = new SeatingRule(RuleType.CompositeAnd, "组")
+        {
+            Id = "p,2", IsComposite = true, ChildRuleIds = ["r,1"]
+        };
+        cls.Rules.Add(child);
+        cls.Rules.Add(parent);
+        ClassFileService.Save(cls, path);
+
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Students.Single().Id == "a,b", "含逗号学生 ID 往返丢失");
+        SeatingRule loadedChild = loaded.Rules.Single(r => r.Name == "子规则");
+        SeatingRule loadedParent = loaded.Rules.Single(r => r.Name == "组");
+        Assert(loadedChild.Id == "r,1" && loadedChild.StudentIds.SequenceEqual(new[] { "a,b" }),
+            "规则学生引用含逗号时被拆分：" + string.Join("|", loadedChild.StudentIds));
+        Assert(loadedParent.ChildRuleIds.SequenceEqual(new[] { "r,1" }),
+            "组合子规则 ID 含逗号时被拆分：" + string.Join("|", loadedParent.ChildRuleIds));
+        Assert(!loaded.LoadWarnings.Any(w => w.Contains("无效") || w.Contains("不存在")),
+            "含逗号 ID 往返产生了引用清理警告");
+    }
+
+    private static void ConsecutiveHistoryOrderedByCreateTime()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(3, 2) };
+        var a = Student("a", "甲");
+        cls.Students.Add(a);
+        cls.Classroom.Seats[2, 0].Student = a;
+        DateTime baseTime = new DateTime(2026, 1, 1);
+        SeatingSnapshot Make(string name, int day, int row)
+        {
+            var snap = new SeatingSnapshot { Name = name, CreateTime = baseTime.AddDays(day), Rows = 3, Columns = 2 };
+            snap.Assignments.Add(Pair("a", row, 0));
+            return snap;
+        }
+        var oldest = Make("旧", 0, 2);   // 最后一排
+        var middle = Make("中", 1, 2);   // 最后一排
+        var newest = Make("新", 2, 0);   // 最新一轮不在最后一排
+
+        var backRule = new SeatingRule(RuleType.NotBackRowConsecutive, "后排连续")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"]
+        };
+        backRule.SetParam(SeatingRule.ParamKeys.N, "2");
+        var engine = new RuleEngine(cls.Classroom, cls.Students, [backRule]);
+        engine.SetHistorySnapshots([oldest, middle, newest]);
+        Assert(engine.EvaluateRule(backRule), "连续规则按列表旧顺序误取到最旧两轮快照");
+
+        var rangeRule = new SeatingRule(RuleType.NotConsecutiveInSeatRange, "范围连续")
+        {
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+            SeatRange = SeatRangeType.BackRows, SeatRangeValue = "1"
+        };
+        rangeRule.SetParam(SeatingRule.ParamKeys.Count, "2");
+        var rangeEngine = new RuleEngine(cls.Classroom, cls.Students, [rangeRule]);
+        rangeEngine.SetHistorySnapshots([oldest, middle, newest]);
+        Assert(rangeEngine.EvaluateRule(rangeRule), "范围连续规则未按创建时间取最新历史");
+    }
+
+    private static void FairnessSingleRowNoDoubleCount()
+    {
+        var room = new Classroom(1, 3);
+        var a = Student("a", "甲");
+        room.Seats[0, 0].Student = a;
+        var snap = new SeatingSnapshot { Rows = 1, Columns = 3 };
+        snap.Assignments.Add(Pair("a", 0, 0));
+        StudentFairness fairness = FairnessAnalyzer.Analyze(room, [a], [snap]).Single();
+        Assert(fairness.FrontCount == 1 && fairness.BackCount == 0,
+            "单排快照同时计入前排与后排：前=" + fairness.FrontCount + " 后=" + fairness.BackCount);
+        Assert(fairness.ConsecutiveFront == 2 && fairness.ConsecutiveBack == 0,
+            "单排连续前后排次数错误：前=" + fairness.ConsecutiveFront + " 后=" + fairness.ConsecutiveBack);
+    }
+
+    private static void CsvStrayQuoteDoesNotSwallowColumns()
+    {
+        string csv = "姓名,性别,备注,小组\r\n"
+            + "张三,男,备注\"重要,三组\r\n"
+            + "李四,女,\"未闭合,二组\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 2, "CSV 记录数错误：" + rows.Count);
+        Assert(rows[0].Error == null && rows[0].Student.Group == "三组"
+            && rows[0].Student.Notes.Contains("\""),
+            "字段中间孤立引号吞掉了后续列：" + (rows[0].Student == null ? "" : rows[0].Student.Group));
+        Assert(rows[1].Student.Group == "二组"
+            && rows[1].Warnings.Any(w => w.Contains("引号")),
+            "未闭合引用字段未按普通文本解析保列");
+    }
+
+    private static void LibrarySpacedKeysTrimmed()
+    {
+        string path = TempFile("library-spaced.seat");
+        File.WriteAllText(path,
+            "CLSSEAT 3\n\n[Class]\nName = 空格班\nGrade = 七年级\n\n"
+            + "[Classroom]\nRows = 6\nColumns = 8\n\n[End]\n");
+        LibraryItem item = ClassLibraryService.ReadInfo(path, false);
+        Assert(item.ClassName == "空格班" && item.Grade == "七年级",
+            "班级库未读取带空格的键值：name=" + item.ClassName + " grade=" + item.Grade);
+        Assert(item.Rows == 6 && item.Columns == 8,
+            "班级库未读取带空格的布局键值：" + item.Rows + "×" + item.Columns);
+    }
+
+    private static void DiagnosisDistanceBoundsSameStudents()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(3, 2) };
+        foreach (string id in new[] { "a", "b", "c", "d" })
+            cls.Students.Add(Student(id, "学生" + id));
+        var lower = new SeatingRule(RuleType.DistanceAtLeast, "甲乙远离")
+        {
+            Priority = RulePriority.Hard, StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        lower.SetParam(SeatingRule.ParamKeys.Distance, "5");
+        var upperOther = new SeatingRule(RuleType.DistanceAtMost, "丙丁靠近")
+        {
+            Priority = RulePriority.Hard, StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["c", "d"]
+        };
+        upperOther.SetParam(SeatingRule.ParamKeys.Distance, "3");
+        cls.Rules.Add(lower);
+        cls.Rules.Add(upperOther);
+        List<string> messages = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(!messages.Any(m => m.Contains("不存在同时满足的座位组合")),
+            "不同学生组的距离上下限被误判为矛盾：" + string.Join(" | ", messages));
+
+        var upperSame = new SeatingRule(RuleType.DistanceAtMost, "甲乙靠近")
+        {
+            Priority = RulePriority.Hard, StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        upperSame.SetParam(SeatingRule.ParamKeys.Distance, "3");
+        cls.Rules.Remove(upperOther);
+        cls.Rules.Add(upperSame);
+        messages = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(messages.Any(m => m.Contains("距离下限 5") && m.Contains("不存在同时满足的座位组合")),
+            "同一对学生的距离上下限矛盾未被诊断：" + string.Join(" | ", messages));
+    }
+
+    private static void RuleCloneSubtreeIndependent()
+    {
+        var root = new SeatingRule(RuleType.CompositeAnd, "根规则组")
+        {
+            Id = "root", IsComposite = true, ChildRuleIds = ["child"], Usage = RuleUsage.Standalone
+        };
+        var child = new SeatingRule(RuleType.GradeStratification, "子规则")
+        {
+            Id = "child", IsComposite = true, ChildRuleIds = ["leaf"], Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.High
+        };
+        child.SetParam(SeatingRule.ParamKeys.Tiers, 4);
+        var leaf = new SeatingRule(RuleType.HeightSort, "叶规则")
+        {
+            Id = "leaf", Usage = RuleUsage.SubRuleOnly
+        };
+        List<SeatingRule> rules = [root, child, leaf];
+        List<SeatingRule> clones = RuleTree.CloneSubtree(rules, root);
+        Assert(clones.Count == 3, "子规则树深拷贝数量错误：" + clones.Count);
+        SeatingRule rootCopy = clones[0];
+        SeatingRule childCopy = clones[1];
+        SeatingRule leafCopy = clones[2];
+        Assert(rootCopy.Id != "root" && childCopy.Id != "child" && leafCopy.Id != "leaf",
+            "深拷贝未重新分配规则 Id");
+        Assert(rootCopy.Id != childCopy.Id && childCopy.Id != leafCopy.Id && rootCopy.Id != leafCopy.Id,
+            "深拷贝 Id 出现重复");
+        Assert(rootCopy.Name == "根规则组 副本" && rootCopy.Usage == RuleUsage.Standalone,
+            "根副本名称或参与方式错误：" + rootCopy.Name + "/" + rootCopy.Usage);
+        Assert(childCopy.Usage == RuleUsage.SubRuleOnly && leafCopy.Usage == RuleUsage.SubRuleOnly,
+            "子规则副本应为仅子规则生效");
+        Assert(rootCopy.ChildRuleIds.Count == 1 && rootCopy.ChildRuleIds[0] == childCopy.Id,
+            "根副本未把子规则引用映射到新 Id");
+        Assert(childCopy.ChildRuleIds.Count == 1 && childCopy.ChildRuleIds[0] == leafCopy.Id,
+            "子规则副本未把孙规则引用映射到新 Id");
+        Assert(childCopy.GetParamInt(SeatingRule.ParamKeys.Tiers, 0) == 4,
+            "深拷贝未复制规则参数");
+        childCopy.SetParam(SeatingRule.ParamKeys.Tiers, 7);
+        Assert(child.GetParamInt(SeatingRule.ParamKeys.Tiers, 0) == 4,
+            "修改副本参数影响了原规则");
+        Assert(rootCopy.Priority == root.Priority && childCopy.Priority == child.Priority
+            && leafCopy.Priority == leaf.Priority,
+            "副本优先级应与源规则一致");
+
+        var cycleA = new SeatingRule(RuleType.CompositeAnd, "环A")
+        {
+            Id = "cycleA", IsComposite = true, ChildRuleIds = ["cycleB"]
+        };
+        var cycleB = new SeatingRule(RuleType.CompositeAnd, "环B")
+        {
+            Id = "cycleB", IsComposite = true, ChildRuleIds = ["cycleA"]
+        };
+        List<SeatingRule> cycleClones = RuleTree.CloneSubtree([cycleA, cycleB], cycleA);
+        Assert(cycleClones.Count == 2, "循环引用子树深拷贝未终止或数量错误");
+        Assert(cycleClones[0].ChildRuleIds.Contains(cycleClones[1].Id)
+            && cycleClones[1].ChildRuleIds.Contains(cycleClones[0].Id),
+            "循环子树副本引用映射不完整");
+    }
+
+    private static void SnapshotQueryFilterAndSort()
+    {
+        List<SeatingSnapshot> snapshots =
+        [
+            new SeatingSnapshot
+            {
+                Name = "期中 优", Description = "硬全过",
+                HardTotal = 2, HardSatisfied = 2, SoftTotal = 4, SoftSatisfied = 4, TotalScore = 10
+            },
+            new SeatingSnapshot
+            {
+                Name = "期中 差", Description = "有硬违规",
+                HardTotal = 2, HardSatisfied = 1, SoftTotal = 4, SoftSatisfied = 1, TotalScore = 30
+            },
+            new SeatingSnapshot
+            {
+                Name = "无统计", Description = "未评价", HardTotal = 0, SoftTotal = 0
+            },
+            new SeatingSnapshot
+            {
+                Name = "月考", Description = "硬全过",
+                HardTotal = 3, HardSatisfied = 3, SoftTotal = 2, SoftSatisfied = 1, TotalScore = 20
+            },
+            new SeatingSnapshot
+            {
+                Name = "特殊[A", Description = "特殊描述",
+                HardTotal = 1, HardSatisfied = 1, SoftTotal = 1, SoftSatisfied = 1, TotalScore = 15
+            }
+        ];
+        List<int> filtered = SeatingSnapshotQuery.DisplayIndices(snapshots, "期中", 0, 0, true);
+        Assert(filtered.SequenceEqual([0, 1]), "关键词筛选或默认时间降序错误：" + string.Join(",", filtered));
+        List<int> ascending = SeatingSnapshotQuery.DisplayIndices(snapshots, "期中", 0, 0, false);
+        Assert(ascending.SequenceEqual([1, 0]), "时间升序错误：" + string.Join(",", ascending));
+        List<int> unmet = SeatingSnapshotQuery.DisplayIndices(snapshots, "", 1, 0, true);
+        Assert(unmet.SequenceEqual([1]), "仅看未满足硬约束筛选错误：" + string.Join(",", unmet));
+        List<int> met = SeatingSnapshotQuery.DisplayIndices(snapshots, "", 2, 0, true);
+        Assert(met.SequenceEqual([0, 2, 3, 4]), "仅看硬约束全过筛选错误：" + string.Join(",", met));
+        List<int> regex = SeatingSnapshotQuery.DisplayIndices(snapshots, "硬全过", 0, 0, true);
+        Assert(regex.SequenceEqual([0, 3]), "描述关键词匹配错误：" + string.Join(",", regex));
+        List<int> invalidRegex = SeatingSnapshotQuery.DisplayIndices(snapshots, "特殊[A", 0, 0, true);
+        Assert(invalidRegex.SequenceEqual([4]), "无效正则未回退到普通文本包含匹配");
+        List<int> scoreDesc = SeatingSnapshotQuery.DisplayIndices(snapshots, "", 0, 2, true);
+        Assert(scoreDesc.SequenceEqual([0, 4, 3, 1, 2]),
+            "按总罚分降序（罚分低在前、缺统计置后）错误：" + string.Join(",", scoreDesc));
+        List<int> scoreAsc = SeatingSnapshotQuery.DisplayIndices(snapshots, "", 0, 2, false);
+        Assert(scoreAsc.SequenceEqual([1, 3, 4, 0, 2]),
+            "按总罚分升序时缺少统计的快照未保持在最后：" + string.Join(",", scoreAsc));
+        List<int> softAsc = SeatingSnapshotQuery.DisplayIndices(snapshots, "", 0, 4, false);
+        Assert(softAsc.Last() == 2 && softAsc.SequenceEqual([1, 3, 0, 4, 2]),
+            "按软约束满足率升序错误：" + string.Join(",", softAsc));
+    }
+
+    private static void SnapshotSoftRateMissingLast()
+    {
+        List<SeatingSnapshot> snapshots =
+        [
+            new SeatingSnapshot { Name = "软全过", HardTotal = 1, HardSatisfied = 1, SoftTotal = 2, SoftSatisfied = 2, TotalScore = 5 },
+            new SeatingSnapshot { Name = "仅硬统计", HardTotal = 1, HardSatisfied = 1, SoftTotal = 0, SoftSatisfied = 0, TotalScore = 1 },
+            new SeatingSnapshot { Name = "软一半", HardTotal = 1, HardSatisfied = 1, SoftTotal = 2, SoftSatisfied = 1, TotalScore = 9 },
+            new SeatingSnapshot { Name = "无统计", HardTotal = 0, SoftTotal = 0 }
+        ];
+        List<int> desc = SeatingSnapshotQuery.DisplayIndices(snapshots, "", 0, 4, true);
+        Assert(desc.SequenceEqual([0, 2, 1, 3]),
+            "按软满足率降序时缺软统计快照应排在最后：" + string.Join(",", desc));
+        List<int> asc = SeatingSnapshotQuery.DisplayIndices(snapshots, "", 0, 4, false);
+        Assert(asc.SequenceEqual([2, 0, 1, 3]),
+            "按软满足率升序时缺软统计快照仍应排在最后：" + string.Join(",", asc));
+    }
+
+    private static void StudentNumberNaturalSortAndMissingLast()
+    {
+        Assert(StudentSortHelper.CompareStudentNumber("2", "10") < 0,
+            "学号 2 应排在 10 前（自然数字排序）");
+        Assert(StudentSortHelper.CompareStudentNumber("A2", "A10") < 0,
+            "带字母前缀的学号 2 应排在 10 前");
+        Assert(StudentSortHelper.CompareStudentNumber("10", "2") > 0,
+            "学号自然排序应对称");
+        Assert(StudentSortHelper.CompareStudentNumber("", "1") > 0
+            && StudentSortHelper.CompareStudentNumber("  ", "1") > 0,
+            "空学号应排在最后");
+        Assert(StudentSortHelper.CompareStudentNumber("a01", "A1") != 0,
+            "数值相同但写法不同的学号应可稳定区分");
+
+        var s2 = new Student("乙") { Id = "s2", StudentNumber = "2", Height = 170, Grade = 90 };
+        var s10 = new Student("甲") { Id = "s10", StudentNumber = "10", Height = 160 };
+        var missing = new Student("丙") { Id = "s3", StudentNumber = "", Height = 0 };
+        Dictionary<string, int[]> seatIndex = new()
+        {
+            ["s2"] = new[] { 1, 2 },
+            ["s10"] = new[] { 0, 5 }
+        };
+        Assert(StudentSortHelper.CompareByField(1, s2, s10, seatIndex, true) < 0,
+            "学号升序时 2 应在 10 前");
+        Assert(StudentSortHelper.CompareByField(1, s2, s10, seatIndex, false) > 0,
+            "学号降序时 10 应在 2 前");
+        Assert(StudentSortHelper.CompareByField(1, missing, s2, seatIndex, true) > 0
+            && StudentSortHelper.CompareByField(1, missing, s2, seatIndex, false) > 0,
+            "空学号在升降序下都必须排在最后");
+        Assert(StudentSortHelper.CompareByField(4, s2, missing, seatIndex, true) < 0
+            && StudentSortHelper.CompareByField(4, s2, missing, seatIndex, false) < 0,
+            "未填身高在升降序下都必须排在最后");
+        Assert(StudentSortHelper.CompareByField(3, s2, s10, seatIndex, true) < 0
+            && StudentSortHelper.CompareByField(3, s2, s10, seatIndex, false) < 0,
+            "未填成绩在升降序下都必须排在最后");
+        Assert(StudentSortHelper.CompareByField(6, s10, s2, seatIndex, true) < 0,
+            "按座位升序时第 0 排应排在第 1 排前");
+        Assert(StudentSortHelper.CompareByField(6, s10, s2, seatIndex, false) > 0,
+            "按座位降序时第 1 排应排在第 0 排前");
+        Assert(StudentSortHelper.CompareByField(6, missing, s10, seatIndex, true) > 0
+            && StudentSortHelper.CompareByField(6, missing, s10, seatIndex, false) > 0,
+            "未入座学生在升降序下都必须排在最后");
+        Assert(StudentSortHelper.SeatRank(missing, seatIndex) == 999999,
+            "未入座学生座位排名应固定为最后");
+    }
+
+    private static void StudentFieldPartialOverwrite()
+    {
+        var target = new Student("旧名")
+        {
+            Id = "keep", StudentNumber = "007", Gender = Gender.Female, Height = 165, Vision = 4.8,
+            Group = "一组", Grade = 80, Notes = "旧备注", IsLeader = true
+        };
+        target.CustomProperties = new Dictionary<string, string>
+        {
+            ["Math Score"] = "70",
+            ["保留项"] = "原值"
+        };
+        var source = new Student("新名")
+        {
+            Id = "other", StudentNumber = "999", Gender = Gender.Male, Height = 180, Vision = 5.2,
+            Group = "二组", Grade = 95, Notes = "新备注", IsLeader = false
+        };
+        source.CustomProperties = new Dictionary<string, string>
+        {
+            ["math score"] = "90",
+            ["新增项"] = "新值"
+        };
+        StudentFieldCopier.CopyEditableFields(source, target,
+            StudentImportFields.Name | StudentImportFields.Grade | StudentImportFields.CustomProperties);
+        Assert(target.Id == "keep" && target.Name == "新名" && target.Grade == 95,
+            "部分覆盖未更新姓名/成绩或丢失 Id");
+        Assert(target.StudentNumber == "007" && target.Gender == Gender.Female
+            && target.Height == 165 && Math.Abs(target.Vision - 4.8) < 1e-9
+            && target.Group == "一组" && target.Notes == "旧备注" && target.IsLeader,
+            "部分覆盖改动了名单未提供的字段");
+        Assert(target.CustomProperties.Count == 3
+            && target.CustomProperties["Math Score"] == "90"
+            && target.CustomProperties["保留项"] == "原值"
+            && target.CustomProperties["新增项"] == "新值",
+            "自定义属性覆盖未忽略大小写或丢失未提供项");
+
+        Student all = new Student("旧") { Id = "id2" };
+        StudentFieldCopier.CopyEditableFields(source, all);
+        Assert(all.Id == "id2" && all.Name == "新名" && all.StudentNumber == "999"
+            && all.Gender == Gender.Male && all.Height == 180
+            && Math.Abs(all.Vision - 5.2) < 1e-9 && all.Group == "二组"
+            && all.Grade == 95 && all.Notes == "新备注" && !all.IsLeader,
+            "全量写回字段不完整");
+    }
+
+    private static void StudentImportPlannerStrategies()
+    {
+        var zhang = new Student("张三")
+        {
+            Id = "s1", StudentNumber = "1001", Height = 160, Vision = 4.6, Notes = "原备注", Group = "一组"
+        };
+        var li = new Student("李四")
+        {
+            Id = "s2", StudentNumber = "1002", Height = 155, Vision = 5.0, Notes = "原李四", Group = "原组"
+        };
+        List<Student> existing = [zhang, li];
+        string csv = "姓名,学号,身高,备注,小组\n"
+            + "张三,1001,175,新备注,二组\n"
+            + "张三,1001,176,重复行,三组\n"
+            + "李四,,180,李四备注,\n"
+            + "王五,,170,王五备注,一组\n"
+            + "王五,,171,王五重复,二组\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 5 && rows.All(r => r.Error == null), "导入测试数据解析失败");
+
+        StudentImportPlan skip = StudentImportPlanner.Build(rows, existing, ImportConflictStrategy.Skip);
+        Assert(skip.AddedCount == 1 && skip.OverwrittenCount == 0 && skip.SkippedCount == 4,
+            "跳过策略计数错误：" + skip.AddedCount + "/" + skip.OverwrittenCount + "/" + skip.SkippedCount);
+        Assert(skip.Actions.Select(a => a.Kind).SequenceEqual([0, 0, 0, 1, 0]),
+            "跳过策略动作类型错误");
+
+        StudentImportPlan rename = StudentImportPlanner.Build(rows, existing, ImportConflictStrategy.Rename);
+        Assert(rename.AddedCount == 3 && rename.SkippedCount == 2 && rename.OverwrittenCount == 0,
+            "改名策略计数错误");
+        Assert(rename.Actions[2].FinalName == "李四(2)" && rename.Actions[3].FinalName == "王五"
+            && rename.Actions[4].FinalName == "王五(2)",
+            "同一批次改名未生成唯一姓名：" + rename.Actions[2].FinalName + "/"
+            + rename.Actions[3].FinalName + "/" + rename.Actions[4].FinalName);
+
+        // 三个策略都基于同一批解析行构建；改名计划 Apply 会改写 Row.Student 的姓名，
+        // 因此先构建并验证覆盖计划，再应用改名计划。
+        StudentImportPlan overwrite = StudentImportPlanner.Build(rows, existing, ImportConflictStrategy.Overwrite);
+        Assert(overwrite.AddedCount == 1 && overwrite.OverwrittenCount == 2 && overwrite.SkippedCount == 2,
+            "覆盖策略计数错误：" + overwrite.AddedCount + "/" + overwrite.OverwrittenCount + "/" + overwrite.SkippedCount);
+        Assert(overwrite.Actions.Select(a => a.Kind).SequenceEqual([2, 0, 2, 1, 0]),
+            "覆盖策略动作类型错误");
+        Assert(ReferenceEquals(overwrite.Actions[0].Target, zhang)
+            && ReferenceEquals(overwrite.Actions[2].Target, li),
+            "覆盖策略目标学生匹配错误");
+
+        List<Student> renamed = [];
+        StudentImportPlanner.Apply(rename, renamed);
+        Assert(renamed.Count == 3 && renamed[0].Name == "李四(2)"
+            && renamed[1].Name == "王五" && renamed[2].Name == "王五(2)",
+            "改名策略应用结果错误");
+
+        StudentImportPlanner.Apply(overwrite, existing);
+        Assert(existing.Count == 3 && ReferenceEquals(existing[0], zhang) && ReferenceEquals(existing[1], li),
+            "覆盖应用破坏了原学生对象或新增数量错误");
+        Assert(zhang.Id == "s1" && zhang.StudentNumber == "1001" && zhang.Height == 175
+            && Math.Abs(zhang.Vision - 4.6) < 1e-9 && zhang.Group == "二组" && zhang.Notes == "新备注",
+            "覆盖未按提供字段更新或误改了未提供的视力");
+        Assert(li.Id == "s2" && li.StudentNumber == "1002" && li.Height == 180
+            && Math.Abs(li.Vision - 5.0) < 1e-9 && li.Group == "原组" && li.Notes == "李四备注",
+            "按姓名覆盖时空白学号/小组不应清空原值");
+        Assert(existing[2].Name == "王五" && existing[2].Group == "一组",
+            "覆盖策略新增学生内容错误");
+    }
+
+    private static void CrashLogTrimKeepsRecentLines()
+    {
+        string text = "[2026-01-01 00:00:01] A :: 第一条记录\n"
+            + "[2026-01-01 00:00:02] B :: 第二条记录\n"
+            + "[2026-01-01 00:00:03] C :: 第三条记录\n";
+        string shortTail = CrashLog.TrimNotesTail(text, text.Length + 10);
+        Assert(shortTail == text, "未超限日志不应被修改");
+        string tail = CrashLog.TrimNotesTail(text, 50);
+        Assert(tail.EndsWith("第三条记录\n"), "日志截断后未保留最新记录");
+        Assert(!tail.Contains("第一条记录") && !tail.Contains("第二条记录"),
+            "日志截断后仍保留已被淘汰的早期记录");
+        Assert(tail.StartsWith("["), "日志截断后从半行开始：" + tail);
+        Assert(CrashLog.TrimNotesTail(null, 10) == "" && CrashLog.TrimNotesTail("", 10) == "",
+            "空日志截断应返回空字符串");
+        string noNewline = new string('x', 30);
+        Assert(CrashLog.TrimNotesTail(noNewline, 10) == noNewline.Substring(20),
+            "无换行日志截断应保留末尾字符");
+    }
+
+    private static void CompositeAllChildrenDisabledIsInactive()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        var disabledChild = new SeatingRule(RuleType.SameRowForbidden, "已停用子项")
+        {
+            Id = "child-off",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Hard,
+            IsEnabled = false
+        };
+        var group = new SeatingRule(RuleType.CompositeAnd, "子项全停用的规则组")
+        {
+            Id = "group-off",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [disabledChild.Id],
+            Priority = RulePriority.Hard,
+            IsEnabled = true
+        };
+        var engine = new RuleEngine(room, [a, b], [disabledChild, group]);
+        Assert(!engine.IsScoredRule(group), "全部子规则停用的规则组仍被判为参与评分");
+        Assert(engine.EvaluateRule(group), "全部子规则停用的规则组被判为未满足");
+        Assert(engine.GetRulePenalty(group) == 0, "全部子规则停用的规则组仍产生罚分");
+        engine.EvaluateAllRules(out int hardSat, out int hardTotal, out int softSat, out int softTotal, out _);
+        Assert(hardTotal == 0 && softTotal == 0 && hardSat == 0 && softSat == 0,
+            "全部子规则停用的规则组仍计入规则总数：" + hardTotal + "/" + softTotal);
+
+        SeatingResult result = new SeatingSolver(room, [a, b], [disabledChild, group])
+        {
+            Seed = 20261215, MaxSeconds = 1, Strength = SolveStrength.Low
+        }.Solve();
+        Assert(result.IsSuccess && result.HardConstraintsTotal == 0 && result.SoftConstraintsTotal == 0
+            && result.TotalScore == 0, "停用子项规则组导致求解器产生无法消除的罚分");
+
+        var emptyGroup = new SeatingRule(RuleType.CompositeAnd, "真正空的规则组")
+        {
+            Id = "group-empty",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [],
+            Priority = RulePriority.Hard
+        };
+        var emptyEngine = new RuleEngine(room, [a, b], [emptyGroup]);
+        Assert(emptyEngine.IsScoredRule(emptyGroup) && !emptyEngine.EvaluateRule(emptyGroup),
+            "没有子规则的规则组应继续按未满足失败关闭");
+    }
+
+    private static void NotFixedPositionAllExceptConsistent()
+    {
+        var room = new Classroom(1, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        room.Seats[0, 0].Student = b;
+        room.Seats[0, 1].Student = a;
+        var rule = new SeatingRule(RuleType.NotFixedPosition, "除甲外不能坐第一排第一列")
+        {
+            StudentSelector = StudentSelectorType.AllExcept,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        var engine = new RuleEngine(room, [a, b], [rule]);
+        Assert(!engine.EvaluateRule(rule),
+            "排除名单中的学生被当成禁止座位目标，实际受约束的乙坐在目标座位却误报满足");
+        Assert(engine.CollectViolationsDetailed().Any(v => v.Seats.Any(s => s.StudentId == "b")),
+            "禁止座位违规座位未定位到实际目标学生乙");
+
+        (room.Seats[0, 0].Student, room.Seats[0, 1].Student) = (a, b);
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(rule), "乙离开目标座位、甲坐目标座位（被排除）时应满足");
+
+        // 用“固定座位 + 禁止方向”表达同一条规则，行为必须一致。
+        rule.RuleType = RuleType.FixedPosition;
+        rule.Polarity = RulePolarity.Negative;
+        (room.Seats[0, 0].Student, room.Seats[0, 1].Student) = (b, a);
+        engine.InvalidateCache();
+        Assert(!engine.EvaluateRule(rule), "反向固定座位与 NotFixedPosition 判定不一致");
+
+        var solver = new SeatingSolver(room, [a, b],
+        [
+            new SeatingRule(RuleType.NotFixedPosition, "乙不能坐第一排第一列")
+            {
+                StudentSelector = StudentSelectorType.AllExcept,
+                StudentIds = ["a"],
+                Priority = RulePriority.Hard,
+                TargetRow = 0,
+                TargetColumn = 0
+            }
+        ])
+        {
+            Seed = 20261215, MaxSeconds = 1, Strength = SolveStrength.Low
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "Hard 禁止座位（排除选择器）求解失败：" + result.Message);
+        Assert(room.Seats[0, 0].Student?.Id == "a" && room.Seats[0, 1].Student?.Id == "b",
+            "Hard 禁止座位（排除选择器）最终布局错误：" + FlattenLayout(room));
+
+        var cls = new ClassGroup { Classroom = new Classroom(1, 2) };
+        cls.Students.Add(a);
+        cls.Students.Add(b);
+        var fixedB = new SeatingRule(RuleType.FixedPosition, "乙固定第一排第一列")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["b"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        var forbidB = new SeatingRule(RuleType.NotFixedPosition, "除甲外禁止第一排第一列")
+        {
+            StudentSelector = StudentSelectorType.AllExcept,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        cls.Rules.Add(fixedB);
+        cls.Rules.Add(forbidB);
+        List<string> messages = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(messages.Any(m => m.Contains("确定无法同时满足")),
+            "排除选择器的禁止座位与固定座位冲突未被诊断：" + string.Join(" | ", messages));
+    }
+
+    private static void PartialSeatingRangeDeviationConsistent()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        var d = Student("d", "丁");
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 0].Student = b;
+        List<Student> students = [a, b, c, d];
+        List<string> ids = ["a", "b", "c", "d"];
+
+        var range = new SeatingRule(RuleType.MustInSeatRange, "前排范围")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ids,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Medium
+        };
+        var rangeEngine = new RuleEngine(room, students, [range]);
+        Assert(!rangeEngine.EvaluateRule(range), "有学生在范围外时应判未满足");
+        ObjectiveVector rangeObjective = rangeEngine.EvaluateObjective();
+        Assert(Math.Abs(rangeObjective[RulePriority.Medium].DeviationSum - 0.5) < 1e-9
+            && Math.Abs(rangeObjective[RulePriority.Medium].WorstDeviation - 0.5) < 1e-9,
+            "范围规则偏差被未入座学生稀释：" + rangeObjective[RulePriority.Medium].DeviationSum);
+
+        var forbid = new SeatingRule(RuleType.NotInSeatRange, "禁止前排范围")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ids,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Medium
+        };
+        ObjectiveVector forbidObjective = new RuleEngine(room, students, [forbid]).EvaluateObjective();
+        Assert(Math.Abs(forbidObjective[RulePriority.Medium].DeviationSum - 0.5) < 1e-9,
+            "禁止范围规则偏差被未入座学生稀释：" + forbidObjective[RulePriority.Medium].DeviationSum);
+
+        var fixedForbid = new SeatingRule(RuleType.NotFixedPosition, "禁止指定座位")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ids,
+            TargetRow = 0,
+            TargetColumn = 0,
+            Priority = RulePriority.Medium
+        };
+        ObjectiveVector fixedObjective = new RuleEngine(room, students, [fixedForbid]).EvaluateObjective();
+        Assert(Math.Abs(fixedObjective[RulePriority.Medium].DeviationSum - 0.5) < 1e-9,
+            "禁止固定座位偏差被未入座学生稀释：" + fixedObjective[RulePriority.Medium].DeviationSum);
+    }
+
+    private static void RuleDescriptionUsesCatalogParams()
+    {
+        var groupMix = new SeatingRule(RuleType.GroupMix, "小组分散")
+        {
+            StudentSelector = StudentSelectorType.All
+        };
+        groupMix.SetParam(SeatingRule.ParamKeys.N, 9);
+        groupMix.SetParam(SeatingRule.ParamKeys.Distance, 4);
+        string groupDesc = groupMix.GetFriendlyDescription([]);
+        Assert(groupDesc.Contains("≥ 4 格") && !groupDesc.Contains("≥ 9 格"),
+            "小组分散描述误用了残留 N 参数：" + groupDesc);
+
+        var consecutive = new SeatingRule(RuleType.NotConsecutiveInSeatRange, "范围连续")
+        {
+            StudentSelector = StudentSelectorType.All,
+            SeatRange = SeatRangeType.BackRows,
+            SeatRangeValue = "1"
+        };
+        consecutive.SetParam(SeatingRule.ParamKeys.N, 7);
+        consecutive.SetParam(SeatingRule.ParamKeys.Count, 2);
+        string consecutiveDesc = consecutive.GetFriendlyDescription([]);
+        Assert(consecutiveDesc.Contains("≤ 2 次") && !consecutiveDesc.Contains("≤ 7 次"),
+            "座位范围连续描述误用了残留 N 参数：" + consecutiveDesc);
+
+        var pairAll = new SeatingRule(RuleType.SameRowRequired, "同排")
+        {
+            StudentSelector = StudentSelectorType.All,
+            StudentIds = []
+        };
+        string pairSubject = pairAll.GetSubjectSentence([Student("a", "甲"), Student("b", "乙")]);
+        Assert(pairSubject.Contains("所有学生"), "作用对象为所有学生的两人规则描述成了占位符：" + pairSubject);
+
+        var otherGender = new SeatingRule(RuleType.MustBeFrontRow, "其他性别")
+        {
+            StudentSelector = StudentSelectorType.ByGender,
+            StudentSelectorValue = "Other"
+        };
+        Assert(otherGender.GetStudentSelectorDesc() == "其他性别学生",
+            "Other 性别选择器描述未识别：" + otherGender.GetStudentSelectorDesc());
+        otherGender.StudentSelectorValue = "其他";
+        Assert(otherGender.GetStudentSelectorDesc() == "其他性别学生",
+            "中文其他性别选择器描述未识别：" + otherGender.GetStudentSelectorDesc());
+    }
+
+    private static void PreflightIgnoresInactiveChildRules()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        List<Student> students = [a, b];
+        var child = new SeatingRule(RuleType.MustBeFrontRow, "停用组内子项")
+        {
+            Id = "child-in-disabled",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [],
+            Usage = RuleUsage.SubRuleOnly,
+            IsEnabled = true
+        };
+        var disabledGroup = new SeatingRule(RuleType.CompositeAnd, "已停用规则组")
+        {
+            Id = "group-disabled",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [child.Id],
+            IsEnabled = false
+        };
+        var orphan = new SeatingRule(RuleType.MustBeFrontRow, "未引用子规则")
+        {
+            Id = "orphan",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [],
+            Usage = RuleUsage.SubRuleOnly,
+            IsEnabled = true
+        };
+        var engine = new RuleEngine(room, students, [child, disabledGroup, orphan]);
+        List<string> messages = engine.CollectPreflightMessages();
+        Assert(!messages.Any(m => m.Contains("名单为空")),
+            "预检仍对不参与评价的子规则报警：" + string.Join(" | ", messages));
+
+        var enabledGroup = new SeatingRule(RuleType.CompositeAnd, "启用规则组")
+        {
+            Id = "group-enabled",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [child.Id],
+            IsEnabled = true
+        };
+        messages = new RuleEngine(room, students, [child, enabledGroup, orphan]).CollectPreflightMessages();
+        Assert(messages.Any(m => m.Contains("名单为空")),
+            "启用规则组内的异常子规则未出现在预检中：" + string.Join(" | ", messages));
+        Assert(messages.Count(m => m.Contains("名单为空")) == 1,
+            "未引用的仅子规则仍被预检重复报警：" + string.Join(" | ", messages));
+    }
+
+    private static void GroupSelectorBlankDoesNotMatchUngrouped()
+    {
+        var ungrouped = Student("a", "甲");
+        var grouped = Student("b", "乙");
+        grouped.Group = "一组";
+        var spaced = Student("c", "丙");
+        spaced.Group = " 二组 ";
+        var rule = new SeatingRule(RuleType.MustInSeatRange, "按小组")
+        {
+            Id = "group-selector",
+            StudentSelector = StudentSelectorType.ByGroup,
+            StudentSelectorValue = "",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Medium
+        };
+        Assert(!rule.IsStudentMatch(ungrouped),
+            "小组选择器为空时不应匹配无分组学生（会误命中全班未分组学生）");
+        rule.StudentSelectorValue = "一组";
+        Assert(rule.IsStudentMatch(grouped) && !rule.IsStudentMatch(ungrouped) && !rule.IsStudentMatch(spaced),
+            "按小组选择器匹配结果不正确");
+        rule.StudentSelectorValue = "二组";
+        Assert(rule.IsStudentMatch(spaced), "按小组选择器未规范化首尾空白");
+
+        rule.StudentSelectorValue = "";
+        var room = new Classroom(1, 1);
+        List<string> messages = new RuleEngine(room, [ungrouped, grouped, spaced], [rule])
+            .CollectPreflightMessages();
+        Assert(messages.Any(m => m.Contains("未填写小组名")),
+            "按小组选择器为空时预检未提示：" + string.Join(" | ", messages));
+    }
+
+    private static void AreaSelectorParsingAndValidationConsistent()
+    {
+        Assert(SeatingRule.TryParseAreaSelectorRows("前2排", 5, out int first, out int last)
+            && first == 0 && last == 1, "前N排解析不正确");
+        Assert(SeatingRule.TryParseAreaSelectorRows("后2排", 5, out first, out last)
+            && first == 3 && last == 4, "后N排解析不正确");
+        Assert(SeatingRule.TryParseAreaSelectorRows("第4-2排", 5, out first, out last)
+            && first == 1 && last == 3, "第a-b排倒序未规范化");
+        Assert(SeatingRule.TryParseAreaSelectorRows("第2～4排", 5, out first, out last)
+            && first == 1 && last == 3, "第a-b排未兼容全角波浪号");
+        foreach (string bad in new[] { "", "前0排", "前", "第2排", "第2-3-4排", "第0-2排", "乱写", "前2-3排" })
+            Assert(!SeatingRule.IsValidAreaSelectorValue(bad), "无效区域格式被误判为有效：" + bad);
+
+        var room = new Classroom(4, 1);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        var d = Student("d", "丁");
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 0].Student = b;
+        room.Seats[2, 0].Student = c;
+        room.Seats[3, 0].Student = d;
+        List<Student> students = [a, b, c, d];
+        var areaRule = new SeatingRule(RuleType.MustInSeatRange, "区域倒序")
+        {
+            Id = "area-reversed",
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "第4-2排",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Medium
+        };
+        var engine = new RuleEngine(room, students, [areaRule]);
+        Assert(!engine.EvaluateRule(areaRule),
+            "倒序区域“第4-2排”未按第2~4排匹配坐在第2~4排的学生");
+        Assert(Math.Abs(engine.AnalyzeRule(areaRule).Deviation - 1.0) < 1e-9,
+            "倒序区域规则偏差与匹配范围不一致：" + engine.AnalyzeRule(areaRule).Deviation);
+
+        areaRule.StudentSelectorValue = "前0排";
+        List<string> messages = new RuleEngine(room, students, [areaRule]).CollectPreflightMessages();
+        Assert(messages.Any(m => m.Contains("区域格式无法识别")),
+            "无效区域格式预检未提示：" + string.Join(" | ", messages));
+    }
+
+    private static void RangeSelectorParsingAndPreflight()
+    {
+        Assert(SeatingRule.TryParseIntRange("160", out int min, out int max) && min == 160 && max == 160,
+            "单值范围解析不正确");
+        Assert(SeatingRule.TryParseIntRange("175-150", out min, out max) && min == 150 && max == 175,
+            "倒序范围解析不正确");
+        Assert(SeatingRule.TryParseIntRange("150～170", out min, out max) && min == 150 && max == 170,
+            "全角波浪号范围解析不正确");
+        foreach (string bad in new[] { "", "150-170-190", "150-", "-170", "abc", "150-abc" })
+            Assert(!SeatingRule.TryParseIntRange(bad, out _, out _), "无效整数范围被误判为有效：" + bad);
+
+        var room = new Classroom(2, 1);
+        var tall = Student("a", "甲");
+        tall.Height = 160;
+        tall.Grade = 85;
+        var heightRule = new SeatingRule(RuleType.MustInSeatRange, "身高分段")
+        {
+            Id = "height-bad-range",
+            StudentSelector = StudentSelectorType.ByHeightRange,
+            StudentSelectorValue = "150-160-170",
+            Priority = RulePriority.Medium
+        };
+        Assert(!heightRule.IsStudentMatch(tall), "多余分段的整数范围不应匹配学生");
+        var gradeRule = new SeatingRule(RuleType.MustInSeatRange, "成绩超界")
+        {
+            Id = "grade-out-of-bounds",
+            StudentSelector = StudentSelectorType.ByGradeRange,
+            StudentSelectorValue = "120",
+            Priority = RulePriority.Medium
+        };
+        var leaderRule = new SeatingRule(RuleType.MustInSeatRange, "班干部取值无效")
+        {
+            Id = "leader-bad",
+            StudentSelector = StudentSelectorType.ByLeader,
+            StudentSelectorValue = "也许",
+            Priority = RulePriority.Medium
+        };
+        var genderRule = new SeatingRule(RuleType.MustInSeatRange, "性别取值无效")
+        {
+            Id = "gender-bad",
+            StudentSelector = StudentSelectorType.ByGender,
+            StudentSelectorValue = "未知",
+            Priority = RulePriority.Medium
+        };
+        List<string> messages = new RuleEngine(room, [tall],
+            [heightRule, gradeRule, leaderRule, genderRule]).CollectPreflightMessages();
+        Assert(messages.Any(m => m.Contains("身高范围格式不正确")),
+            "身高范围多余分段未触发预检提示：" + string.Join(" | ", messages));
+        Assert(messages.Any(m => m.Contains("成绩范围超出 0-100")),
+            "成绩范围超界未触发预检提示：" + string.Join(" | ", messages));
+        Assert(messages.Any(m => m.Contains("班干部选择器取值无法识别")),
+            "班干部选择器无效取值未触发预检提示：" + string.Join(" | ", messages));
+        Assert(messages.Any(m => m.Contains("性别选择器取值无法识别")),
+            "性别选择器无效取值未触发预检提示：" + string.Join(" | ", messages));
+    }
+
+    private static void AllExceptPairTargetCountConsistent()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        room.Seats[0, 0].Student = c; // 只有 1 名目标学生入座
+        List<Student> students = [a, b, c];
+        // 排除名单有 3 个 ID（含已不存在学生），实际匹配到的目标只有 c 一人。
+        List<string> excludeIds = ["a", "b", "ghost"];
+        SeatingRule Make(RuleType type)
+        {
+            return new SeatingRule(type, type.ToString())
+            {
+                Id = "all-except-" + type,
+                StudentSelector = StudentSelectorType.AllExcept,
+                StudentIds = [.. excludeIds],
+                Priority = RulePriority.Medium
+            };
+        }
+        SeatingRule[] singleTargetRules =
+        [
+            Make(RuleType.SameRowRequired),
+            Make(RuleType.DistanceLessThan),
+            Make(RuleType.DistanceAtLeast),
+            Make(RuleType.MultiTogether),
+            Make(RuleType.MultiSameDesk)
+        ];
+        foreach (SeatingRule rule in singleTargetRules)
+        {
+            var engine = new RuleEngine(room, students, [rule]);
+            RuleAnalysis analysis = engine.AnalyzeRule(rule);
+            Assert(analysis.IsSatisfied && analysis.Deviation == 0,
+                "排除选择器规则目标不足 2 人时不应按排除名单人数判未满足：" + rule.RuleType
+                + " deviation=" + analysis.Deviation);
+        }
+
+        // 实际有 2 名目标学生时仍按两两关系判定（排除名单 3 个 ID 不干扰）。
+        room.Seats[0, 1].Student = b;
+        var pairRule = new SeatingRule(RuleType.SameRowRequired, "同排")
+        {
+            Id = "all-except-pair",
+            StudentSelector = StudentSelectorType.AllExcept,
+            StudentIds = ["a", "ghost1", "ghost2"],
+            Priority = RulePriority.Medium
+        };
+        var pairEngine = new RuleEngine(room, students, [pairRule]);
+        Assert(pairEngine.EvaluateRule(pairRule), "同排的两名排除选择器目标学生应满足同排规则");
+        room.Seats[0, 1].Student = null;
+        room.Seats[1, 1].Student = b;
+        pairEngine.InvalidateCache();
+        RuleAnalysis pairAnalysis = pairEngine.AnalyzeRule(pairRule);
+        Assert(!pairAnalysis.IsSatisfied && pairAnalysis.Deviation > 0,
+            "不同排的两名目标学生应判未满足并产生偏差");
+    }
+
+    private static void DiagnosisDistanceStrictBounds()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(3, 2) };
+        cls.Students.Add(Student("a", "学生a"));
+        cls.Students.Add(Student("b", "学生b"));
+        SeatingRule DistanceRule(RuleType type, int distance)
+        {
+            var rule = new SeatingRule(type, type.ToString())
+            {
+                Priority = RulePriority.Hard,
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a", "b"]
+            };
+            rule.SetParam(SeatingRule.ParamKeys.Distance, distance.ToString());
+            return rule;
+        }
+        List<string> Messages(params SeatingRule[] rules)
+        {
+            cls.Rules = [.. rules];
+            return SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        }
+
+        List<string> messages = Messages(DistanceRule(RuleType.DistanceLessThan, 2),
+            DistanceRule(RuleType.DistanceAtLeast, 2));
+        Assert(messages.Any(m => m.Contains("距离上限 1") && m.Contains("距离下限 2")
+                && m.Contains("不存在同时满足的座位组合")),
+            "“距离<2”与“距离≥2”矛盾未被诊断：" + string.Join(" | ", messages));
+
+        messages = Messages(DistanceRule(RuleType.DistanceGreaterThan, 2),
+            DistanceRule(RuleType.DistanceAtMost, 2));
+        Assert(messages.Any(m => m.Contains("距离下限 3") && m.Contains("距离上限 2")
+                && m.Contains("不存在同时满足的座位组合")),
+            "“距离>2”与“距离≤2”矛盾未被诊断：" + string.Join(" | ", messages));
+
+        messages = Messages(DistanceRule(RuleType.DistanceGreaterThan, 2),
+            DistanceRule(RuleType.DistanceLessThan, 4));
+        Assert(!messages.Any(m => m.Contains("不存在同时满足的座位组合")),
+            "“距离>2”与“距离<4”存在可行距离 3，不应误报矛盾：" + string.Join(" | ", messages));
+
+        messages = Messages(DistanceRule(RuleType.DistanceLessThan, 1));
+        Assert(messages.Any(m => m.Contains("不存在可行组合")),
+            "“距离<1”对两名不同学生永不可行，未被诊断：" + string.Join(" | ", messages));
+    }
+
+    private static void ParetoToGenomesSortedAndUnique()
+    {
+        ObjectiveVector MakeLow(int unmet, double sum, double worst)
+        {
+            ObjectiveVector objective = new();
+            objective[RulePriority.Low].UnmetCount = unmet;
+            objective[RulePriority.Low].DeviationSum = sum;
+            objective[RulePriority.Low].WorstDeviation = worst;
+            return objective;
+        }
+        ObjectiveVector globalBest = MakeLow(1, 0.5, 0.5);
+        var population = new ParetoPopulation(4);
+        Assert(population.Add([0, 1, 2, 3], MakeLow(1, 0.5, 0.5), globalBest), "Pareto未接纳A");
+        Assert(population.Add([3, 2, 1, 0], MakeLow(1, 0.9, 0.3), globalBest), "Pareto未接纳C2");
+        Assert(population.Add([2, 3, 0, 1], MakeLow(1, 0.8, 0.4), globalBest), "Pareto未接纳C1");
+        Assert(population.Add([1, 0, 3, 2], MakeLow(1, 0.2, 0.8), globalBest), "Pareto未接纳B");
+
+        List<int[]> genomes = population.ToGenomes();
+        int[] firstTokens = genomes.Select(g => g[0]).ToArray();
+        Assert(firstTokens.SequenceEqual(new[] { 1, 0, 2, 3 }),
+            "Pareto导出基因组未按目标升序排列：" + string.Join(",", firstTokens));
+
+        // 相同排列即使目标向量不同也不应重复占用种群名额。
+        Assert(!population.Add([0, 1, 2, 3], MakeLow(1, 0.6, 0.4), globalBest),
+            "Pareto未按基因组内容拒绝重复个体");
+    }
+
+    private static void MultiDeskRepeatLimitPerMate()
+    {
+        var room = new Classroom(1, 4) { DeskmateGroups = [[0, 1, 2]] };
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].Student = c;
+
+        SeatingSnapshot MakeSnapshot(int day, params StudentSeatPair[] pairs)
+        {
+            var snapshot = new SeatingSnapshot
+            {
+                Name = "第" + day + "轮",
+                CreateTime = new DateTime(2026, 1, day),
+                Rows = 1,
+                Columns = 4,
+                HasDeskmates = true,
+                DeskmateGroups = [[0, 1, 2]]
+            };
+            snapshot.Assignments.AddRange(pairs);
+            return snapshot;
+        }
+        // a 当前与 b、c 同桌：三份快照里 b 出现 2 次、c 出现 1 次。
+        // 旧实现按“任意同桌出现”计数会把 a 算成连续重复 3 次。
+        SeatingSnapshot snap1 = MakeSnapshot(1, Pair("a", 0, 0), Pair("b", 0, 1), Pair("c", 0, 3));
+        SeatingSnapshot snap2 = MakeSnapshot(2, Pair("a", 0, 0), Pair("c", 0, 2), Pair("b", 0, 3));
+        SeatingSnapshot snap3 = MakeSnapshot(3, Pair("a", 0, 0), Pair("b", 0, 1), Pair("c", 0, 3));
+        List<Student> students = [a, b, c];
+        var rule = new SeatingRule(RuleType.DeskmateRepeatLimit, "同桌重复")
+        {
+            Id = "multi-desk-repeat",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            HistoryCompareCount = 3,
+            Priority = RulePriority.Medium
+        };
+        rule.SetParam(SeatingRule.ParamKeys.MaxRepeat, "2");
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+        var engine = new RuleEngine(room, students, [rule]);
+        engine.SetHistorySnapshots([snap1, snap2, snap3]);
+        Assert(engine.EvaluateRule(rule),
+            "多人同桌中不同同桌的轮次被误累计为同一人重复 3 次");
+        Assert(engine.AnalyzeRule(rule).Deviation == 0, "满足时偏差应为 0");
+
+        rule.SetParam(SeatingRule.ParamKeys.MaxRepeat, "1");
+        engine.InvalidateCache();
+        RuleAnalysis analysis = engine.AnalyzeRule(rule);
+        Assert(!analysis.IsSatisfied, "与 b 同桌 2 次超过上限 1 时应判未满足");
+        Assert(Math.Abs(analysis.Deviation - 1.0 / 3.0) < 1e-9,
+            "多人桌重复偏差应按同一人超出比例计算：" + analysis.Deviation);
+
+        var edgeRule = new SeatingRule(RuleType.NotSameEdgeAsPrev, "不连续坐边")
+        {
+            StudentSelector = StudentSelectorType.All,
+            HistoryCompareCount = 2
+        };
+        edgeRule.SetParam(SeatingRule.ParamKeys.All, false);
+        string edgeDesc = edgeRule.GetFriendlyDescription([]);
+        Assert(edgeDesc.Contains("任一") && edgeDesc.Contains("左右边"),
+            "边历史规则描述未体现全部/任一对比模式：" + edgeDesc);
+    }
+
+    private static void MultiDeskFullAdjacencyMapping()
+    {
+        var room = new Classroom(2, 8) { DeskmateGroups = [[0, 1, 2, 3], [4, 5, 6], [7]] };
+        var students = new List<Student>();
+        for (int c = 0; c < 8; c++)
+        {
+            Student s = Student("s" + c, "学生" + c);
+            s.Gender = c % 2 == 0 ? Gender.Male : Gender.Female;
+            students.Add(s);
+            room.Seats[0, c].Student = s;
+        }
+
+        Assert(room.GetDeskmateColumn(0).SequenceEqual(new[] { 1, 2, 3 }),
+            "4 人桌第一列未返回其他全部 3 名同桌列");
+        Assert(room.GetDeskmateColumns(2).SequenceEqual(new[] { 0, 1, 3 }),
+            "4 人桌中间列未返回组内全部其他列");
+        Assert(room.GetDeskmateColumn(4).SequenceEqual(new[] { 5, 6 }),
+            "3 人桌未返回全部其他成员");
+        Assert(room.GetDeskmateColumn(7).Count == 0, "单列组不应存在同桌列");
+        Seat first = room.Seats[0, 0];
+        Assert(room.GetDeskmateSeats(first).Select(seat => seat.Column).SequenceEqual(new[] { 1, 2, 3 }),
+            "GetDeskmateSeats 未返回整桌启用同桌");
+        room.Seats[0, 2].IsActive = false;
+        Assert(room.GetDeskmateSeats(first).Select(seat => seat.Column).SequenceEqual(new[] { 1, 3 }),
+            "停用座位不应出现在同桌座位列表");
+        Assert(room.GetDeskmateSeat(first).Column == 1, "兼容单同桌接口应返回第一个启用同桌");
+        room.Seats[0, 2].IsActive = true;
+        Assert(room.AreDeskmates(0, 3) && !room.AreDeskmates(0, 4) && !room.AreDeskmates(0, 0),
+            "多人桌 AreDeskmates 判定口径错误");
+
+        // 快照与当前布局同为 4 人桌：历史同桌与公平统计都应识别完整同桌集合。
+        var snap = new SeatingSnapshot
+        {
+            Name = "整桌历史",
+            CreateTime = new DateTime(2026, 2, 1),
+            Rows = 2,
+            Columns = 8,
+            HasDeskmates = true,
+            DeskmateGroups = [[0, 1, 2, 3], [4, 5, 6], [7]]
+        };
+        for (int c = 0; c < 8; c++) snap.Assignments.Add(Pair("s" + c, 0, c));
+        var historyRule = new SeatingRule(RuleType.SameDeskmateAsPrev, "保持整桌同桌")
+        {
+            Polarity = RulePolarity.Positive,
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["s0"],
+            HistoryCompareCount = 1
+        };
+        historyRule.SetParam(SeatingRule.ParamKeys.All, false);
+        var engine = new RuleEngine(room, students, [historyRule]);
+        engine.SetHistorySnapshots([snap]);
+        Assert(engine.EvaluateRule(historyRule), "4 人桌历史同桌规则未识别组内全部成员");
+
+        List<StudentFairness> fairness = FairnessAnalyzer.Analyze(room, students, [snap]);
+        StudentFairness fairness0 = fairness.First(item => item.StudentId == "s0");
+        Assert(fairness0.DeskmateRepeatCount == 1,
+            "4 人桌公平统计未识别与组内成员重复同桌");
+
+        var mixRule = new SeatingRule(RuleType.GenderMix, "男女同桌")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        mixRule.SetParam(SeatingRule.ParamKeys.Ratio, "1");
+        var mixEngine = new RuleEngine(room, students, [mixRule]);
+        Assert(mixEngine.EvaluateRule(mixRule), "4 人男女混合桌未被性别搭配规则识别");
+
+        // 当前禁用同桌后，旧同桌关系不应继续生效。
+        room.HasDeskmates = false;
+        Assert(room.GetDeskmateColumn(0).Count == 0 && room.GetDeskmateSeats(first).Count == 0,
+            "关闭同桌模式后仍返回同桌映射");
+    }
+
+    private static void MultiDeskGenderBalanceWithinRows()
+    {
+        var room = new Classroom(1, 6) { DeskmateGroups = [[0, 1, 2], [3, 4, 5]] };
+        var students = new List<Student>();
+        for (int c = 0; c < 6; c++)
+        {
+            Student s = Student("g" + c, "学生" + c);
+            s.Gender = c < 3 ? Gender.Male : Gender.Female;
+            students.Add(s);
+            room.Seats[0, c].Student = s;
+        }
+        var solver = new SeatingSolver(room, students, [])
+        {
+            Seed = 20261215,
+            SearchRandomness = 0
+        };
+        var placeable = new HashSet<string>(students.Select(s => s.Id));
+        InvokeSolver(solver, "BalanceDeskmatesWithinRows", placeable,
+            new Dictionary<string, SeatingSolver.AllowedSeatDomain>());
+        foreach (List<int> desk in room.DeskmateGroups)
+        {
+            HashSet<Gender> genders = new(desk.Select(col => room.Seats[0, col].Student.Gender));
+            Assert(genders.Count == 2, "多人桌轮换后仍有整桌同性：" + string.Join(",", desk));
+        }
+        HashSet<string> seated = new(room.GetActiveSeats()
+            .Where(seat => seat.Student != null).Select(seat => seat.Student.Id));
+        Assert(seated.SetEquals(placeable), "多人桌轮换后学生集合发生变化");
+    }
+
+    private static void LnsDeadEndUsesRelocationBacktracking()
+    {
+        var room = new Classroom(1, 3) { HasDeskmates = false };
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        List<Student> students = [a, b, c];
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].Student = c;
+        var alwaysBad = new SeatingRule(RuleType.DistanceAtLeast, "始终未满足")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"],
+            Priority = RulePriority.Medium
+        };
+        alwaysBad.SetParam(SeatingRule.ParamKeys.Distance, "99");
+        alwaysBad.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+        var engine = new RuleEngine(room, students, [alwaysBad]);
+        var solver = new SeatingSolver(room, students, [alwaysBad])
+        {
+            Strength = SolveStrength.High,
+            Seed = 20261215,
+            SearchRandomness = 0
+        };
+        // 同域大小但互相重叠：a{0,2}, b{1,2}, c{0,1}。
+        // 重建顺序 a→b→c 时，a 占 0、b 占 1，c 无直接空座；轻量回溯应把 a 换到 2、c 放到 0。
+        SeatingSolver.AllowedSeatDomain fullDomain = SeatingSolver.AllowedSeatDomain.CreateFull(
+            room.GetActiveSeats(), room.Rows, room.Columns);
+        SetSolverField(solver, "_hardAllowedSeats", new Dictionary<string, SeatingSolver.AllowedSeatDomain>
+        {
+            ["a"] = RestrictSeatDomain(room, fullDomain, [0, 2]),
+            ["b"] = RestrictSeatDomain(room, fullDomain, [1, 2]),
+            ["c"] = RestrictSeatDomain(room, fullDomain, [0, 1])
+        });
+        double[] penalties = new double[RuleEngine.PriorityLevelCount];
+        int[] violations = new int[RuleEngine.PriorityLevelCount];
+        double[] sums = new double[RuleEngine.PriorityLevelCount];
+        double[] worst = new double[RuleEngine.PriorityLevelCount];
+        engine.FastEvaluateByPriority(penalties, violations, sums, worst);
+        SetSolverArray(solver, "_curPenalties", penalties);
+        SetSolverArray(solver, "_curViolations", violations);
+        SetSolverArray(solver, "_curDeviationSums", sums);
+        SetSolverArray(solver, "_curWorstDeviations", worst);
+        SetSolverArray(solver, "_bestPenalties", (double[])penalties.Clone());
+        SetSolverArray(solver, "_bestViolations", (int[])violations.Clone());
+        SetSolverArray(solver, "_bestDeviationSums", (double[])sums.Clone());
+        SetSolverArray(solver, "_bestWorstDeviations", (double[])worst.Clone());
+        MethodInfo save = typeof(SeatingSolver).GetMethod("SaveAssignment", BindingFlags.Instance | BindingFlags.NonPublic);
+        StudentSeatPair[] best = (StudentSeatPair[])save.Invoke(solver, null);
+        List<Seat> movable = (List<Seat>)InvokeSolver(solver, "CollectMovableSeats");
+        SetSolverField(solver, "_lnsAttempts", 1);
+        var sw = Stopwatch.StartNew();
+        bool accepted = (bool)InvokeSolver(solver, "TryDestroyAndRebuildOnce",
+            sw, movable, CancellationToken.None, long.MaxValue);
+        sw.Stop();
+        Assert(!accepted, "目标分数相同的重建不应被误判为严格改进");
+        Assert((int)GetSolverField(solver, "_lnsBacktrackSearches") == 1,
+            "LNS 死路未触发一次轻量回溯搜索");
+        Assert((int)GetSolverField(solver, "_lnsRepairMoves") == 2,
+            "LNS 换位回溯未执行 2 次移动（a→空座、c→a 原位）");
+        Assert((int)GetSolverField(solver, "_lnsRebuildCompleted") == 1,
+            "轻量回溯修复后重建仍被计为未完成");
+        AssertLayout(room, ["a", "b", "c"]);
+    }
+
+    private static void FixedBenchmarkDeterministic()
+    {
+        BenchmarkMetrics first = SeatingBenchmark.RunTightOverlapScenario();
+        BenchmarkMetrics second = SeatingBenchmark.RunTightOverlapScenario();
+        Assert(first.DeterministicKey == second.DeterministicKey,
+            "固定基准在相同种子与随机度下算法指标不一致");
+        Assert(first.IsSuccess && first.LnsAttempts == 240,
+            "固定基准未执行预期的完整 High LNS 尝试");
+        Assert(first.LnsBacktrackSearches > 0 && first.LnsRepairMoves > 0,
+            "紧域固定基准未覆盖 LNS 轻量回溯修复");
+        Assert(first.LnsRebuildCompleted >= 230,
+            "紧域固定基准重建完成率异常偏低：" + first.LnsRebuildCompleted + "/" + first.LnsAttempts);
+    }
+
+    private static void UndoSavePointTracksLatestSave()
+    {
+        var tracker = new UndoSavePoint();
+        long initial = tracker.SavedToken;
+        Assert(initial != 0, "初始保存点令牌不应为 0");
+        Assert(tracker.TokenForCurrentState(false) == initial,
+            "未修改状态未继承当前保存点");
+        Assert(tracker.TokenForCurrentState(true) == 0,
+            "已修改状态的撤销快照不应被标为保存点");
+        Assert(tracker.IsSaved(initial) && !tracker.IsSaved(0),
+            "保存点判断未拒绝空令牌或误判有效令牌");
+
+        long stateA = tracker.TokenForCurrentState(false);
+        tracker.MarkSaved();
+        long stateB = tracker.TokenForCurrentState(false);
+        Assert(stateB != stateA && tracker.IsSaved(stateB) && !tracker.IsSaved(stateA),
+            "新保存后旧保存点仍被当成干净状态");
+
+        tracker.Reset();
+        Assert(!tracker.IsSaved(stateB) && tracker.IsSaved(tracker.TokenForCurrentState(false)),
+            "重置保存点后旧令牌未失效");
+    }
+
+    private static void DeferredRefreshGateSkipsHiddenUntilActivated()
+    {
+        var gate = new DeferredRefreshGate();
+        Assert(gate.IsActive && gate.CanRefreshNow() && !gate.IsPending,
+            "初始可见页面应允许立即刷新");
+        gate.Deactivate();
+        Assert(!gate.IsActive && !gate.CanRefreshNow(), "隐藏页面不应立即刷新");
+        Assert(!gate.CanRefreshNow() && gate.IsPending && gate.DeferredEvents == 2,
+            "隐藏期间多次事件应合并记录待刷新");
+        Assert(gate.Activate() && gate.IsActive && !gate.IsPending,
+            "重新显示时应报告有待补刷新");
+        Assert(gate.CanRefreshNow(), "激活后的可见页面应允许立即刷新");
+        gate.Deactivate();
+        Assert(!gate.Activate(), "隐藏期间无新事件时激活不应重复补刷新");
+        gate.MarkRefreshed();
+        Assert(!gate.IsPending, "MarkRefreshed 未清除待刷新标记");
+    }
+
+    private static void AsyncOperationGateSerializesConcurrentFlows()
+    {
+        var gate = new AsyncOperationGate();
+        Assert(!gate.IsBusy, "新异步闸门应处于空闲状态");
+        Assert(gate.TryEnter(out IDisposable first), "空闲异步闸门应可进入");
+        Assert(gate.IsBusy, "进入后应标记忙碌");
+        Assert(gate.TryEnter(out IDisposable nested), "同一异步调用链应允许嵌套进入");
+        nested.Dispose();
+        Assert(gate.IsBusy, "释放嵌套租约不应提前释放外层闸门");
+        first.Dispose();
+        first.Dispose();
+        Assert(!gate.IsBusy, "释放外层租约后应恢复空闲");
+
+        bool asyncEntered = false, asyncNested = false;
+        Func<Task> asyncFlow = async () =>
+        {
+            if (!gate.TryEnter(out IDisposable outer)) return;
+            try
+            {
+                asyncEntered = true;
+                await Task.Yield();
+                if (gate.TryEnter(out IDisposable inner))
+                {
+                    asyncNested = true;
+                    inner.Dispose();
+                }
+            }
+            finally
+            {
+                outer.Dispose();
+            }
+        };
+        asyncFlow().GetAwaiter().GetResult();
+        Assert(asyncEntered && asyncNested, "跨 await 的同一异步流程应保持持有权并可重入");
+        Assert(!gate.IsBusy, "异步流程结束后闸门未释放");
+
+        const int threadWaitMs = 10000;
+        using ManualResetEventSlim held = new(false);
+        using ManualResetEventSlim attemptDone = new(false);
+        Thread holder = new(() =>
+        {
+            if (!gate.TryEnter(out IDisposable lease))
+            {
+                attemptDone.Set();
+                return;
+            }
+            try
+            {
+                held.Set();
+                attemptDone.Wait(threadWaitMs);
+            }
+            finally
+            {
+                lease.Dispose();
+            }
+        });
+        holder.IsBackground = true;
+        holder.Start();
+        Assert(held.Wait(threadWaitMs), "持有线程未能进入闸门");
+        bool concurrentEntered = true;
+        Thread other = new(() =>
+        {
+            if (gate.TryEnter(out IDisposable lease))
+            {
+                concurrentEntered = true;
+                lease.Dispose();
+            }
+            else
+            {
+                concurrentEntered = false;
+            }
+            attemptDone.Set();
+        });
+        other.IsBackground = true;
+        other.Start();
+        Assert(other.Join(threadWaitMs), "并发尝试线程未结束");
+        holder.Join(threadWaitMs);
+        Assert(!concurrentEntered, "持有期间其他并发调用链不应进入闸门");
+        Assert(!gate.IsBusy, "并发拒绝并释放后闸门应回到空闲");
+        Assert(gate.TryEnter(out IDisposable again), "并发拒绝并释放后闸门应能重新进入");
+        again.Dispose();
+    }
+
+    private static void AutoSaveProvenanceGuardsRecovery()
+    {
+        string autoPath = TempFile("autosave-provenance.seat");
+        string targetPath = TempFile("target-class.seat");
+        DateTime targetWrite = new(2026, 12, 15, 22, 0, 0, DateTimeKind.Utc);
+        DateTime newerWrite = targetWrite.AddMilliseconds(500);
+        AutoSaveMetadata meta = new()
+        {
+            ClassId = "class-A",
+            SourcePath = targetPath,
+            TabId = "tab-A",
+            Revision = 42,
+            SavedUtc = newerWrite
+        };
+        AutoSaveProvenance.Write(autoPath, meta);
+        AutoSaveMetadata loaded = AutoSaveProvenance.Read(autoPath);
+        Assert(loaded != null && loaded.ClassId == "class-A"
+            && AutoSaveProvenance.PathsEqual(loaded.SourcePath, targetPath)
+            && loaded.TabId == "tab-A" && loaded.Revision == 42
+            && loaded.SavedUtc == newerWrite,
+            "自动保存来源元数据往返不一致");
+        Assert(AutoSaveProvenance.Read(Path.Combine(TempRoot, "missing-meta.seat")) == null,
+            "缺失元数据应返回 null");
+        Assert(!File.Exists(autoPath), "元数据不应写入自动保存正文路径");
+
+        // 来源、班级、标签都匹配且自动保存确实更新：允许恢复。
+        Assert(AutoSaveProvenance.CanRestoreForTarget(loaded, true, targetPath, "class-A", "class-A",
+                newerWrite, targetWrite, "tab-A", targetPath, true),
+            "匹配来源且确实更新的自动保存应可恢复");
+        // 崩溃窗口内的旧自动保存（早于或等于目标磁盘文件修改时间）不得当成更新。
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(loaded, true, targetPath, "class-A", "class-A",
+                targetWrite, targetWrite, "tab-A", targetPath, true),
+            "与目标文件同时间的旧自动保存不应恢复");
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(loaded, true, targetPath, "class-A", "class-A",
+                targetWrite.AddSeconds(-2), targetWrite, "tab-A", targetPath, true),
+            "早于目标磁盘文件的自动保存不应回退覆盖");
+        // 复制标签/另存共享 Class Id 但来源路径或标签不同：不得串写。
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(loaded, true,
+                TempFile("other-target.seat"), "class-A", "class-A",
+                newerWrite, targetWrite, "tab-A", null, false),
+            "来源路径不同的自动保存不应恢复到其他文件");
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(loaded, true, targetPath, "class-A", "class-A",
+                newerWrite, targetWrite, "tab-B", targetPath, true),
+            "标签 Id 不匹配时自动保存不应串到当前标签");
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(loaded, true, targetPath, "class-A", "class-A",
+                newerWrite, targetWrite, "tab-A", TempFile("other-session.seat"), false),
+            "会话记录的活动路径不匹配时不应恢复");
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(loaded, true, targetPath, "class-B", "class-A",
+                newerWrite, targetWrite, "tab-A", targetPath, true),
+            "班级 Id 不匹配时不应恢复自动保存");
+        AutoSaveMetadata staleMeta = new()
+        {
+            ClassId = "class-A",
+            SourcePath = targetPath,
+            TabId = "tab-A",
+            Revision = 41,
+            SavedUtc = targetWrite
+        };
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(staleMeta, true, targetPath, "class-A", "class-A",
+                newerWrite, targetWrite, "tab-A", targetPath, true),
+            "来源元数据记录时间不晚于目标文件时不应恢复");
+
+        // 旧版无元数据：只有会话证明同一标签未保存同路径时才兼容兜底。
+        Assert(AutoSaveProvenance.CanRestoreForTarget(null, false, targetPath, "class-A", "class-A",
+                newerWrite, targetWrite, "tab-A", targetPath, true),
+            "旧版有会话未保存凭证的较新自动保存应可兼容恢复");
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(null, false, targetPath, "class-A", "class-A",
+                newerWrite, targetWrite, "tab-A", targetPath, false),
+            "旧版无元数据且会话未标记未保存时不应恢复");
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(null, false, targetPath, "class-A", "class-A",
+                newerWrite, targetWrite, null, null, true),
+            "旧版无元数据且缺少标签凭据时不应恢复");
+
+        // 启动时自动保存归属：必须同时匹配班级、标签与来源路径。
+        Assert(AutoSaveProvenance.IsOwnedByTab(loaded, "class-A", "tab-A", targetPath),
+            "完全匹配来源的活动标签应接管自动保存");
+        Assert(!AutoSaveProvenance.IsOwnedByTab(loaded, "class-A", "tab-B", targetPath),
+            "不同标签不得接管自动保存");
+        Assert(!AutoSaveProvenance.IsOwnedByTab(loaded, "class-A", "tab-A", TempFile("other.seat")),
+            "不同文件路径不得接管自动保存");
+        Assert(!AutoSaveProvenance.IsOwnedByTab(null, "class-A", "tab-A", targetPath),
+            "缺失元数据时不得直接接管自动保存");
+
+        // 旧版恢复副本：仅 LastClassFile 与被恢复班级 Id 相同才绑定路径，避免另存/覆盖错班。
+        Assert(AutoSaveProvenance.SelectLegacyRecoveryPath("class-A", targetPath, "class-A") == targetPath,
+            "同班级的旧版恢复副本应绑定原文件路径");
+        Assert(AutoSaveProvenance.SelectLegacyRecoveryPath("class-A", targetPath, "class-B") == null,
+            "不同班级的旧版恢复副本不得绑定 LastClassFile");
+        Assert(AutoSaveProvenance.SelectLegacyRecoveryPath("class-A", targetPath, null) == null
+            && AutoSaveProvenance.SelectLegacyRecoveryPath("class-A", "", "class-A") == null,
+            "无法确认来源班级时不应绑定旧路径");
+
+        // 文档身份：复制标签/另存到不同路径时生成独立标识。
+        string id1 = DocumentIdentity.CreateNewId();
+        string id2 = DocumentIdentity.CreateNewId();
+        Assert(!string.IsNullOrEmpty(id1) && !string.IsNullOrEmpty(id2) && id1 != id2,
+            "新文档 Id 应非空且互不相同");
+        Assert(DocumentIdentity.NeedsNewIdentityOnSaveAs(targetPath, TempFile("save-as-new.seat")),
+            "另存到不同路径应生成新 Class Id");
+        Assert(!DocumentIdentity.NeedsNewIdentityOnSaveAs(targetPath, targetPath)
+            && !DocumentIdentity.NeedsNewIdentityOnSaveAs(targetPath, targetPath.ToUpperInvariant()),
+            "覆盖当前文件路径不应更换 Class Id");
+        Assert(DocumentIdentity.NeedsNewIdentityOnSaveAs(null, targetPath),
+            "未保存文档首次保存到文件应建立独立文件身份");
+
+        AutoSaveProvenance.Delete(autoPath);
+        Assert(!File.Exists(autoPath) && AutoSaveProvenance.GetMetadataPath(autoPath) != null
+            && !File.Exists(AutoSaveProvenance.GetMetadataPath(autoPath)),
+            "作废自动保存时应同时清理来源元数据");
+    }
+
+    private static void AutoSaveProvenanceValidatesContentHash()
+    {
+        string autoPath = TempFile("autosave-hash.seat");
+        string targetPath = TempFile("target-hash.seat");
+        File.WriteAllText(autoPath, "autosave-body-v1");
+        string hash1 = AutoSaveProvenance.ComputeContentHash(autoPath);
+        Assert(!string.IsNullOrEmpty(hash1) && hash1.Length == 64,
+            "自动保存正文 SHA-256 应为 64 位十六进制：" + hash1);
+        Assert(AutoSaveProvenance.ComputeContentHash(TempFile("missing-body.seat")) == null,
+            "正文不存在时不应计算哈希");
+        AutoSaveMetadata meta = new()
+        {
+            ClassId = "class-A",
+            SourcePath = targetPath,
+            TabId = "tab-A",
+            Revision = 1,
+            SavedUtc = new DateTime(2026, 12, 15, 23, 0, 0, DateTimeKind.Utc),
+            ContentHash = hash1
+        };
+        AutoSaveProvenance.Write(autoPath, meta);
+        AutoSaveMetadata loaded = AutoSaveProvenance.Read(autoPath);
+        Assert(loaded != null && loaded.ContentHash == hash1,
+            "元数据记录的正文哈希应能往返并通过一致性校验");
+
+        File.WriteAllText(autoPath, "autosave-body-v2-newer");
+        Assert(AutoSaveProvenance.Read(autoPath) == null,
+            "正文已更新但元数据哈希仍是旧值时，应判为元数据失效");
+        string hash2 = AutoSaveProvenance.ComputeContentHash(autoPath);
+        AutoSaveProvenance.Write(autoPath, new AutoSaveMetadata
+        {
+            ClassId = meta.ClassId,
+            SourcePath = meta.SourcePath,
+            TabId = meta.TabId,
+            Revision = 2,
+            SavedUtc = meta.SavedUtc.AddSeconds(1),
+            ContentHash = hash2
+        });
+        AutoSaveMetadata repaired = AutoSaveProvenance.Read(autoPath);
+        Assert(repaired != null && repaired.ContentHash == hash2 && repaired.Revision == 2,
+            "按新正文重写元数据后应恢复有效");
+
+        AutoSaveProvenance.DeleteMetadata(autoPath);
+        Assert(File.Exists(autoPath) && !File.Exists(AutoSaveProvenance.GetMetadataPath(autoPath)),
+            "仅清理元数据时不应删除自动保存正文");
+    }
+
+    private static void SolutionSpaceEstimateLargeCountsDoNotOverflow()
+    {
+        // 无约束 100 人 100 座：精确计数 100!，旧实现 double 连乘溢出为 Infinity。
+        List<List<int>> full = [];
+        List<int> allSeats = [.. Enumerable.Range(0, 100)];
+        for (int i = 0; i < 100; i++) full.Add(allSeats);
+        SolutionSpaceEstimate exactEstimate = SolutionSpaceEstimator.Estimate(full, 100, new Random(7));
+        double expectedLog = 0;
+        for (int i = 1; i <= 100; i++) expectedLog += Math.Log10(i);
+        Assert(exactEstimate.Success && exactEstimate.Exact && exactEstimate.Feasible,
+            "大班精确估算状态异常");
+        Assert(double.IsFinite(exactEstimate.Log10Count)
+            && Math.Abs(exactEstimate.Log10Count - expectedLog) < 0.01,
+            "100! 对数估算溢出或偏差过大：" + exactEstimate.Log10Count);
+        Assert(!exactEstimate.Message.Contains("∞") && !exactEstimate.Message.Contains("NaN"),
+            "大班精确估算提示出现非有限数值：" + exactEstimate.Message);
+
+        // 200 人 200 座、每人禁止一个座位：走采样分支，单个样本的乘积远超 double 上限。
+        List<List<int>> sampling = [];
+        for (int i = 0; i < 200; i++)
+        {
+            List<int> domain = [];
+            for (int seat = 0; seat < 200; seat++)
+                if (seat != i) domain.Add(seat);
+            sampling.Add(domain);
+        }
+        SolutionSpaceEstimate sampleEstimate = SolutionSpaceEstimator.Estimate(sampling, 200, new Random(7));
+        Assert(sampleEstimate.Success && sampleEstimate.Feasible && !sampleEstimate.Exact,
+            "大班采样估算状态异常");
+        Assert(double.IsFinite(sampleEstimate.Log10Count) && sampleEstimate.Log10Count > 0,
+            "大班采样估算溢出为无穷或零：" + sampleEstimate.Log10Count);
+        Assert(!sampleEstimate.Message.Contains("∞") && !sampleEstimate.Message.Contains("NaN"),
+            "大班采样估算提示出现非有限数值：" + sampleEstimate.Message);
+    }
+
+    private static void SolverBoundaryInputsRemainCorrect()
+    {
+        // 0 人班：正常完成且不产生座位分配。
+        var emptyRoom = new Classroom(2, 2);
+        SeatingResult emptyResult = new SeatingSolver(emptyRoom, [], []).Solve();
+        Assert(emptyResult != null && emptyResult.IsSuccess
+            && emptyResult.StopReason == SolveStopReason.Completed
+            && emptyResult.Message.Contains("还没有学生"),
+            "0 人班应正常完成并说明没有学生：" + emptyResult?.Message);
+        for (int r = 0; r < 2; r++)
+            for (int c = 0; c < 2; c++)
+                Assert(emptyRoom.Seats[r, c].Student == null, "0 人班不应产生座位分配");
+
+        // 座位不足与全部停用：明确报告 InfeasibleCount，不抛异常。
+        var tinyRoom = new Classroom(1, 1);
+        SeatingResult shortResult = new SeatingSolver(tinyRoom,
+            [Student("a", "甲"), Student("b", "乙")], []).Solve();
+        Assert(shortResult != null && !shortResult.IsSuccess
+            && shortResult.StopReason == SolveStopReason.InfeasibleCount
+            && shortResult.Message.Contains("有效座位"),
+            "座位不足应报告 InfeasibleCount：" + shortResult?.StopReason + " / " + shortResult?.Message);
+
+        var disabledRoom = new Classroom(2, 2);
+        for (int r = 0; r < 2; r++)
+            for (int c = 0; c < 2; c++)
+                disabledRoom.Seats[r, c].IsActive = false;
+        SeatingResult disabledResult = new SeatingSolver(disabledRoom,
+            [Student("d1", "甲")], []).Solve();
+        Assert(disabledResult != null && !disabledResult.IsSuccess
+            && disabledResult.StopReason == SolveStopReason.InfeasibleCount,
+            "全部座位停用时不应误报成功");
+
+        // 多人同桌满座：4×6 教室、每桌 3 人、24 名学生全部落座且同桌评价可运行。
+        var multiRoom = new Classroom(4, 6)
+        {
+            HasDeskmates = true,
+            StudentsPerDesk = 3,
+            DeskmateGroups = Classroom.GenerateDefaultDeskmateGroups(6, 3)
+        };
+        List<Student> multiStudents = [];
+        for (int i = 0; i < 24; i++)
+        {
+            var s = Student("m" + i, "同桌" + i);
+            s.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            multiStudents.Add(s);
+        }
+        var genderMix = new SeatingRule(RuleType.GenderMix, "性别搭配")
+        {
+            Id = "boundary-gender-mix",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        genderMix.ApplyCatalogDefaults();
+        SeatingResult multiResult = new SeatingSolver(multiRoom, multiStudents, [genderMix])
+        {
+            MaxSeconds = 2,
+            Seed = 20261215
+        }.Solve();
+        Assert(multiResult != null && multiResult.StopReason != SolveStopReason.InvalidInput
+            && AllStudentsSeatedOnce(multiRoom, multiStudents),
+            "多人同桌满座应完整落座");
+
+        // 60×60 稀疏教室：大坐标下不越界、不丢学生。
+        var sparseRoom = new Classroom(60, 60);
+        List<Student> sparseStudents = [];
+        for (int i = 0; i < 30; i++)
+        {
+            var s = Student("large" + i, "大教室" + i);
+            s.Vision = 4.5 + (i % 5) * 0.1;
+            sparseStudents.Add(s);
+        }
+        var vision = new SeatingRule(RuleType.VisionPriority, "视力优先")
+        {
+            Id = "boundary-vision",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        vision.ApplyCatalogDefaults();
+        var sparseWatch = Stopwatch.StartNew();
+        SeatingResult sparseResult = new SeatingSolver(sparseRoom, sparseStudents, [vision])
+        {
+            MaxSeconds = 1,
+            Seed = 20261215
+        }.Solve();
+        sparseWatch.Stop();
+        Assert(sparseResult != null && AllStudentsSeatedOnce(sparseRoom, sparseStudents),
+            "60×60 稀疏教室应完整落座");
+        Assert(sparseWatch.ElapsedMilliseconds < 10000,
+            "60×60 稀疏教室耗时异常：" + sparseWatch.ElapsedMilliseconds + " ms");
+
+        // 60×60 满座（3600 人）：初始化、规则评价与收尾不能因域复制或估算退化为不可接受耗时。
+        var fullRoom = new Classroom(60, 60);
+        List<Student> fullStudents = new List<Student>(3600);
+        for (int i = 0; i < 3600; i++)
+        {
+            var s = Student("f" + i, "满座" + i);
+            s.Height = 150 + i % 40;
+            fullStudents.Add(s);
+        }
+        var fullHeightSort = new SeatingRule(RuleType.HeightSort, "身高梯度")
+        {
+            Id = "boundary-full-height",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        fullHeightSort.ApplyCatalogDefaults();
+        var fullWatch = Stopwatch.StartNew();
+        SeatingResult fullResult = new SeatingSolver(fullRoom, fullStudents, [fullHeightSort])
+        {
+            MaxSeconds = 1,
+            Seed = 20261215
+        }.Solve();
+        fullWatch.Stop();
+        Assert(fullResult != null && AllStudentsSeatedOnce(fullRoom, fullStudents),
+            "60×60 满座应完整落座");
+        Assert(double.IsFinite(fullResult.FeasibleSolutionLog10)
+            && !string.IsNullOrEmpty(fullResult.FeasibleSolutionSummary)
+            && !fullResult.FeasibleSolutionSummary.Contains("∞")
+            && !fullResult.FeasibleSolutionSummary.Contains("NaN"),
+            "60×60 满座可行解估算应为有限数值：" + fullResult.FeasibleSolutionSummary);
+        Assert(fullWatch.ElapsedMilliseconds < 15000,
+            "60×60 满座耗时异常：" + fullWatch.ElapsedMilliseconds + " ms");
+    }
+
+    private static bool AllStudentsSeatedOnce(Classroom room, List<Student> students)
+    {
+        HashSet<string> seen = [];
+        int seated = 0;
+        for (int r = 0; r < room.Rows; r++)
+        {
+            for (int c = 0; c < room.Columns; c++)
+            {
+                Seat seat = room.Seats[r, c];
+                Student student = seat.Student;
+                if (student == null) continue;
+                if (!seat.IsActive) return false;
+                if (!seen.Add(student.Id)) return false;
+                seated++;
+            }
+        }
+        return seated == students.Count;
+    }
+
+    private static void LiveReferenceResolverReturnsLiveObjects()
+    {
+        Classroom originalRoom = new(2, 2);
+        Seat oldSeat = originalRoom.Seats[0, 1];
+        Classroom replacedRoom = new(2, 2);
+        Seat liveSeat = LiveReferenceResolver.ResolveSeat(replacedRoom, oldSeat);
+        Assert(liveSeat != null && ReferenceEquals(liveSeat, replacedRoom.Seats[0, 1])
+            && !ReferenceEquals(liveSeat, oldSeat), "撤销/重做替换教室后旧座位引用未解析到活座位");
+        Assert(LiveReferenceResolver.ResolveSeat(new Classroom(6, 8), oldSeat) != null,
+            "按行列应从当前教室解析出对应座位");
+        Assert(LiveReferenceResolver.ResolveSeat(new Classroom(1, 1), oldSeat) == null,
+            "越界座位坐标不应解析出座位");
+        Assert(LiveReferenceResolver.ResolveSeat(null, oldSeat) == null
+            && LiveReferenceResolver.ResolveSeat(originalRoom, null) == null,
+            "空教室或空座位应返回 null");
+
+        Student oldStudent = Student("s1", "旧对象");
+        Student live = Student("s1", "新对象");
+        List<Student> students = [Student("s0", "其他人"), live];
+        Assert(ReferenceEquals(LiveReferenceResolver.ResolveStudent(students, oldStudent), live),
+            "旧学生引用应按 Id 解析到当前学生列表中的活对象");
+        Assert(LiveReferenceResolver.ResolveStudent(students, "missing") == null
+            && LiveReferenceResolver.ResolveStudent(students, (Student)null) == null,
+            "不存在或空学生引用应返回 null");
+    }
+
+    private static void ImportCsvSkipsTitleRowBeforeHeader()
+    {
+        string csv = "高三(1)班学生名单\r\n"
+            + "姓名,性别,身高,学号\r\n"
+            + "张三,男,170,001\r\n"
+            + "李四,女,160,002\r\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 2, "标题行被当成学生或表头被吞：" + rows.Count);
+        Assert(rows[0].Student?.Name == "张三" && rows[1].Student?.Name == "李四",
+            "标题行后的表头未能映射学生字段");
+        Assert(rows[0].Student?.Height == 170 && rows[1].Student?.StudentNumber == "002",
+            "标题行后数据列错位");
+
+        string multiCellTitle = "班级,姓名,性别\r\n"
+            + "姓名,性别,身高\r\n"
+            + "张三,男,170\r\n";
+        List<StudentImportRow> titled = StudentImportParser.ParseText(multiCellTitle);
+        Assert(titled.Count == 1 && titled[0].Student?.Name == "张三",
+            "含列名的标题行吞掉了真正表头：" + string.Join("|",
+                titled.Select(r => r.Student?.Name ?? "<error>")));
+        Assert(titled[0].Student?.Height == 170, "真正表头未生效导致身高列错位");
+    }
+
+    private static void AreaSelectorRejectsOutOfRangeRows()
+    {
+        Assert(!SeatingRule.TryParseAreaSelectorRows("前9排", 4, out _, out _),
+            "前N排超过实际排数仍应判为无效");
+        Assert(!SeatingRule.TryParseAreaSelectorRows("后9排", 4, out _, out _),
+            "后N排超过实际排数仍应判为无效");
+        Assert(!SeatingRule.TryParseAreaSelectorRows("第2-9排", 4, out _, out _),
+            "第a-b排超过实际排数仍应判为无效");
+        Assert(SeatingRule.ValidateAreaSelector("第2-4排", 4, out string okProblem) && okProblem == null,
+            "范围内区域选择器被误判无效");
+        Assert(!SeatingRule.ValidateAreaSelector("第2-9排", 4, out string boundProblem)
+            && boundProblem != null && boundProblem.Contains("总排数"),
+            "超界区域选择器缺少总排数提示：" + boundProblem);
+        Assert(!SeatingRule.ValidateAreaSelector("乱写", 4, out string formatProblem)
+            && formatProblem != null && formatProblem.Contains("格式"),
+            "格式错误区域选择器提示不正确：" + formatProblem);
+
+        var room = new Classroom(4, 1);
+        var a = Student("a", "甲");
+        room.Seats[0, 0].Student = a;
+        var rule = new SeatingRule(RuleType.MustInSeatRange, "区域选择")
+        {
+            Id = "area-out-of-range",
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "第2-9排",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "2",
+            Priority = RulePriority.Medium
+        };
+        List<string> preflight = new RuleEngine(room, [a], [rule]).CollectPreflightMessages();
+        Assert(preflight.Any(m => m.Contains("超出教室实际总排数")),
+            "ByArea 超界预检未提示：" + string.Join(" | ", preflight));
+    }
+
+    private static void PairRuleChecksAllStudentsBeyondThirty()
+    {
+        var room = new Classroom(10, 8);
+        List<Student> students = [];
+        List<string> ids = [];
+        for (int i = 0; i < 32; i++)
+        {
+            Student student = Student("s" + i, "学生" + i);
+            students.Add(student);
+            ids.Add(student.Id);
+        }
+        for (int i = 0; i < 30; i++)
+            room.Seats[i / 8, i % 8].Student = students[i];
+        room.Seats[9, 7].Student = students[30];
+        room.Seats[9, 0].Student = students[31];
+
+        var explicitRule = new SeatingRule(RuleType.DistanceAtMost, "显式名单距离")
+        {
+            Id = "pair-explicit-32",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [.. ids],
+            PairAllRequired = true,
+            Priority = RulePriority.Hard
+        };
+        explicitRule.SetParam(SeatingRule.ParamKeys.Distance, "12");
+        Assert(!new RuleEngine(room, students, [explicitRule]).EvaluateRule(explicitRule),
+            "显式名单超过30人时被截断，漏判最后两名学生的距离违规");
+
+        var autoRule = new SeatingRule(RuleType.DistanceAtMost, "自动选择距离")
+        {
+            Id = "pair-auto-32",
+            StudentSelector = StudentSelectorType.All,
+            PairAllRequired = true,
+            Priority = RulePriority.Hard
+        };
+        autoRule.SetParam(SeatingRule.ParamKeys.Distance, "12");
+        Assert(!new RuleEngine(room, students, [autoRule]).EvaluateRule(autoRule),
+            "自动匹配超过30人时被截断，漏判超限距离违规");
+    }
+
+    private static void DiagnosisPairContradictionRequiresSharedPair()
+    {
+        var cls = new ClassGroup { Classroom = new Classroom(2, 2) };
+        cls.Students.Add(Student("a", "甲"));
+        cls.Students.Add(Student("b", "乙"));
+        cls.Students.Add(Student("c", "丙"));
+        cls.Students.Add(Student("d", "丁"));
+        var pos = new SeatingRule(RuleType.DeskmatePair, "要求同桌")
+        {
+            Id = "pos", Priority = RulePriority.Hard,
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["a", "b"]
+        };
+        var neg = new SeatingRule(RuleType.DeskmateForbidden, "禁止同桌")
+        {
+            Id = "neg", Priority = RulePriority.Hard,
+            StudentSelector = StudentSelectorType.Individual, StudentIds = ["c", "d"]
+        };
+        cls.Rules.Add(pos);
+        cls.Rules.Add(neg);
+        List<string> messages = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(!messages.Any(m => m.Contains("互相矛盾")),
+            "作用于不同学生的正反规则被误报矛盾：" + string.Join(" | ", messages));
+
+        neg.StudentIds = ["b", "c"];
+        messages = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(!messages.Any(m => m.Contains("互相矛盾")),
+            "仅共享1名学生的正反规则不应构成同一对冲突：" + string.Join(" | ", messages));
+
+        neg.StudentIds = ["a", "b"];
+        messages = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(messages.Any(m => m.Contains("互相矛盾")),
+            "共同作用于同一对学生时未诊断正反规则冲突");
+    }
+
+    private static void DuplicateStudentIdAmbiguousSeatsCleared()
+    {
+        string path = TempFile("duplicate-ambiguous-seats.seat");
+        var cls = new ClassGroup { Name = "重名ID班", Classroom = new Classroom(3, 3) };
+        var first = Student("dup", "首名");
+        var second = Student("dup", "次名");
+        cls.Students.Add(first);
+        cls.Students.Add(second);
+        cls.Classroom.Seats[0, 0].Student = first;
+        cls.Classroom.Seats[0, 1].Student = first;
+        cls.Classroom.Seats[0, 2].Student = first;
+        var snap = new SeatingSnapshot { Name = "含重复ID", Rows = 3, Columns = 3 };
+        snap.Assignments.Add(Pair("dup", 1, 0));
+        cls.Snapshots.Add(snap);
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Students.Count == 2 && loaded.Students[0].Id == "dup"
+            && loaded.Students[1].Id != "dup", "重复ID学生未重新编号");
+        Assert(ReferenceEquals(loaded.Classroom.Seats[0, 0].Student, loaded.Students[0]),
+            "首个座位应确定性归首名学生");
+        Assert(loaded.Classroom.Seats[0, 1].Student == null
+            && loaded.Classroom.Seats[0, 2].Student == null,
+            "后续引用重复ID的座位不应静默绑到第一人");
+        Assert(loaded.Snapshots.Count == 1 && loaded.Snapshots[0].Assignments.Count == 0,
+            "快照中重复ID座位记录无法唯一归属，应清除而不是绑到第一人");
+        Assert(loaded.LoadWarnings.Any(w => w.Contains("重复的学生 ID") && w.Contains("无法唯一确定归属")),
+            "缺少重复ID座位归属冲突警告：" + string.Join(" | ", loaded.LoadWarnings));
+    }
+
+    private static void ExportBudgetLimitsPixels()
+    {
+        Assert(ExportBudget.TryComputePixels(500, 400, out int w, out int h, out string error)
+            && error == null && w == 2000 && h == 1600,
+            "普通尺寸未按4倍导出：" + w + "x" + h);
+        Assert(ExportBudget.TryComputePixels(10000, 10000, out w, out h, out error)
+            && error == null && (long)w * h <= ExportBudget.MaxPixels
+            && w <= ExportBudget.MaxEdge && h <= ExportBudget.MaxEdge,
+            "超大座位图未限制像素/边长：" + w + "x" + h);
+        Assert(ExportBudget.TryComputePixels(100000, 100, out w, out h, out error)
+            && error == null && w <= ExportBudget.MaxEdge && (long)w * h <= ExportBudget.MaxPixels,
+            "极端长宽比未限制边长：" + w + "x" + h);
+        Assert(!ExportBudget.TryComputePixels(0, 400, out _, out _, out error) && error != null,
+            "非法尺寸应返回预算失败");
+    }
+
+    private static void AtomicExportDoesNotCreateBackup()
+    {
+        string exportPath = TempFile("export.csv");
+        File.WriteAllText(exportPath, "old", new System.Text.UTF8Encoding(true));
+        AtomicFile.WriteAllText(exportPath, "new", new System.Text.UTF8Encoding(true), createBackup: false);
+        Assert(File.ReadAllText(exportPath).TrimStart('\uFEFF') == "new", "原子导出内容未更新");
+        Assert(!File.Exists(exportPath + ".bak"), "用户导出文件不应生成 .bak 备份副本");
+    }
+
+    private static void AutoSaveProvenancePrefersNewerTabRecovery()
+    {
+        string autoPath = TempFile("prefer-auto.seat");
+        string recoveryPath = TempFile("prefer-recovery.seat");
+        File.WriteAllText(autoPath, "auto");
+        File.WriteAllText(recoveryPath, "recovery");
+        DateTime now = DateTime.UtcNow;
+        File.SetLastWriteTimeUtc(autoPath, now.AddMinutes(-5));
+        File.SetLastWriteTimeUtc(recoveryPath, now);
+        Assert(AutoSaveProvenance.ShouldPreferTabRecovery(true, true, true, recoveryPath, autoPath),
+            "恢复副本更新且会话标记未保存时应优先恢复副本");
+        Assert(!AutoSaveProvenance.ShouldPreferTabRecovery(true, true, true, autoPath, recoveryPath),
+            "恢复副本更旧时不应覆盖自动保存");
+        Assert(!AutoSaveProvenance.ShouldPreferTabRecovery(false, true, true, recoveryPath, autoPath)
+            && !AutoSaveProvenance.ShouldPreferTabRecovery(true, false, true, recoveryPath, autoPath)
+            && !AutoSaveProvenance.ShouldPreferTabRecovery(true, true, false, recoveryPath, autoPath),
+            "非自动保存恢复、来源不匹配或会话未标记未保存时不应切换恢复来源");
+        Assert(!AutoSaveProvenance.ShouldPreferTabRecovery(true, true, true,
+                TempFile("missing-recovery.seat"), autoPath)
+            && !AutoSaveProvenance.ShouldPreferTabRecovery(true, true, true, recoveryPath, null),
+            "恢复副本或自动保存路径缺失时不应优先恢复");
+    }
+
+    private static void ImportHeaderWithNameLiteralKeepsData()
+    {
+        string csv = "姓名,性别,身高\n"
+            + "姓名,男,170\n"
+            + "李四,女,160\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 2, "真实表头后姓名恰为“姓名”的学生行不应把表头当标题吞掉：" + rows.Count);
+        Assert(rows[0].Student?.Name == "姓名" && rows[0].Student?.Height == 170
+            && rows[1].Student?.Name == "李四" && rows[1].Student?.Height == 160,
+            "表头后的学生数据解析错位");
+
+        string classTitle = "高三(1)班,姓名,性别\n"
+            + "姓名,性别,身高\n"
+            + "张三,男,170\n";
+        List<StudentImportRow> titled = StudentImportParser.ParseText(classTitle);
+        Assert(titled.Count == 1 && titled[0].Student?.Name == "张三" && titled[0].Student?.Height == 170,
+            "带班名的多格标题行后真正表头应继续生效");
+    }
+
+    private static void ImportPlanOverwriteResolvesLiveTargets()
+    {
+        List<StudentImportRow> rows = StudentImportParser.ParseText(
+            "姓名,学号,身高\n张三,1001,180\n");
+        var oldStudent = new Student("张三")
+        {
+            Id = "s1", StudentNumber = "1001", Height = 160
+        };
+        StudentImportPlan plan = StudentImportPlanner.Build(rows, [oldStudent], ImportConflictStrategy.Overwrite);
+        Assert(plan.OverwrittenCount == 1, "测试计划应包含一条覆盖动作");
+        var liveStudent = new Student("张三")
+        {
+            Id = "s1", StudentNumber = "1001", Height = 160
+        };
+        List<Student> live = [liveStudent];
+        StudentImportPlanner.Apply(plan, live);
+        Assert(liveStudent.Height == 180, "覆盖动作应写入当前列表中的同 Id 活学生");
+        Assert(oldStudent.Height == 160, "撤销/重做遗留的旧学生对象不应被修改");
+
+        var removed = new Student("李四")
+        {
+            Id = "s2", StudentNumber = "1002", Height = 150
+        };
+        List<StudentImportRow> removeRows = StudentImportParser.ParseText(
+            "姓名,学号,身高\n李四,1002,175\n");
+        StudentImportPlan removePlan = StudentImportPlanner.Build(removeRows, [removed],
+            ImportConflictStrategy.Overwrite);
+        StudentImportPlanner.Apply(removePlan, [liveStudent]);
+        Assert(removed.Height == 150 && liveStudent.Height == 180,
+            "覆盖目标已不在当前名单时应跳过，不能写回脱钩对象");
+    }
+
+    private static Dictionary<string, SeatingSolver.AllowedSeatDomain> FullSeatDomains(
+        Classroom room, IEnumerable<Student> students)
+    {
+        SeatingSolver.AllowedSeatDomain full = SeatingSolver.AllowedSeatDomain.CreateFull(
+            room.GetActiveSeats(), room.Rows, room.Columns);
+        return students.ToDictionary(student => student.Id, _ => full);
+    }
+
+    private static SeatingSolver.AllowedSeatDomain RestrictSeatDomain(Classroom room,
+        SeatingSolver.AllowedSeatDomain full, IEnumerable<int> keys)
+    {
+        ulong[] mask = new ulong[full.WordCount];
+        foreach (int key in keys)
+        {
+            int row = key / 1000;
+            int col = key % 1000;
+            if (row < 0 || row >= room.Rows || col < 0 || col >= room.Columns) continue;
+            int bit = row * room.Columns + col;
+            mask[bit >> 6] |= 1UL << (bit & 63);
+        }
+        return full.Intersect(mask);
+    }
+
+    private static int SeatKey(Seat seat)
+    {
+        return seat.Row * 1000 + seat.Column;
+    }
+
+    private static int CompareObjective(ObjectiveVector left, ObjectiveVector right)
+    {
+        return left.CompareTo(right);
+    }
+
+    private static object InvokeSolver(SeatingSolver solver, string name, params object[] arguments)
+    {
+        MethodInfo method = typeof(SeatingSolver).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert(method != null, "找不到求解器入口 " + name);
+        return method.Invoke(solver, arguments);
+    }
+
+    private static object GetSolverField(SeatingSolver solver, string name)
+    {
+        FieldInfo field = typeof(SeatingSolver).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert(field != null, "找不到求解器字段 " + name);
+        return field.GetValue(solver);
+    }
+
+    private static void SetSolverField(SeatingSolver solver, string name, object value)
+    {
+        FieldInfo field = typeof(SeatingSolver).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert(field != null, "找不到求解器字段 " + name);
+        field.SetValue(solver, value);
+    }
+
+    private static void RuleInputNormalizationAndSeatRangeValidation()
+    {
+        Assert(RuleInput.TryParseIntRange("１５０－１７０", out int min, out int max)
+            && min == 150 && max == 170, "全角数字与全角减号整数范围未解析");
+        Assert(RuleInput.TryParseIntRange(" １７５ ～ １５０ ", out min, out max)
+            && min == 150 && max == 175, "带空格倒序全角整数范围未规范化");
+        foreach (string bad in new[] { "１５０－", "－１７０", "１５０—１７０—１９０" })
+            Assert(!RuleInput.TryParseIntRange(bad, out _, out _), "无效整数范围被误判有效：" + bad);
+
+        Assert(VisionHelper.TryParseRange("４．６－４．９", out double vmin, out double vmax)
+            && Math.Abs(vmin - 4.6) < 1e-9 && Math.Abs(vmax - 4.9) < 1e-9,
+            "全角视力范围未规范化");
+        Assert(VisionHelper.TryParseRange("5.0～4.6", out vmin, out vmax)
+            && Math.Abs(vmin - 4.6) < 1e-9 && Math.Abs(vmax - 5.0) < 1e-9,
+            "倒序视力范围未规范化");
+        foreach (string bad in new[] { "4.6-", "-4.9", "4.6-4.9-5.0", "9.9", "4.6—" })
+            Assert(!VisionHelper.TryParseRange(bad, out _, out _), "无效视力范围被误判有效：" + bad);
+
+        Assert(SeatingRule.TryParseAreaSelectorRows("第２－４排", 5, out int first, out int last)
+            && first == 1 && last == 3, "全角区域选择器未规范化");
+        Assert(SeatingRule.TryParseAreaSelectorRows("第 4 - 2 排", 5, out first, out last)
+            && first == 1 && last == 3, "带空格倒序区域选择器未规范化");
+        Assert(SeatingRule.IsSeatInRange(SeatRangeType.SingleSeat, "２，３", 1, 2, 4, 4),
+            "全角单个座位未匹配");
+        Assert(SeatingRule.IsSeatInRange(SeatRangeType.AreaRange, "３，４－１，２", 1, 2, 4, 4),
+            "全角倒序矩形区域未匹配");
+        Assert(!SeatingRule.IsSeatInRange(SeatRangeType.SingleSeat, "2 3", 1, 2, 4, 4),
+            "缺逗号座位格式不应匹配");
+
+        Assert(RuleInput.ValidateSeatRange(SeatRangeType.OddRows, "", 4, 4, out _),
+            "奇偶排座位范围不应要求填写值");
+        Assert(RuleInput.ValidateSeatRange(SeatRangeType.AreaRange, "3,4-1,1", 4, 4, out _),
+            "倒序矩形区域应视为有效");
+        Assert(RuleInput.ValidateSeatRange(SeatRangeType.RowList, "1, 2,2", 4, 4, out _),
+            "重复多排列表应视为有效");
+        Assert(!RuleInput.ValidateSeatRange(SeatRangeType.RowList, "1,,3", 4, 4, out _),
+            "多排列表空项应判格式错误");
+        Assert(!RuleInput.ValidateSeatRange(SeatRangeType.SingleSeat, "5,1", 4, 4, out string seatProblem)
+            && seatProblem.Contains("超出"), "超界单个座位未判错误");
+        Assert(!RuleInput.ValidateSeatRange(SeatRangeType.FrontRows, "５", 4, 4, out string frontProblem)
+            && frontProblem.Contains("超出"), "超界前N排未判错误");
+        Assert(!RuleInput.ValidateSeatRange(SeatRangeType.AreaRange, "1,1-3,5", 4, 4, out string areaProblem)
+            && areaProblem.Contains("超出"), "超界矩形区域未判错误");
+        Assert(RuleInput.ValidateSeatRange(SeatRangeType.FrontRows, "２", 0, 0, out _),
+            "未知教室尺寸时全角前N排应按格式有效");
+    }
+
+    private static void SelectorValidationPreflightDiagnosisConsistent()
+    {
+        var room = new Classroom(3, 2);
+        var grouped = Student("a", "甲");
+        grouped.Group = "一组";
+        grouped.Grade = 75;
+        grouped.Height = 165;
+        var other = Student("b", "乙");
+        other.Group = "二组";
+        other.Grade = 50;
+        other.Height = 150;
+        List<Student> students = [grouped, other];
+        room.Seats[0, 0].Student = grouped;
+        room.Seats[1, 0].Student = other;
+
+        var missingGroup = new SeatingRule(RuleType.MustInSeatRange, "不存在小组")
+        {
+            Id = "missing-group",
+            StudentSelector = StudentSelectorType.ByGroup,
+            StudentSelectorValue = "不存在组",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Medium
+        };
+        Assert(!RuleInput.ValidateSelector(missingGroup, 3, students, out RuleInputIssue groupIssue)
+            && groupIssue.Kind == RuleInputIssueKind.SelectorGroupNotFound,
+            "不存在的小组未被校验识别");
+        List<string> preflight = new RuleEngine(room, students, [missingGroup]).CollectPreflightMessages();
+        Assert(preflight.Any(m => m.Contains("不存在") && m.Contains("小组")),
+            "不存在小组未出现在预检：" + string.Join(" | ", preflight));
+        var cls = new ClassGroup { Classroom = room };
+        cls.Students.AddRange(students);
+        cls.Rules.Add(missingGroup);
+        List<string> diagnosis = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(diagnosis.Any(m => m.Contains("规则输入有误") && m.Contains("小组")),
+            "不存在小组未出现在诊断：" + string.Join(" | ", diagnosis));
+
+        var badRange = new SeatingRule(RuleType.MustInSeatRange, "超界范围")
+        {
+            Id = "bad-range",
+            StudentSelector = StudentSelectorType.All,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "9",
+            Priority = RulePriority.Medium
+        };
+        preflight = new RuleEngine(room, students, [badRange]).CollectPreflightMessages();
+        Assert(preflight.Any(m => m.Contains("座位范围输入有误")),
+            "超界座位范围未出现在预检：" + string.Join(" | ", preflight));
+        cls.Rules.Clear();
+        cls.Rules.Add(badRange);
+        diagnosis = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(diagnosis.Any(m => m.Contains("规则输入有误（座位范围）")),
+            "超界座位范围未出现在诊断：" + string.Join(" | ", diagnosis));
+        Assert(SeatingRule.IsSeatInRange(SeatRangeType.FrontRows, "9", 2, 0, 3, 2),
+            "超大前N排的历史判定语义不应被解析改动破坏");
+
+        var badHeight = new SeatingRule(RuleType.MustBeFrontRow, "身高下限")
+        {
+            Id = "bad-height",
+            StudentSelector = StudentSelectorType.ByHeightRange,
+            StudentSelectorValue = "０",
+            Priority = RulePriority.Medium
+        };
+        Assert(!RuleInput.ValidateSelector(badHeight, 3, students, out RuleInputIssue heightIssue)
+            && heightIssue.Kind == RuleInputIssueKind.SelectorHeightNonPositive,
+            "身高范围下限 0 未被校验识别");
+
+        var fullGrade = new SeatingRule(RuleType.MustBeFrontRow, "全角成绩")
+        {
+            StudentSelector = StudentSelectorType.ByGradeRange,
+            StudentSelectorValue = "６０－８０",
+            Priority = RulePriority.Medium
+        };
+        Assert(fullGrade.IsStudentMatch(grouped) && !fullGrade.IsStudentMatch(other),
+            "全角成绩范围匹配不正确");
+
+        var excludeMissing = new SeatingRule(RuleType.MustBeFrontRow, "排除悬空")
+        {
+            Id = "exclude-missing",
+            StudentSelector = StudentSelectorType.AllExcept,
+            StudentIds = ["ghost"],
+            Priority = RulePriority.Medium
+        };
+        preflight = new RuleEngine(room, students, [excludeMissing]).CollectPreflightMessages();
+        Assert(preflight.Any(m => m.Contains("排除名单") && m.Contains("不存在")),
+            "排除名单包含不存在学生未出现在预检：" + string.Join(" | ", preflight));
+    }
+
+    private static void DuplicateRefsLoadAndOrphanUsageNormalized()
+    {
+        string path = TempFile("duplicate-refs-orphan.seat");
+        var cls = new ClassGroup { Classroom = new Classroom(2, 2) };
+        var a = Student("a", "甲");
+        cls.Students.Add(a);
+        var dupIndividual = new SeatingRule(RuleType.MustBeFrontRow, "重复名单")
+        {
+            Id = "dup-individual",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "a"]
+        };
+        var child = new SeatingRule(RuleType.MustBeFrontRow, "重复子项")
+        {
+            Id = "child",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly
+        };
+        var dupGroup = new SeatingRule(RuleType.CompositeAnd, "重复子规则组")
+        {
+            Id = "dup-group", IsComposite = true, CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [child.Id, child.Id]
+        };
+        var orphan = new SeatingRule(RuleType.MustBeFrontRow, "孤立子规则")
+        {
+            Id = "orphan",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly
+        };
+        cls.Rules.Add(dupIndividual);
+        cls.Rules.Add(child);
+        cls.Rules.Add(dupGroup);
+        cls.Rules.Add(orphan);
+        ClassFileService.Save(cls, path);
+
+        ClassGroup loaded = ClassFileService.Load(path);
+        SeatingRule loadedIndividual = loaded.Rules.Single(r => r.Id == "dup-individual");
+        Assert(loadedIndividual.StudentIds.Count == 1 && loadedIndividual.StudentIds[0] == "a",
+            "重复学生名单未去重");
+        Assert(!loadedIndividual.HasInvalidStudentReferences,
+            "纯重复学生引用不应把规则标记为失败关闭");
+        SeatingRule loadedGroup = loaded.Rules.Single(r => r.Id == "dup-group");
+        Assert(loadedGroup.ChildRuleIds.Count == 1 && loadedGroup.ChildRuleIds[0] == "child"
+            && !loadedGroup.HasInvalidCompositeReferences,
+            "纯重复子规则引用不应把规则组标记为失败关闭");
+        Assert(loaded.LoadWarnings.Any(w => w.Contains("重复的学生引用"))
+            && loaded.LoadWarnings.Any(w => w.Contains("重复的子规则引用")),
+            "重复引用去重缺少警告");
+        SeatingRule loadedChild = loaded.Rules.Single(r => r.Id == "child");
+        Assert(loadedChild.Usage == RuleUsage.SubRuleOnly, "被引用子规则应保持仅子规则");
+        SeatingRule loadedOrphan = loaded.Rules.Single(r => r.Id == "orphan");
+        Assert(loadedOrphan.Usage == RuleUsage.Standalone,
+            "无父规则组引用的仅子规则载入后应恢复独立生效");
+        Assert(loaded.LoadWarnings.Any(w => w.Contains("孤立子规则") && w.Contains("独立生效")),
+            "孤立子规则恢复缺少警告");
+    }
+
+    private static void DuplicateStudentIdsDedupedInRules()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 1].Student = b;
+        List<Student> students = [a, b];
+
+        var duplicatePair = new SeatingRule(RuleType.SameRowRequired, "重复两人")
+        {
+            Id = "dup-pair",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b", "b"],
+            PairAllRequired = true,
+            Priority = RulePriority.Medium
+        };
+        List<string> preflight = new RuleEngine(room, students, [duplicatePair]).CollectPreflightMessages();
+        Assert(!preflight.Any(m => m.Contains("至少需要 2 名学生")),
+            "去重后仍有两人的规则不应误报人数不足：" + string.Join(" | ", preflight));
+        var engine = new RuleEngine(room, students, [duplicatePair]);
+        Assert(!engine.EvaluateRule(duplicatePair),
+            "重复学生名单不应被重复计入配对而改变判定");
+
+        var selfPair = new SeatingRule(RuleType.SameRowRequired, "同一人重复")
+        {
+            Id = "self-pair",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "a"],
+            Priority = RulePriority.Medium
+        };
+        preflight = new RuleEngine(room, students, [selfPair]).CollectPreflightMessages();
+        Assert(preflight.Any(m => m.Contains("至少需要 2 名学生")),
+            "去重后不足两人的两人关系规则未在预检提示：" + string.Join(" | ", preflight));
+
+        var dupFixed = new SeatingRule(RuleType.FixedPosition, "重复固定")
+        {
+            Id = "dup-fixed",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "a"],
+            TargetRow = 0,
+            TargetColumn = 0,
+            Priority = RulePriority.Medium
+        };
+        engine = new RuleEngine(room, students, [dupFixed]);
+        Assert(engine.EvaluateRule(dupFixed), "重复固定名单不应把同一学生检查成两人冲突");
+    }
+
+    private static void ClipboardRuleIntegrityCleaned()
+    {
+        var child = new SeatingRule(RuleType.MustBeFrontRow, "子项")
+        {
+            Id = "child",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"]
+        };
+        var selfGroup = new SeatingRule(RuleType.CompositeAnd, "自引用组")
+        {
+            Id = "self-group", IsComposite = true, CompositeOp = CompositeOperator.And,
+            ChildRuleIds = ["self-group", "child", "child"]
+        };
+        var folderRule = new SeatingRule(RuleType.MustBeFrontRow, "规则架规则")
+        {
+            Id = "folder-rule",
+            FolderId = "folder-x",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"]
+        };
+        var cycleA = new SeatingRule(RuleType.CompositeAnd, "环A")
+        {
+            Id = "cycle-a", IsComposite = true, CompositeOp = CompositeOperator.And, ChildRuleIds = ["cycle-b"]
+        };
+        var cycleB = new SeatingRule(RuleType.CompositeAnd, "环B")
+        {
+            Id = "cycle-b", IsComposite = true, CompositeOp = CompositeOperator.And, ChildRuleIds = ["cycle-a"]
+        };
+        List<SeatingRule> source = [child, selfGroup, folderRule, cycleA, cycleB];
+        List<string> warnings = [];
+        List<SeatingRule> imported = CrossClassClipboard.ImportRules(source,
+            new HashSet<string> { "a" }, warnings, new HashSet<string> { "folder-y" });
+        Assert(imported.Count == 5, "剪贴板规则导入数量错误");
+        SeatingRule importedSelf = imported.Single(r => r.Name == "自引用组");
+        Assert(importedSelf.ChildRuleIds.Count == 1 && importedSelf.HasInvalidCompositeReferences,
+            "自引用子规则未移除或未失败关闭");
+        Assert(warnings.Any(w => w.Contains("自引用")) && warnings.Any(w => w.Contains("重复")),
+            "自引用/重复子规则缺少警告：" + string.Join(" | ", warnings));
+        SeatingRule importedFolder = imported.Single(r => r.Name == "规则架规则");
+        Assert(string.IsNullOrEmpty(importedFolder.FolderId),
+            "目标班不存在的规则架引用未清除");
+        Assert(warnings.Any(w => w.Contains("规则架") && w.Contains("不存在")),
+            "规则架引用清理缺少警告：" + string.Join(" | ", warnings));
+        foreach (SeatingRule rule in imported)
+        {
+            if (!(rule.IsComposite || RuleTree.IsCompositeType(rule.RuleType))) continue;
+            Assert(!RuleTree.CollectDescendantIds(imported, rule).Contains(rule.Id),
+                "剪贴板规则循环引用未断开：" + rule.Name);
+        }
+        Assert(warnings.Any(w => w.Contains("循环引用")),
+            "剪贴板循环引用断开缺少警告：" + string.Join(" | ", warnings));
+    }
+
+    private static void InactiveSeatsExcludedFromDeskmatesFairnessReport()
+    {
+        var room = new Classroom(1, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        room.Seats[0, 0].IsActive = true;
+        room.Seats[0, 1].IsActive = false;
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        var snap = new SeatingSnapshot
+        {
+            Name = "停用同桌", Rows = 1, Columns = 2, HasDeskmates = true,
+            DeskmateGroups = [[0, 1]], InactiveSeats = [1]
+        };
+        snap.Assignments.Add(Pair("a", 0, 0));
+        snap.Assignments.Add(Pair("b", 0, 1));
+
+        var sameDeskmate = new SeatingRule(RuleType.SameDeskmateAsPrev, "与上次同桌")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        var engine = new RuleEngine(room, [a, b], [sameDeskmate]);
+        engine.SetHistorySnapshots([snap]);
+        Assert(!engine.EvaluateRule(sameDeskmate),
+            "停用座位上的学生不应被当作当前或历史同桌");
+
+        List<StudentFairness> fairness = FairnessAnalyzer.Analyze(room, [a, b], [snap]);
+        StudentFairness fa = fairness.Single(f => f.StudentId == "a");
+        StudentFairness fb = fairness.Single(f => f.StudentId == "b");
+        Assert(fa.Samples == 1 && fa.DeskmateRepeatCount == 0,
+            "停用座位上的同桌不应计入公平统计重复次数：samples=" + fa.Samples
+            + " repeat=" + fa.DeskmateRepeatCount);
+        Assert(fb.Samples == 0 && fb.AvgRow == 0,
+            "停在停用座位上的学生不应计入公平统计样本");
+
+        SnapshotDiff diff = FairnessAnalyzer.Diff(room, [a, b], snap);
+        Assert(diff.CurrentSeated == 1 && diff.Unchanged == 1 && diff.Removed == 0,
+            "停用座位占用不应计入快照对比：seated=" + diff.CurrentSeated
+            + " unchanged=" + diff.Unchanged + " removed=" + diff.Removed);
+
+        var cls = new ClassGroup { Name = "停用报告", Classroom = room };
+        cls.Students.Add(a);
+        cls.Students.Add(b);
+        string html = SeatingReportHtml.BuildHtml(new SeatingResult(), cls, null);
+        Assert(html.Contains("乙（已停用）"), "报告座位图不应隐藏停用座位上的学生");
+        Assert(html.Contains("seat inactive"), "停用座位样式丢失");
+    }
+
+    private static void ByAreaSelectorIgnoresInactiveSeatStudent()
+    {
+        var room = new Classroom(1, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 1].IsActive = false;
+        var rule = new SeatingRule(RuleType.MustInSeatRange, "区域前排")
+        {
+            Id = "byarea-inactive",
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "前1排",
+            SeatRange = SeatRangeType.SingleSeat,
+            SeatRangeValue = "1,1",
+            Priority = RulePriority.Medium
+        };
+        var engine = new RuleEngine(room, [a, b], [rule]);
+        Assert(engine.EvaluateRule(rule),
+            "按区域选择器不应把停用座位上的学生算入作用对象");
+        Assert(Math.Abs(engine.AnalyzeRule(rule).Deviation) < 1e-9,
+            "按区域选择器停用座位学生不应稀释偏差");
+    }
+
+    private static void HardFixedConflictAndDisabledSeatInfeasible()
+    {
+        var room = new Classroom(2, 2);
+        List<Student> students = [Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")];
+        var fixedA = new SeatingRule(RuleType.FixedPosition, "固定甲")
+        {
+            Id = "fixed-a",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            TargetRow = 0,
+            TargetColumn = 0,
+            Priority = RulePriority.Hard
+        };
+        var excludeOthers = new SeatingRule(RuleType.NotFixedPosition, "其他人不坐甲位")
+        {
+            Id = "exclude-others",
+            StudentSelector = StudentSelectorType.AllExcept,
+            StudentIds = ["a"],
+            TargetRow = 0,
+            TargetColumn = 0,
+            Priority = RulePriority.Hard
+        };
+        var solver = new SeatingSolver(room, students, [fixedA, excludeOthers]) { Seed = 20261215 };
+        SeatingResult ok = solver.Solve();
+        Assert(ok.IsSuccess, "固定座位与排除选择器规则共存时应可求解：" + ok.Message);
+        Assert(room.Seats[0, 0].Student != null && room.Seats[0, 0].Student.Id == "a",
+            "锁定学生未落在固定座位");
+        for (int r = 0; r < room.Rows; r++)
+            for (int c = 0; c < room.Columns; c++)
+                if (!(r == 0 && c == 0) && room.Seats[r, c].Student?.Id == "a")
+                    Assert(false, "锁定学生被移到其他座位");
+
+        var disabledRoom = new Classroom(2, 2);
+        disabledRoom.Seats[0, 0].IsActive = false;
+        var fixedDisabled = new SeatingRule(RuleType.FixedPosition, "固定到停用座位")
+        {
+            Id = "fixed-disabled",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            TargetRow = 0,
+            TargetColumn = 0,
+            Priority = RulePriority.Hard
+        };
+        var disabledSolver = new SeatingSolver(disabledRoom, students, [fixedDisabled]) { Seed = 20261215 };
+        SeatingResult failed = disabledSolver.Solve();
+        Assert(!failed.IsSuccess, "固定到已停用座位的硬约束不应报告成功");
+        var diagnosisCls = new ClassGroup { Classroom = disabledRoom };
+        diagnosisCls.Students.AddRange(students);
+        diagnosisCls.Rules.Add(fixedDisabled);
+        List<string> diagnosis = SeatingDiagnosis.Build(failed, diagnosisCls, false);
+        Assert(diagnosis.Any(m => m.Contains("停用")),
+            "诊断应指出固定目标座位已停用：" + string.Join(" | ", diagnosis));
+    }
+
+    private static void HistoryDeskmateAndGenderMixSolved()
+    {
+        var room = new Classroom(2, 4);
+        var a = Student("a", "甲"); a.Gender = Gender.Male;
+        var b = Student("b", "乙"); b.Gender = Gender.Male;
+        var c = Student("c", "丙"); c.Gender = Gender.Female;
+        var d = Student("d", "丁"); d.Gender = Gender.Female;
+        List<Student> students = [a, b, c, d];
+        var snap = new SeatingSnapshot
+        {
+            Name = "上次", Rows = 2, Columns = 4, HasDeskmates = true, DeskmateGroups = [[0, 1], [2, 3]]
+        };
+        snap.Assignments.Add(Pair("a", 0, 0));
+        snap.Assignments.Add(Pair("b", 0, 1));
+        snap.Assignments.Add(Pair("c", 0, 2));
+        snap.Assignments.Add(Pair("d", 0, 3));
+        var noSameDeskmate = new SeatingRule(RuleType.NotSameDeskmateAsPrev, "换同桌")
+        {
+            Id = "no-same-deskmate",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Hard
+        };
+        var genderMix = new SeatingRule(RuleType.GenderMix, "同桌男女混合")
+        {
+            Id = "gender-mix",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Hard
+        };
+        genderMix.SetParam(SeatingRule.ParamKeys.Ratio, 1);
+        var solver = new SeatingSolver(room, students, [noSameDeskmate, genderMix]) { Seed = 20261215 };
+        solver.SetHistorySnapshots([snap]);
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "历史同桌与性别搭配应能同时满足：" + result.Message);
+        var engine = new RuleEngine(room, students, [noSameDeskmate, genderMix]);
+        engine.SetHistorySnapshots([snap]);
+        Assert(engine.EvaluateRule(noSameDeskmate), "求解结果仍与上次同桌相同");
+        Assert(engine.EvaluateRule(genderMix), "求解结果未满足同桌男女搭配");
+        for (int r = 0; r < room.Rows; r++)
+        {
+            for (int desk = 0; desk < 2; desk++)
+            {
+                int c0 = desk * 2, c1 = desk * 2 + 1;
+                Student s0 = room.Seats[r, c0].Student;
+                Student s1 = room.Seats[r, c1].Student;
+                if (s0 == null || s1 == null) continue;
+                Assert(s0.Gender != s1.Gender, "结果出现同性同桌");
+            }
+        }
+    }
+
+    private static void ResultHistoryPolicyAdaptiveLimit()
+    {
+        Assert(ResultHistoryPolicy.ComputeLimit(0, 0) == 20, "空班级应按默认 20 条");
+        Assert(ResultHistoryPolicy.ComputeLimit(100, 120) == 20, "小班级应保持 20 条");
+        Assert(ResultHistoryPolicy.ComputeLimit(200, 400) == 20, "200 人/400 座应保持 20 条");
+        Assert(ResultHistoryPolicy.ComputeLimit(3600, 3600) == 3, "3600 人满座应降到下限 3 条");
+        Assert(ResultHistoryPolicy.ComputeLimit(500, 500) == 16, "500 人班级应保留 16 条");
+        Assert(ResultHistoryPolicy.ComputeLimit(2, 3600) == 3, "人数少但大教室也按座位规模降档");
+        Assert(ResultHistoryPolicy.ComputeLimit(-5, -1) == 20, "非法负数规模按最小规模处理");
+        Assert(ResultHistoryPolicy.DescribeReducedLimit(20) == null, "小班级上限不显示提示");
+        string hint = ResultHistoryPolicy.DescribeReducedLimit(3);
+        Assert(!string.IsNullOrEmpty(hint) && hint.Contains("3") && hint.Contains("内存"),
+            "大班级上限提示应说明条数与内存原因：" + hint);
+    }
+
+    private static void SeatViewportWindowCullingRange()
+    {
+        // 60 排教室，gridTop=68，座位高 48，间距 8；顶部视口 600 像素 + 96 像素缓冲。
+        bool ok = SeatViewportWindow.TryComputeRange(60, 68, 48, 8, 0, 600, 96,
+            out int start, out int end);
+        Assert(ok, "有效视口应参与裁剪计算");
+        Assert(start == 0 && end == 12, "顶部视口应只覆盖前若干排并带缓冲：" + start + ".." + end);
+        double viewMin = 0 - 96, viewMax = 600 + 96;
+        for (int i = start; i < end; i++)
+        {
+            double top = 68 + i * 56;
+            Assert(top <= viewMax + 0.001 && top + 48 >= viewMin - 0.001,
+                "裁剪范围第 " + i + " 排应与带缓冲的可见区域相交");
+        }
+        Assert(start == 0 || 68 + (start - 1) * 56 + 48 < viewMin - 0.001, "裁剪起点前一排不应可见");
+        Assert(end >= 60 || 68 + end * 56 > viewMax + 0.001, "裁剪终点后一排不应可见");
+
+        // 滚动到第 20 排附近：范围应跟随滚动偏移移动，并且不会包含第 0 排。
+        double scroll = 68 + 20 * 56 - 200;
+        ok = SeatViewportWindow.TryComputeRange(60, 68, 48, 8, scroll, 400, 96,
+            out start, out end);
+        Assert(ok && start > 0 && start <= 20 && end > 20 && end < 60,
+            "滚动后视口范围应位于中部：" + start + ".." + end);
+        viewMin = scroll - 96;
+        viewMax = scroll + 400 + 96;
+        Assert(68 + start * 56 <= viewMax && 68 + start * 56 + 48 >= viewMin,
+            "裁剪起点应覆盖视口上沿附近的座位");
+        Assert(start == 0 || 68 + (start - 1) * 56 + 48 < viewMin + 0.001, "裁剪起点前一排应在缓冲外");
+        Assert(end >= 60 || 68 + end * 56 > viewMax + 0.001, "裁剪终点后一排应在缓冲外");
+        Assert(68 + (end - 1) * 56 <= viewMax && 68 + (end - 1) * 56 + 48 >= viewMin,
+            "裁剪终点应覆盖视口下沿附近的座位");
+
+        // 视口尺寸无效时返回完整范围并标记 false，供调用方回退全量渲染。
+        ok = SeatViewportWindow.TryComputeRange(60, 68, 48, 8, 0, 0, 96, out start, out end);
+        Assert(!ok && start == 0 && end == 60, "零视口应安全回退全量渲染");
+        ok = SeatViewportWindow.TryComputeRange(60, 68, 48, 8, 0, double.NaN, 96, out start, out end);
+        Assert(!ok && start == 0 && end == 60, "异常视口应回退全量渲染");
+
+        // 缓冲远超教室高度时包含全部座位。
+        ok = SeatViewportWindow.TryComputeRange(60, 68, 48, 8, 0, 600, 100000, out start, out end);
+        Assert(ok && start == 0 && end == 60, "超大缓冲应覆盖全部座位");
+
+        // 空教室返回空范围；滚动到教室下方之外不越界。
+        ok = SeatViewportWindow.TryComputeRange(0, 68, 48, 8, 0, 600, 96, out start, out end);
+        Assert(ok && start == 0 && end == 0, "空列表范围应为 0..0");
+        ok = SeatViewportWindow.TryComputeRange(60, 68, 48, 8, 100000, 600, 96, out start, out end);
+        Assert(start >= 0 && end <= 60 && start <= end, "远处滚动范围不得越界：" + start + ".." + end);
+        Assert(start == 60 && end == 60, "完全在教室下方时不应创建座位：" + start + ".." + end);
+
+        // 60×60 大教室在常见视口下：横向 36px 座位 / 纵向 30px 座位，裁剪后应远少于 3600 个控件。
+        bool rowsOk = SeatViewportWindow.TryComputeRange(60, 68, 30, 8, 0, 600, 60, out int rowStart, out int rowEnd);
+        bool colsOk = SeatViewportWindow.TryComputeRange(60, 44, 36, 8, 0, 1000, 72, out int colStart, out int colEnd);
+        Assert(rowsOk && colsOk, "60×60 视口范围应计算成功");
+        int windowedCells = (rowEnd - rowStart) * (colEnd - colStart);
+        Assert(windowedCells > 0 && windowedCells < 3600 / 4,
+            "60×60 首屏窗口裁剪后控件数应不足全量的四分之一：" + windowedCells);
+    }
+
+    private static void LaunchArgumentHelperFaultTolerance()
+    {
+        string cwd = Directory.GetCurrentDirectory();
+        string expected = Path.GetFullPath(Path.Combine(cwd, "班级 排座.seat"));
+        Assert(LaunchArgumentHelper.FindSeatPath("\"" + expected + "\"") == expected,
+            "带引号且含空格的路径应完整解析");
+        Assert(LaunchArgumentHelper.FindSeatPath("--benchmark \"" + expected + "\" --other") == expected,
+            "多参数命令应提取 .seat 路径并忽略诊断参数");
+        Assert(LaunchArgumentHelper.FindSeatPath("--benchmark") == null, "诊断参数不应被当作班级文件");
+        Assert(LaunchArgumentHelper.FindSeatPath("") == null && LaunchArgumentHelper.FindSeatPath(null) == null,
+            "空参数应返回 null");
+        Assert(LaunchArgumentHelper.FindSeatPath("C:\\bad\0path.seat") == null,
+            "含非法字符的路径应安全失败而不是抛出异常");
+        Assert(LaunchArgumentHelper.FindSeatPath("\"unterminated path.seat") != null,
+            "未闭合引号容错后仍可解析");
+        Assert(LaunchArgumentHelper.NormalizeSeatPathToken(" \"" + expected + "\" ") == expected,
+            "单个参数引号与空白应被去除");
+        Assert(LaunchArgumentHelper.NormalizeSeatPathToken("notes.txt") == null, "非 .seat 文件应忽略");
+        List<string> parts = LaunchArgumentHelper.SplitArguments("one \"two words\" three");
+        Assert(parts.Count == 3 && parts[0] == "one" && parts[1] == "two words" && parts[2] == "three",
+            "引号参数拆分结果不正确");
+    }
+
+    private static void ClipboardTextSanitizesTableFields()
+    {
+        Assert(ClipboardText.TsvField("张\t三\r\n备注") == "张 三  备注", "TSV 字段应清理制表符与换行");
+        Assert(ClipboardText.TsvField(null) == "", "null 字段应输出空串");
+        Assert(ClipboardText.SingleLine("a\nb") == "a b", "单行转换应替换换行");
+        Assert(ClipboardText.CsvField("普通") == "普通", "普通 CSV 字段不应加引号");
+        Assert(ClipboardText.CsvField("含,逗号") == "\"含,逗号\"", "含逗号字段应加引号");
+        Assert(ClipboardText.CsvField("含\"引号") == "\"含\"\"引号\"", "引号应双写转义");
+        string multiline = ClipboardText.CsvField("a\r\nb");
+        Assert(multiline.StartsWith("\"") && multiline.EndsWith("\""), "含换行字段应加引号");
+    }
+
+    private static void RulePresetApplicatorClonesAndDedupes()
+    {
+        RulePreset preset = RulePresets.All()[0];
+        Assert(preset != null && preset.Rules.Count > 0, "应存在内置预设");
+        int originalCount = preset.Rules.Count;
+        List<SeatingRule> first = RulePresetApplicator.Instantiate(preset.Rules, [], false, out int skipped);
+        Assert(first.Count == originalCount && skipped == 0, "首次应用应完整添加预设规则");
+        Assert(first.TrueForAll(r => preset.Rules.TrueForAll(src => !ReferenceEquals(r, src))),
+            "应用预设必须深拷贝，不能共享预设对象");
+        Assert(first.TrueForAll(r => preset.Rules.TrueForAll(src => r.Id != src.Id)),
+            "预设副本应生成新 Id，避免重复应用产生重复 Id");
+        Assert(first.Select(r => r.Id).Distinct().Count() == first.Count, "同批副本 Id 应唯一");
+
+        // 追加相同预设应全部识别为重复并跳过，不增加数量。
+        List<SeatingRule> second = RulePresetApplicator.Instantiate(preset.Rules, first, false, out int skipped2);
+        Assert(second.Count == 0 && skipped2 == originalCount,
+            "重复追加相同预设应跳过全部重复规则，实际新增 " + second.Count + " 跳过 " + skipped2);
+
+        // 修改副本不得影响预设源对象。
+        string originalName = preset.Rules[0].Name;
+        first[0].Name = "已修改副本";
+        first[0].SetParam("OnlyForTest", "1");
+        Assert(preset.Rules[0].Name == originalName && !preset.Rules[0].HasParam("OnlyForTest"),
+            "修改副本不应污染预设源规则");
+
+        // 清空后替换：应重新生成独立副本。
+        List<SeatingRule> replaced = RulePresetApplicator.Instantiate(preset.Rules, first, true, out int skipped3);
+        Assert(replaced.Count == originalCount && skipped3 == 0, "替换模式应完整生成预设规则");
+        Assert(replaced.TrueForAll(r => first.TrueForAll(old => old.Id != r.Id)),
+            "替换生成的副本 Id 不应与旧规则冲突");
+
+        // 预设内部自带重复项也只保留一条。
+        List<SeatingRule> duplicateInput = [preset.Rules[0], RuleTree.CloneRule(preset.Rules[0])];
+        List<SeatingRule> deduped = RulePresetApplicator.Instantiate(duplicateInput, [], false, out int skipped4);
+        Assert(deduped.Count == 1 && skipped4 == 1, "预设内部重复规则应去重");
+    }
+
+    private static void SmallExhaustiveSolverSemanticsMatrix()
+    {
+        static SeatingRule MakeRule(RuleType type, string name, RulePriority priority,
+            StudentSelectorType selector, params string[] ids)
+        {
+            var rule = new SeatingRule(type, name)
+            {
+                Priority = priority,
+                StudentSelector = selector,
+                StudentIds = ids == null ? [] : [.. ids]
+            };
+            rule.ApplyCatalogDefaults();
+            return rule;
+        }
+
+        static SeatingRule MakeComposite(string name, CompositeOperator op, RulePriority priority,
+            params SeatingRule[] children)
+        {
+            foreach (SeatingRule child in children) child.Usage = RuleUsage.SubRuleOnly;
+            var rule = new SeatingRule(RuleType.CompositeAnd, name)
+            {
+                IsComposite = true,
+                CompositeOp = op,
+                Priority = priority,
+                ChildRuleIds = [.. children.Select(child => child.Id)]
+            };
+            return rule;
+        }
+
+        var scenarios = new List<(string Name, Func<(Classroom Room, List<Student> Students,
+            List<SeatingRule> Rules, List<SeatingSnapshot> Snapshots)> Factory)>
+        {
+            ("禁用座位+固定+同排+排除距离", () =>
+            {
+                var room = new Classroom(2, 2);
+                room.Seats[0, 1].IsActive = false;
+                var a = Student("a", "甲"); a.Height = 160; a.Vision = 4.2;
+                var b = Student("b", "乙"); b.Height = 150; b.Vision = 4.9;
+                var c = Student("c", "丙"); c.Height = 175; c.Vision = 4.5;
+                List<Student> students = [a, b, c];
+                var fixedA = new SeatingRule(RuleType.FixedPosition, "固定甲")
+                {
+                    StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+                    Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+                };
+                var sameRow = MakeRule(RuleType.SameRowRequired, "乙丙同排", RulePriority.Hard,
+                    StudentSelectorType.Individual, "b", "c");
+                var frontB = MakeRule(RuleType.MustBeFrontRow, "乙前排", RulePriority.Medium,
+                    StudentSelectorType.Individual, "b");
+                frontB.SetParam(SeatingRule.ParamKeys.N, 1);
+                var distance = MakeRule(RuleType.DistanceLessThan, "甲乙靠近", RulePriority.Medium,
+                    StudentSelectorType.AllExcept, "c");
+                distance.SetParam(SeatingRule.ParamKeys.Distance, 2);
+                var height = MakeRule(RuleType.HeightSort, "身高梯度", RulePriority.Low,
+                    StudentSelectorType.All);
+                List<SeatingRule> rules = [fixedA, sameRow, frontB, distance, height];
+                return (room, students, rules, new List<SeatingSnapshot>());
+            }),
+            ("固定+性别搭配+同桌关系+视力优先", () =>
+            {
+                var room = new Classroom(2, 2);
+                var a = Student("a", "甲"); a.Gender = Gender.Male; a.Vision = 4.6; a.Height = 172;
+                var b = Student("b", "乙"); b.Gender = Gender.Male; b.Vision = 4.0; b.Height = 160;
+                var c = Student("c", "丙"); c.Gender = Gender.Female; c.Vision = 4.9; c.Height = 158;
+                var d = Student("d", "丁"); d.Gender = Gender.Female; d.Vision = 4.5; d.Height = 165;
+                List<Student> students = [a, b, c, d];
+                var fixedA = new SeatingRule(RuleType.FixedPosition, "固定甲")
+                {
+                    StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+                    Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+                };
+                var genderMix = MakeRule(RuleType.GenderMix, "同桌男女搭配", RulePriority.Hard,
+                    StudentSelectorType.All);
+                genderMix.SetParam(SeatingRule.ParamKeys.Ratio, 1);
+                var pairAC = MakeRule(RuleType.DeskmatePair, "甲丙同桌", RulePriority.High,
+                    StudentSelectorType.Individual, "a", "c");
+                var vision = MakeRule(RuleType.VisionPriority, "视力优先", RulePriority.Medium,
+                    StudentSelectorType.All);
+                var height = MakeRule(RuleType.HeightSort, "身高梯度", RulePriority.Low,
+                    StudentSelectorType.All);
+                List<SeatingRule> rules = [fixedA, genderMix, pairAC, vision, height];
+                return (room, students, rules, new List<SeatingSnapshot>());
+            }),
+            ("历史同桌+固定+同桌关系+身高", () =>
+            {
+                var room = new Classroom(2, 2);
+                var a = Student("a", "甲"); a.Height = 168; a.Vision = 4.4;
+                var b = Student("b", "乙"); b.Height = 158; b.Vision = 4.8;
+                var c = Student("c", "丙"); c.Height = 173; c.Vision = 4.6;
+                var d = Student("d", "丁"); d.Height = 152; d.Vision = 4.1;
+                List<Student> students = [a, b, c, d];
+                var snap = new SeatingSnapshot
+                {
+                    Name = "上次座位", Rows = 2, Columns = 2, HasDeskmates = true,
+                    DeskmateGroups = [[0, 1]], CreateTime = new DateTime(2026, 12, 1)
+                };
+                snap.Assignments.Add(Pair("a", 0, 0));
+                snap.Assignments.Add(Pair("b", 0, 1));
+                snap.Assignments.Add(Pair("c", 1, 0));
+                snap.Assignments.Add(Pair("d", 1, 1));
+                var fixedA = new SeatingRule(RuleType.FixedPosition, "固定甲")
+                {
+                    StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+                    Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+                };
+                var changeDesk = MakeRule(RuleType.NotSameDeskmateAsPrev, "更换同桌", RulePriority.Hard,
+                    StudentSelectorType.All);
+                var pairBD = MakeRule(RuleType.DeskmatePair, "乙丁同桌", RulePriority.High,
+                    StudentSelectorType.Individual, "b", "d");
+                var height = MakeRule(RuleType.HeightSort, "身高梯度", RulePriority.Low,
+                    StudentSelectorType.All);
+                List<SeatingRule> rules = [fixedA, changeDesk, pairBD, height];
+                return (room, students, rules, new List<SeatingSnapshot> { snap });
+            }),
+            ("五人禁用座位+同桌+禁止座位+小组集中", () =>
+            {
+                var room = new Classroom(2, 3);
+                room.Seats[1, 2].IsActive = false;
+                var a = Student("a", "甲"); a.Gender = Gender.Male; a.Height = 176; a.Vision = 4.3; a.Group = "一";
+                var b = Student("b", "乙"); b.Gender = Gender.Male; b.Height = 162; b.Vision = 4.7; b.Group = "一";
+                var c = Student("c", "丙"); c.Gender = Gender.Male; c.Height = 170; c.Vision = 4.1; c.Group = "一";
+                var d = Student("d", "丁"); d.Gender = Gender.Female; d.Height = 155; d.Vision = 4.9; d.Group = "二";
+                var e = Student("e", "戊"); e.Gender = Gender.Female; e.Height = 165; e.Vision = 4.5; e.Group = "二";
+                List<Student> students = [a, b, c, d, e];
+                var fixedA = new SeatingRule(RuleType.FixedPosition, "固定甲")
+                {
+                    StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+                    Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 2
+                };
+                var pairBD = MakeRule(RuleType.DeskmatePair, "乙丁同桌", RulePriority.Hard,
+                    StudentSelectorType.Individual, "b", "d");
+                var forbidD = new SeatingRule(RuleType.NotFixedPosition, "丁不坐角落")
+                {
+                    StudentSelector = StudentSelectorType.Individual, StudentIds = ["d"],
+                    Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+                };
+                var genderMix = MakeRule(RuleType.GenderMix, "性别搭配", RulePriority.Medium,
+                    StudentSelectorType.All);
+                genderMix.SetParam(SeatingRule.ParamKeys.Ratio, 0.5);
+                var groupConcentrate = MakeRule(RuleType.GroupConcentrate, "同组连坐", RulePriority.Medium,
+                    StudentSelectorType.All);
+                groupConcentrate.SetParam(SeatingRule.ParamKeys.Distance, 2);
+                var height = MakeRule(RuleType.HeightSort, "身高梯度", RulePriority.Low,
+                    StudentSelectorType.All);
+                List<SeatingRule> rules = [fixedA, pairBD, forbidD, genderMix, groupConcentrate, height];
+                return (room, students, rules, new List<SeatingSnapshot>());
+            }),
+            ("六人满座+固定+同桌+禁止前排+组合或", () =>
+            {
+                var room = new Classroom(2, 3);
+                var a = Student("a", "甲"); a.Gender = Gender.Male; a.Height = 178; a.Vision = 4.2;
+                var b = Student("b", "乙"); b.Gender = Gender.Male; b.Height = 165; b.Vision = 4.8;
+                var c = Student("c", "丙"); c.Gender = Gender.Female; c.Height = 160; c.Vision = 4.9;
+                var d = Student("d", "丁"); d.Gender = Gender.Male; d.Height = 172; d.Vision = 4.4;
+                var e = Student("e", "戊"); e.Gender = Gender.Female; e.Height = 157; e.Vision = 4.0;
+                var f = Student("f", "己"); f.Gender = Gender.Male; f.Height = 175; f.Vision = 4.6;
+                List<Student> students = [a, b, c, d, e, f];
+                var fixedA = new SeatingRule(RuleType.FixedPosition, "固定甲")
+                {
+                    StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+                    Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+                };
+                var pairBC = MakeRule(RuleType.DeskmatePair, "乙丙同桌", RulePriority.Hard,
+                    StudentSelectorType.Individual, "b", "c");
+                var notFrontD = MakeRule(RuleType.NotInFrontRows, "丁不坐前排", RulePriority.Hard,
+                    StudentSelectorType.Individual, "d");
+                notFrontD.SetParam(SeatingRule.ParamKeys.N, 1);
+                var genderMix = MakeRule(RuleType.GenderMix, "性别搭配", RulePriority.Medium,
+                    StudentSelectorType.All);
+                genderMix.SetParam(SeatingRule.ParamKeys.Ratio, 0.5);
+                var sameRowEF = MakeRule(RuleType.SameRowRequired, "戊己同排", RulePriority.Medium,
+                    StudentSelectorType.Individual, "e", "f");
+                var sameColumnEF = MakeRule(RuleType.SameColumnRequired, "戊己同列", RulePriority.Medium,
+                    StudentSelectorType.Individual, "e", "f");
+                var eitherEF = MakeComposite("戊己同排或同列", CompositeOperator.Or,
+                    RulePriority.Medium, sameRowEF, sameColumnEF);
+                var height = MakeRule(RuleType.HeightSort, "身高梯度", RulePriority.Low,
+                    StudentSelectorType.All);
+                List<SeatingRule> rules = [fixedA, pairBC, notFrontD, genderMix,
+                    sameRowEF, sameColumnEF, eitherEF, height];
+                return (room, students, rules, new List<SeatingSnapshot>());
+            })
+        };
+
+        foreach ((string name, Func<(Classroom Room, List<Student> Students,
+            List<SeatingRule> Rules, List<SeatingSnapshot> Snapshots)> factory) in scenarios)
+        {
+            (Classroom room, List<Student> students, List<SeatingRule> rules,
+                List<SeatingSnapshot> snapshots) = factory();
+            List<Seat> seats = room.GetActiveSeats();
+            Assert(seats.Count >= students.Count && students.Count >= 3,
+                name + " 场景座位不足或人数过少");
+            room.ClearAllAssignments();
+            var exhaustiveEngine = new RuleEngine(room, students, rules);
+            exhaustiveEngine.SetHistorySnapshots(snapshots);
+            bool[] used = new bool[seats.Count];
+            ObjectiveVector best = null;
+            long layouts = 0;
+            void Search(int index)
+            {
+                if (index == students.Count)
+                {
+                    layouts++;
+                    exhaustiveEngine.InvalidateCache();
+                    ObjectiveVector objective = exhaustiveEngine.EvaluateObjective();
+                    if (best == null || objective.CompareTo(best) < 0) best = objective;
+                    return;
+                }
+                for (int i = 0; i < seats.Count; i++)
+                {
+                    if (used[i]) continue;
+                    used[i] = true;
+                    seats[i].Student = students[index];
+                    Search(index + 1);
+                    seats[i].Student = null;
+                    used[i] = false;
+                }
+            }
+            Search(0);
+            room.ClearAllAssignments();
+            Assert(layouts > 0 && best != null, name + " 穷举未产生任何合法分配");
+
+            var solver = new SeatingSolver(room, students, rules)
+            {
+                Strength = SolveStrength.High,
+                MaxSeconds = 0,
+                Seed = 20261216
+            };
+            if (snapshots.Count > 0) solver.SetHistorySnapshots(snapshots);
+            SeatingResult result = solver.Solve();
+            List<string> seated = room.GetActiveSeats().Where(seat => seat.Student != null)
+                .Select(seat => seat.Student.Id).ToList();
+            Assert(seated.Count == students.Count && seated.Distinct().Count() == students.Count
+                && seated.All(id => students.Any(student => student.Id == id)),
+                name + " 求解结果未形成有效完整分配");
+
+            var verifier = new RuleEngine(room, students, rules);
+            verifier.SetHistorySnapshots(snapshots);
+            verifier.EvaluateAllRules(out int hardSat, out int hardTotal,
+                out int softSat, out int softTotal, out _);
+            Assert(result.HardConstraintsSatisfied == hardSat && result.HardConstraintsTotal == hardTotal
+                && result.SoftConstraintsSatisfied == softSat && result.SoftConstraintsTotal == softTotal,
+                name + " 结果统计与独立评价不一致：result="
+                + result.HardConstraintsSatisfied + "/" + result.HardConstraintsTotal + " "
+                + result.SoftConstraintsSatisfied + "/" + result.SoftConstraintsTotal
+                + " independent=" + hardSat + "/" + hardTotal + " " + softSat + "/" + softTotal);
+            Assert(verifier.EvaluateObjective().CompareTo(result.BestObjective) == 0,
+                name + " 最终布局目标与BestObjective不一致");
+            int violatedCount = (hardTotal - hardSat) + (softTotal - softSat);
+            Assert(result.ViolatedRules.Count == violatedCount,
+                name + " 违规列表数量与独立统计不一致：" + result.ViolatedRules.Count + "/" + violatedCount);
+            Assert((result.Violations?.Count ?? 0) == violatedCount,
+                name + " 违规明细数量与独立统计不一致：" + (result.Violations?.Count ?? 0) + "/" + violatedCount);
+            List<SeatingRule> scoredRules = rules.Where(rule =>
+                verifier.IsStandaloneRule(rule) && verifier.IsScoredRule(rule)).ToList();
+            Assert(result.RuleAnalyses.Count == scoredRules.Count,
+                name + " 规则分析数量与可评分顶层规则数不一致");
+            foreach (SeatingRule rule in scoredRules)
+            {
+                RuleAnalysis analysis = result.RuleAnalyses.Single(item => item.RuleId == rule.Id);
+                bool satisfied = verifier.EvaluateRule(rule);
+                Assert(analysis.IsSatisfied == satisfied && analysis.IsHard == (rule.Priority == RulePriority.Hard),
+                    name + " 规则分析状态与独立评价不一致：" + rule.Name);
+            }
+
+            var cls = new ClassGroup { Classroom = room, Students = students, Rules = rules };
+            cls.Snapshots.AddRange(snapshots);
+            List<string> diagnosis = SeatingDiagnosis.Build(result, cls, false);
+            bool hardFeasible = best.Levels[0].UnmetCount == 0;
+            if (hardFeasible)
+            {
+                Assert(result.IsSuccess, name + " 穷举存在硬约束可行解但求解器报告失败：" + result.Message);
+                Assert(!diagnosis.Any(message => message.StartsWith("确定无法同时满足")),
+                    name + " 硬约束可满足却被诊断为确定冲突：" + string.Join(" | ", diagnosis));
+            }
+            Assert(result.BestObjective.CompareTo(best) == 0,
+                name + " 求解结果未达到穷举最优：solver=" + result.BestObjective
+                + " exhaustive=" + best + " layouts=" + layouts);
+        }
+
+        // 硬约束确实矛盾的场景：穷举真值的最小硬违规数、求解器失败状态和诊断冲突必须一致。
+        {
+            var room = new Classroom(2, 2);
+            room.Seats[0, 1].IsActive = false;
+            var a = Student("a", "甲"); a.Height = 170;
+            var b = Student("b", "乙"); b.Height = 160;
+            var c = Student("c", "丙"); c.Height = 150;
+            List<Student> students = [a, b, c];
+            var fixedA = new SeatingRule(RuleType.FixedPosition, "固定甲")
+            {
+                StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+                Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+            };
+            var fixedB = new SeatingRule(RuleType.FixedPosition, "固定乙")
+            {
+                StudentSelector = StudentSelectorType.Individual, StudentIds = ["b"],
+                Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+            };
+            List<SeatingRule> rules =
+            [
+                fixedA, fixedB,
+                new SeatingRule(RuleType.HeightSort, "身高梯度")
+                {
+                    StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+                }
+            ];
+            List<Seat> seats = room.GetActiveSeats();
+            room.ClearAllAssignments();
+            var exhaustiveEngine = new RuleEngine(room, students, rules);
+            bool[] used = new bool[seats.Count];
+            ObjectiveVector best = null;
+            void Search(int index)
+            {
+                if (index == students.Count)
+                {
+                    exhaustiveEngine.InvalidateCache();
+                    ObjectiveVector objective = exhaustiveEngine.EvaluateObjective();
+                    if (best == null || objective.CompareTo(best) < 0) best = objective;
+                    return;
+                }
+                for (int i = 0; i < seats.Count; i++)
+                {
+                    if (used[i]) continue;
+                    used[i] = true;
+                    seats[i].Student = students[index];
+                    Search(index + 1);
+                    seats[i].Student = null;
+                    used[i] = false;
+                }
+            }
+            Search(0);
+            room.ClearAllAssignments();
+            SeatingResult result = new SeatingSolver(room, students, rules)
+            {
+                Strength = SolveStrength.High, MaxSeconds = 0, Seed = 20261216
+            }.Solve();
+            var verifier = new RuleEngine(room, students, rules);
+            verifier.EvaluateAllRules(out int hardSat, out int hardTotal,
+                out int softSat, out int softTotal, out _);
+            Assert(best.Levels[0].UnmetCount == 1,
+                "穷举真值应恰有 1 条硬约束无法满足：" + best.Levels[0].UnmetCount);
+            Assert(hardTotal == 2 && hardSat == hardTotal - best.Levels[0].UnmetCount
+                && result.HardConstraintsSatisfied == hardSat && result.HardConstraintsTotal == hardTotal
+                && result.SoftConstraintsSatisfied == softSat && result.SoftConstraintsTotal == softTotal,
+                "硬约束矛盾场景的求解统计未达到穷举硬约束最优或与独立统计不一致");
+            Assert(!result.IsSuccess, "硬约束矛盾时不应报告排座成功");
+            var cls = new ClassGroup { Classroom = room, Students = students, Rules = rules };
+            List<string> diagnosis = SeatingDiagnosis.Build(result, cls, false);
+            Assert(diagnosis.Any(message => message.StartsWith("确定无法同时满足")),
+                "硬约束矛盾场景缺少确定冲突诊断：" + string.Join(" | ", diagnosis));
+        }
+    }
+
+    private static void RuleBoundaryConsistencyMatrix()
+    {
+        List<RuleType> leafTypes = RuleCatalog.All
+            .Select(info => info.Type)
+            .Where(type => !RuleTree.IsCompositeType(type))
+            .Distinct()
+            .OrderBy(type => (int)type)
+            .ToList();
+        Assert(leafTypes.Count >= 40 && leafTypes.Contains(RuleType.FixedPosition)
+            && leafTypes.Contains(RuleType.Custom), "规则目录边界矩阵漏测规则类型");
+
+        SeatingSnapshot MakeSnapshot(Classroom room, params Student[] students)
+        {
+            var snap = SeatingSnapshot.FromClassroom(room, "基准", SnapshotType.Manual);
+            snap.Id = "boundary-snap-" + Guid.NewGuid().ToString("N");
+            snap.CreateTime = new DateTime(2026, 12, 1);
+            return snap;
+        }
+
+        SeatingRule MakeLeaf(RuleType type, string name, StudentSelectorType selector,
+            RulePriority priority, params string[] ids)
+        {
+            var rule = new SeatingRule(type, name)
+            {
+                Priority = priority,
+                StudentSelector = selector,
+                StudentIds = ids == null ? [] : [.. ids]
+            };
+            if (type == RuleType.FixedPosition || type == RuleType.NotFixedPosition)
+            {
+                rule.TargetRow = 0;
+                rule.TargetColumn = 0;
+            }
+            return rule;
+        }
+
+        List<string> Diagnose(Classroom room, List<Student> students, List<SeatingRule> rules,
+            bool success, List<SeatingSnapshot> snapshots = null)
+        {
+            var cls = new ClassGroup { Classroom = room, Students = [.. students], Rules = [.. rules] };
+            if (snapshots != null) cls.Snapshots.AddRange(snapshots);
+            return SeatingDiagnosis.Build(new SeatingResult { IsSuccess = success }, cls, false);
+        }
+
+        // 1) 停用规则在所有规则类型上都应被预检、诊断、评分一致忽略。
+        {
+            var room = new Classroom(2, 2);
+            var a = Student("a", "甲"); a.Group = "一"; a.Gender = Gender.Male; a.Height = 165; a.Vision = 4.8; a.Grade = 80; a.IsLeader = true;
+            var b = Student("b", "乙"); b.Group = "一"; b.Gender = Gender.Female; b.Height = 155; b.Vision = 4.5; b.Grade = 90;
+            List<Student> students = [a, b];
+            room.Seats[0, 0].Student = a;
+            room.Seats[0, 1].Student = b;
+            List<SeatingSnapshot> snapshots = [MakeSnapshot(room, a, b)];
+            foreach (RuleType type in leafTypes)
+            {
+                SeatingRule rule = MakeLeaf(type, "停用-" + type, StudentSelectorType.Individual,
+                    RulePriority.Hard);
+                rule.IsEnabled = false;
+                var engine = new RuleEngine(room, students, [rule]);
+                engine.SetHistorySnapshots(snapshots);
+                Assert(!engine.IsScoredRule(rule) && !engine.AnalyzeRule(rule).IsScored,
+                    "停用规则仍参与评分：" + type);
+                Assert(engine.EvaluateRule(rule) && engine.GetRulePenalty(rule) == 0,
+                    "停用规则被判违规或产生罚分：" + type);
+                engine.EvaluateAllRules(out int hardSat, out int hardTotal,
+                    out int softSat, out int softTotal, out _);
+                Assert(hardSat == 0 && hardTotal == 0 && softSat == 0 && softTotal == 0,
+                    "停用规则仍计入规则总数：" + type);
+                List<string> preflight = engine.CollectPreflightMessages();
+                Assert(preflight.Count == 0, "停用规则仍出现在预检中：" + type + " -> "
+                    + string.Join(" | ", preflight));
+                List<string> diagnosis = Diagnose(room, students, [rule], true, snapshots);
+                Assert(diagnosis.Count == 0, "停用规则仍出现在诊断中：" + type + " -> "
+                    + string.Join(" | ", diagnosis));
+            }
+        }
+
+        // 2) 启用规则但指定名单为空：除备注型自定义规则外，全部失败关闭且三处口径一致。
+        {
+            var room = new Classroom(2, 2);
+            var a = Student("a", "甲");
+            var b = Student("b", "乙");
+            List<Student> students = [a, b];
+            room.Seats[0, 0].Student = a;
+            room.Seats[0, 1].Student = b;
+            foreach (RuleType type in leafTypes)
+            {
+                if (type == RuleType.Custom) continue;
+                SeatingRule rule = MakeLeaf(type, "空名单-" + type, StudentSelectorType.Individual,
+                    RulePriority.Hard);
+                var engine = new RuleEngine(room, students, [rule]);
+                engine.SetHistorySnapshots([MakeSnapshot(room, a, b)]);
+                Assert(engine.IsScoredRule(rule), "空名单规则应参与评分以失败关闭：" + type);
+                Assert(!engine.EvaluateRule(rule), "空名单规则未失败关闭：" + type);
+                RuleAnalysis analysis = engine.AnalyzeRule(rule);
+                Assert(analysis.IsScored && !analysis.IsSatisfied,
+                    "空名单规则分析未标记为未满足：" + type);
+                engine.EvaluateAllRules(out int hardSat, out int hardTotal,
+                    out int softSat, out int softTotal, out _);
+                Assert(hardTotal == 1 && hardSat == 0 && softTotal == 0,
+                    "空名单硬规则统计口径错误：" + type + " -> " + hardSat + "/" + hardTotal);
+                List<string> preflight = engine.CollectPreflightMessages();
+                Assert(preflight.Any(message => message.Contains("名单为空")),
+                    "空名单规则缺少预检提示：" + type + " -> " + string.Join(" | ", preflight));
+                if (type == RuleType.FixedPosition)
+                {
+                    Assert(!preflight.Any(message => message.Contains("将被忽略")),
+                        "固定座位空名单既称未满足又称将被忽略：" + string.Join(" | ", preflight));
+                }
+                List<string> diagnosis = Diagnose(room, students, [rule], false);
+                Assert(diagnosis.Any(message => message.Contains("名单为空")),
+                    "空名单规则缺少诊断提示：" + type + " -> " + string.Join(" | ", diagnosis));
+            }
+        }
+
+        // 3) 自定义备注（条件为空或未使用 ByCustom）只记录，预检/诊断/评分不得当成违规规则。
+        {
+            var room = new Classroom(2, 2);
+            var a = Student("a", "甲");
+            room.Seats[0, 0].Student = a;
+            List<Student> students = [a];
+            List<SeatingRule> notes =
+            [
+                new SeatingRule(RuleType.Custom, "条件备注")
+                {
+                    StudentSelector = StudentSelectorType.ByCustom,
+                    StudentSelectorValue = "",
+                    Priority = RulePriority.Hard
+                },
+                new SeatingRule(RuleType.Custom, "名单备注")
+                {
+                    StudentSelector = StudentSelectorType.Individual,
+                    StudentIds = [],
+                    Priority = RulePriority.Hard
+                }
+            ];
+            foreach (SeatingRule note in notes)
+            {
+                var engine = new RuleEngine(room, students, [note]);
+                Assert(!engine.IsScoredRule(note), "自定义备注不应参与评分：" + note.Name);
+                Assert(engine.EvaluateRule(note) && engine.GetRulePenalty(note) == 0,
+                    "自定义备注直接评价不应判违规：" + note.Name);
+                Assert(!engine.AnalyzeRule(note).IsScored,
+                    "自定义备注分析不应标记为可评分：" + note.Name);
+                engine.EvaluateAllRules(out int hardSat, out int hardTotal,
+                    out int softSat, out int softTotal, out _);
+                Assert(hardTotal == 0 && softTotal == 0 && hardSat == 0 && softSat == 0,
+                    "自定义备注不应计入规则总数：" + note.Name);
+                List<string> preflight = engine.CollectPreflightMessages();
+                Assert(!preflight.Any(message => message.Contains("无法解析") || message.Contains("名单为空")),
+                    "自定义备注被预检误报：" + note.Name + " -> " + string.Join(" | ", preflight));
+                List<string> diagnosis = Diagnose(room, students, [note], true);
+                Assert(!diagnosis.Any(message => message.Contains("无法解析") || message.Contains("名单为空")),
+                    "自定义备注被诊断误报：" + note.Name + " -> " + string.Join(" | ", diagnosis));
+            }
+        }
+
+        // 4) “所有学生 + 显式名单”含无效/不存在引用时，预检称未满足，评分也必须失败关闭。
+        {
+            var room = new Classroom(2, 2);
+            var a = Student("a", "甲");
+            var b = Student("b", "乙");
+            List<Student> students = [a, b];
+            room.Seats[0, 0].Student = a;
+            room.Seats[0, 1].Student = b;
+            SeatingRule rawGhost = MakeLeaf(RuleType.SameRowRequired, "显式名单含悬空",
+                StudentSelectorType.All, RulePriority.Hard, "a", "b", "ghost");
+            var rawEngine = new RuleEngine(room, students, [rawGhost]);
+            Assert(!rawEngine.EvaluateRule(rawGhost),
+                "All+显式名单含不存在学生时规则不应静默满足");
+            Assert(!rawEngine.AnalyzeRule(rawGhost).IsSatisfied,
+                "All+显式名单含不存在学生时分析不应标记满足");
+            Assert(rawEngine.CollectPreflightMessages().Any(message => message.Contains("显式名单")),
+                "All+显式名单含悬空学生缺少预检提示");
+            Assert(Diagnose(room, students, [rawGhost], false).Any(message => message.Contains("不存在")),
+                "All+显式名单含悬空学生缺少诊断提示");
+
+            SeatingRule cleanedFlag = MakeLeaf(RuleType.SameRowRequired, "加载清理标记",
+                StudentSelectorType.All, RulePriority.Hard, "a", "b");
+            cleanedFlag.HasInvalidStudentReferences = true;
+            var cleanedEngine = new RuleEngine(room, students, [cleanedFlag]);
+            Assert(!cleanedEngine.EvaluateRule(cleanedFlag),
+                "加载时清理过无效引用的 All+显式名单规则未失败关闭");
+            List<string> preflight = cleanedEngine.CollectPreflightMessages();
+            Assert(preflight.Any(message => message.Contains("显式名单") && message.Contains("未满足")),
+                "清理标记规则缺少预检未满足提示：" + string.Join(" | ", preflight));
+            List<string> diagnosis = Diagnose(room, students, [cleanedFlag], false);
+            Assert(diagnosis.Any(message => message.Contains("无效") || message.Contains("清理")),
+                "清理标记规则缺少诊断提示：" + string.Join(" | ", diagnosis));
+        }
+
+        // 5) 只有 1 名学生：全类型不得异常；无可判定小组的小组分布规则应一致视为空规则；
+        //    显式指定 1 名学生的两人规则应失败关闭并给出提示。
+        {
+            var room = new Classroom(2, 2);
+            var a = Student("a", "甲");
+            a.Group = "一"; a.IsLeader = true; a.Gender = Gender.Male;
+            a.Height = 165; a.Vision = 4.8; a.Grade = 80;
+            List<Student> students = [a];
+            room.Seats[0, 0].Student = a;
+            List<SeatingSnapshot> snapshots = [MakeSnapshot(room, a)];
+            foreach (RuleType type in leafTypes)
+            {
+                SeatingRule rule = MakeLeaf(type, "单人-" + type, StudentSelectorType.All, RulePriority.Hard);
+                var engine = new RuleEngine(room, students, [rule]);
+                engine.SetHistorySnapshots(snapshots);
+                bool scored = engine.IsScoredRule(rule);
+                Assert(scored == (type != RuleType.Custom), "单学生规则评分资格错误：" + type);
+                bool satisfied = engine.EvaluateRule(rule);
+                RuleAnalysis analysis = engine.AnalyzeRule(rule);
+                if (scored)
+                {
+                    Assert(analysis.IsSatisfied == satisfied && double.IsFinite(analysis.Deviation)
+                        && analysis.Deviation >= 0 && analysis.Deviation <= 1,
+                        "单学生规则分析不一致：" + type);
+                    engine.EvaluateAllRules(out int hardSat, out int hardTotal,
+                        out int softSat, out int softTotal, out _);
+                    Assert(hardTotal == 1 && hardSat == (satisfied ? 1 : 0) && softTotal == 0,
+                        "单学生规则统计不一致：" + type);
+                }
+                _ = engine.CollectPreflightMessages();
+                _ = Diagnose(room, students, [rule], satisfied, snapshots);
+            }
+            foreach (RuleType type in new[] { RuleType.GroupMix, RuleType.GroupConcentrate })
+            {
+                SeatingRule rule = MakeLeaf(type, "单人小组-" + type, StudentSelectorType.All, RulePriority.Hard);
+                var engine = new RuleEngine(room, students, [rule]);
+                Assert(engine.EvaluateRule(rule), "仅 1 名分组学生时没有可判定小组，应视为空规则满足：" + type);
+                RuleAnalysis analysis = engine.AnalyzeRule(rule);
+                Assert(analysis.IsSatisfied && analysis.Deviation == 0 && analysis.EvaluatedCount == 0,
+                    "单人小组规则分析应标记满足且无判定对象：" + type + " dev=" + analysis.Deviation
+                    + " evaluated=" + analysis.EvaluatedCount);
+            }
+            SeatingRule singlePair = MakeLeaf(RuleType.DeskmatePair, "单人两人关系",
+                StudentSelectorType.Individual, RulePriority.Hard, "a");
+            var pairEngine = new RuleEngine(room, students, [singlePair]);
+            Assert(!pairEngine.EvaluateRule(singlePair), "仅指定 1 名学生的两人关系规则未失败关闭");
+            Assert(pairEngine.CollectPreflightMessages().Any(message => message.Contains("至少需要 2 名")),
+                "仅指定 1 名学生的两人关系规则缺少预检提示");
+            Assert(Diagnose(room, students, [singlePair], false)
+                    .Any(message => message.Contains("两人关系") && message.Contains("2")),
+                "仅指定 1 名学生的两人关系规则缺少诊断提示");
+            SeatingRule singlePairAll = MakeLeaf(RuleType.DeskmatePair, "全班单人两人关系",
+                StudentSelectorType.All, RulePriority.Hard);
+            var pairAllEngine = new RuleEngine(room, students, [singlePairAll]);
+            Assert(pairAllEngine.EvaluateRule(singlePairAll),
+                "全班仅 1 人时两人关系没有可比较学生对，应视为空规则满足");
+        }
+
+        // 6) 规则作用于停用座位、以及停用规则组：三处口径一致。
+        {
+            var room = new Classroom(2, 2);
+            room.Seats[0, 1].IsActive = false;
+            var a = Student("a", "甲"); a.Group = "一";
+            var b = Student("b", "乙");
+            List<Student> students = [a, b];
+            room.Seats[0, 0].Student = a;
+            room.Seats[1, 0].Student = b;
+
+            SeatingRule fixedDisabled = MakeLeaf(RuleType.FixedPosition, "固定停用座位",
+                StudentSelectorType.Individual, RulePriority.Hard, "a");
+            fixedDisabled.TargetRow = 0;
+            fixedDisabled.TargetColumn = 1;
+            var fixedEngine = new RuleEngine(room, students, [fixedDisabled]);
+            Assert(!fixedEngine.EvaluateRule(fixedDisabled), "固定在停用座位的规则不应满足");
+            Assert(fixedEngine.CollectPreflightMessages().Any(message => message.Contains("停用")),
+                "固定停用座位缺少预检提示");
+            Assert(Diagnose(room, students, [fixedDisabled], false)
+                    .Any(message => message.Contains("停用")),
+                "固定停用座位缺少诊断提示");
+
+            SeatingRule rangeDisabled = new SeatingRule(RuleType.MustInSeatRange, "范围停用座位")
+            {
+                StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+                Priority = RulePriority.Hard, SeatRange = SeatRangeType.SingleSeat,
+                SeatRangeValue = "1,2"
+            };
+            var rangeEngine = new RuleEngine(room, students, [rangeDisabled]);
+            Assert(!rangeEngine.EvaluateRule(rangeDisabled), "必须坐在停用座位的规则不应满足");
+            Assert(rangeEngine.CollectPreflightMessages().Any(message => message.Contains("有效座位只有 0")),
+                "必须坐停用座位缺少预检容量提示");
+            Assert(Diagnose(room, students, [rangeDisabled], false)
+                    .Any(message => message.Contains("有效座位只有 0")),
+                "必须坐停用座位缺少诊断容量提示");
+
+            SeatingRule forbidDisabled = new SeatingRule(RuleType.NotInSeatRange, "禁止停用座位")
+            {
+                StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+                Priority = RulePriority.Hard, SeatRange = SeatRangeType.SingleSeat,
+                SeatRangeValue = "1,2"
+            };
+            var forbidEngine = new RuleEngine(room, students, [forbidDisabled]);
+            Assert(forbidEngine.EvaluateRule(forbidDisabled), "禁止使用停用座位不应判违规");
+            Assert(!Diagnose(room, students, [forbidDisabled], true)
+                    .Any(message => message.Contains("确定无法同时满足")),
+                "禁止使用停用座位被诊断误报冲突");
+
+            SeatingRule leaderDisabledRange = new SeatingRule(RuleType.GroupLeaderRequired, "停用区域干部")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Hard,
+                SeatRange = SeatRangeType.SingleSeat, SeatRangeValue = "1,2"
+            };
+            var leaderEngine = new RuleEngine(room, students, [leaderDisabledRange]);
+            Assert(leaderEngine.EvaluateRule(leaderDisabledRange),
+                "区域均停用时没有可判定小组，应视为空规则满足");
+            Assert(!Diagnose(room, students, [leaderDisabledRange], true)
+                    .Any(message => message.Contains("确定无法同时满足")),
+                "区域均停用被诊断误报冲突");
+
+            SeatingRule prohibitAllRows = new SeatingRule(RuleType.NotInFrontRows, "禁止全教室")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Hard
+            };
+            prohibitAllRows.SetParam(SeatingRule.ParamKeys.N, 2);
+            var prohibitEngine = new RuleEngine(room, students, [prohibitAllRows]);
+            Assert(!prohibitEngine.EvaluateRule(prohibitAllRows), "禁止全部排的规则不应满足");
+            Assert(prohibitEngine.CollectPreflightMessages()
+                    .Any(message => message.Contains("有效座位只有 0") && message.Contains("无法同时满足")),
+                "反向座位约束无可行座位时缺少预检容量提示");
+            Assert(Diagnose(room, students, [prohibitAllRows], false)
+                    .Any(message => message.Contains("确定无法同时满足") && message.Contains("有效座位只有 0")),
+                "反向座位约束无可行座位时缺少诊断冲突提示");
+
+            SeatingRule child = new SeatingRule(RuleType.MustBeFrontRow, "停用组内空名单")
+            {
+                Id = "boundary-child", StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [], Usage = RuleUsage.SubRuleOnly, Priority = RulePriority.Hard
+            };
+            SeatingRule disabledGroup = new SeatingRule(RuleType.CompositeAnd, "停用规则组")
+            {
+                Id = "boundary-disabled-group", IsComposite = true,
+                CompositeOp = CompositeOperator.And, ChildRuleIds = [child.Id],
+                IsEnabled = false, Priority = RulePriority.Hard
+            };
+            var groupEngine = new RuleEngine(room, students, [child, disabledGroup]);
+            Assert(!groupEngine.IsScoredRule(disabledGroup) && groupEngine.EvaluateRule(disabledGroup),
+                "停用规则组仍参与评分或被判未满足");
+            groupEngine.EvaluateAllRules(out int gHardSat, out int gHardTotal,
+                out int gSoftSat, out int gSoftTotal, out _);
+            Assert(gHardSat == 0 && gHardTotal == 0 && gSoftSat == 0 && gSoftTotal == 0,
+                "停用规则组仍计入统计");
+            Assert(!groupEngine.CollectPreflightMessages().Any(message => message.Contains("名单为空")),
+                "停用规则组内子规则仍出现在预检");
+            Assert(!Diagnose(room, students, [child, disabledGroup], true).Any(),
+                "停用规则组仍出现在诊断");
+        }
+
+        // 7) 顶层未知类型/空 ID 规则不参与评分：预检不得声称“将按未满足处理”，诊断不误报。
+        {
+            var room = new Classroom(2, 2);
+            var a = Student("a", "甲");
+            List<Student> students = [a];
+            room.Seats[0, 0].Student = a;
+
+            SeatingRule unknown = new SeatingRule(RuleType.Custom, "未知类型规则")
+            {
+                Id = "boundary-unknown", TypeUnknown = true, OriginalTypeName = "FutureRule",
+                StudentSelector = StudentSelectorType.Individual, StudentIds = [],
+                Priority = RulePriority.Hard
+            };
+            var unknownEngine = new RuleEngine(room, students, [unknown]);
+            Assert(!unknownEngine.IsScoredRule(unknown) && !unknownEngine.AnalyzeRule(unknown).IsScored,
+                "未知类型顶层规则应仅保留记录，不参与评分");
+            unknownEngine.EvaluateAllRules(out int uHardSat, out int uHardTotal,
+                out int uSoftSat, out int uSoftTotal, out _);
+            Assert(uHardSat == 0 && uHardTotal == 0 && uSoftSat == 0 && uSoftTotal == 0,
+                "未知类型顶层规则仍计入规则总数");
+            List<string> unknownPreflight = unknownEngine.CollectPreflightMessages();
+            Assert(unknownPreflight.Any(message => message.Contains("无法识别") && message.Contains("不参与评分"))
+                && !unknownPreflight.Any(message => message.Contains("将按未满足处理") || message.Contains("名单为空")),
+                "未知类型顶层规则预检口径与评分不一致：" + string.Join(" | ", unknownPreflight));
+            Assert(!Diagnose(room, students, [unknown], true).Any(),
+                "未知类型顶层规则仍出现在诊断");
+
+            SeatingRule noId = MakeLeaf(RuleType.MustBeFrontRow, "空ID规则",
+                StudentSelectorType.All, RulePriority.Hard);
+            noId.Id = "";
+            var noIdEngine = new RuleEngine(room, students, [noId]);
+            Assert(!noIdEngine.IsScoredRule(noId) && !noIdEngine.AnalyzeRule(noId).IsScored,
+                "空 ID 规则不应参与评分");
+            noIdEngine.EvaluateAllRules(out int nHardSat, out int nHardTotal,
+                out int nSoftSat, out int nSoftTotal, out _);
+            Assert(nHardSat == 0 && nHardTotal == 0 && nSoftSat == 0 && nSoftTotal == 0,
+                "空 ID 规则仍计入规则总数");
+            List<string> noIdPreflight = noIdEngine.CollectPreflightMessages();
+            Assert(noIdPreflight.Any(message => message.Contains("规则 ID 为空") && message.Contains("不参与评分"))
+                && !noIdPreflight.Any(message => message.Contains("将按未满足处理")),
+                "空 ID 规则预检口径与评分不一致：" + string.Join(" | ", noIdPreflight));
+            Assert(!Diagnose(room, students, [noId], true).Any(),
+                "空 ID 规则仍出现在诊断");
+        }
+    }
+
+    private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,
+        List<Student> students, List<SeatingRule> rules, List<SeatingSnapshot> history, string context)
+    {
+        ObjectiveVector actual = engine.EvaluateObjective();
+        var reference = new RuleEngine(room, students, rules);
+        reference.SetHistorySnapshots(history);
+        ObjectiveVector expected = reference.EvaluateObjective();
+        AssertObjectiveEqual(actual, expected, context);
+        Assert(engine.LastVerificationError == null,
+            context + " 增量校验失败：" + engine.LastVerificationError);
+    }
+
+    private static void AssertObjectiveEqual(ObjectiveVector left, ObjectiveVector right, string context)
+    {
+        Assert(left.Levels.Count == 4 && right.Levels.Count == 4, context + " 目标层数不一致");
+        for (int level = 0; level < 4; level++)
+        {
+            ObjectiveLevelSummary a = left.Levels[level];
+            ObjectiveLevelSummary b = right.Levels[level];
+            Assert(a.Priority == b.Priority && a.UnmetCount == b.UnmetCount
+                && Math.Abs(a.DeviationSum - b.DeviationSum) <= 1e-9
+                && Math.Abs(a.WorstDeviation - b.WorstDeviation) <= 1e-9,
+                context + " 第" + level + "层增量结果与全量结果不一致");
+        }
+    }
+
+    private static void SetSolverArray(SeatingSolver solver, string fieldName, Array value)
+    {
+        FieldInfo field = typeof(SeatingSolver).GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert(field != null, "找不到求解器字段 " + fieldName);
+        field.SetValue(solver, value);
+    }
+
+    private sealed class RecordingProgress : IProgress<SolveProgress>
+    {
+        public readonly List<SolveProgress> Items = [];
+        public void Report(SolveProgress value) => Items.Add(value);
+    }
+}

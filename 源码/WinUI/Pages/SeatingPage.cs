@@ -1,0 +1,1472 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using ClassSeating.Models;
+using ClassSeating.WinUI.Controls;
+using ClassSeating.WinUI.Helpers;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+
+namespace ClassSeating.WinUI.Pages
+{
+    public sealed partial class SeatingPage : UserControl, IPageLifecycle
+    {
+        private readonly AppState _state;
+        private readonly IntPtr _hwnd;
+        private readonly SeatingChartView _chart;
+        private readonly Action<string> _navigate;
+        private bool _suppressNameChange;
+        private readonly DeferredRefreshGate _refreshGate = new();
+        private readonly AsyncOperationGate _pngExportGate = new();
+        private bool _pendingClassChange;
+
+        // 单击快照即预览，不修改真实座位；恢复按钮把预览内容应用到座位。
+        private bool _previewing;
+        private int _previewIndex = -1;
+        private bool _suppressPreview;
+        private readonly bool _suppressSnapshotRefresh;
+        private bool _snapshotSortDescending = true;
+
+        public SeatingPage(AppState state, IntPtr hwnd, Action<string> navigate = null)
+        {
+            _state = state;
+            _hwnd = hwnd;
+            _navigate = navigate;
+            InitializeComponent();
+
+            _chart = new SeatingChartView
+            {
+                State = state
+            };
+            _chart.SelectionChanged += Chart_SelectionChanged;
+            _chart.SeatContextRequested += Chart_SeatContextRequested;
+            ChartHost.Children.Add(_chart);
+
+            ListSnapshots.SelectionChanged += (_, _) => { UpdateSnapshotUi(!_suppressPreview); };
+            ListSnapshots.RightTapped += ListSnapshots_RightTapped;
+            this.ActualThemeChanged += (_, _) =>
+            {
+                if (_refreshGate.CanRefreshNow()) RefreshSnapshots();
+            };
+
+            _suppressSnapshotRefresh = true;
+            CboSnapshotSort.Items.Add("按时间");
+            CboSnapshotSort.Items.Add("按名称");
+            CboSnapshotSort.Items.Add("按总罚分");
+            CboSnapshotSort.Items.Add("按硬性违规数");
+            CboSnapshotSort.Items.Add("按软约束满足率");
+            CboSnapshotSort.SelectedIndex = 0;
+            CboSnapshotFilter.Items.Add("全部快照");
+            CboSnapshotFilter.Items.Add("有硬性未满足");
+            CboSnapshotFilter.Items.Add("零硬性违规");
+            CboSnapshotFilter.SelectedIndex = 0;
+            _suppressSnapshotRefresh = false;
+
+            _state.SeatingChanged += OnSeatingChanged;
+            _state.ClassChanged += OnClassChanged;
+            _state.ArrangingStateChanged += OnArrangingStateChanged;
+
+            RefreshAll();
+        }
+
+        private void OnArrangingStateChanged()
+        {
+            if (!_refreshGate.CanRefreshNow()) return;
+            UpdateSnapshotUi(_previewing);
+        }
+
+        public void OnPageDeactivated()
+        {
+            _refreshGate.Deactivate();
+        }
+
+        public void OnPageActivated()
+        {
+            if (!_refreshGate.Activate()) return;
+            if (_pendingClassChange)
+            {
+                _pendingClassChange = false;
+                ApplyClassChanged();
+            }
+            else
+            {
+                ApplySeatingChanged();
+            }
+        }
+
+        private void OnSeatingChanged()
+        {
+            if (!_refreshGate.CanRefreshNow()) return;
+            ApplySeatingChanged();
+        }
+
+        private void ApplySeatingChanged()
+        {
+            EndSnapshotPreview();
+            _chart.ResetViolationOverlay();
+            RefreshChart();
+            RefreshSnapshots();
+            UpdateSnapshotCount();
+            UpdateReportButton();
+        }
+
+        private void OnClassChanged()
+        {
+            if (!_refreshGate.CanRefreshNow())
+            {
+                _pendingClassChange = true;
+                return;
+            }
+            ApplyClassChanged();
+        }
+
+        private void ApplyClassChanged()
+        {
+            EndSnapshotPreview();
+            _chart.ClearSelection();
+            _chart.ScrollToTop();
+            RefreshAll();
+        }
+
+        private bool HasClass
+        {
+            get { return _state.Class != null && _state.Class.Classroom != null; }
+        }
+
+        private void RefreshAll()
+        {
+            if (!HasClass)
+            {
+                _suppressNameChange = true;
+                TxtClassName.Text = "";
+                _suppressNameChange = false;
+                LblDirection.Text = "没有打开的班级";
+                RefreshChart();
+                RefreshSnapshots();
+                UpdateSnapshotCount();
+                UpdateReportButton();
+                return;
+            }
+            _suppressNameChange = true;
+            TxtClassName.Text = _state.Class == null ? "" : (_state.Class.Name ?? "");
+            _suppressNameChange = false;
+
+            Classroom room = _state.Class.Classroom;
+            LblDirection.Text = string.Format("讲台在{0} {1} · 第 1 排紧邻讲台 · {2} 排 × {3} 列",
+                Visuals.DirectionName(room.Direction), Visuals.DirectionArrow(room.Direction),
+                room.Rows, room.Columns);
+
+            RefreshChart();
+            RefreshSnapshots();
+            UpdateSnapshotCount();
+            UpdateReportButton();
+        }
+
+        private SeatingResult _overlayResult;
+
+        private void UpdateReportButton()
+        {
+            SeatingResult result = _state.LastArrangeResult;
+            BtnReport.IsEnabled = result != null;
+            TglViolationOverlay.IsEnabled = result != null;
+            if (result == null)
+            {
+                _overlayResult = null;
+                _chart.ClearViolationOverlay();
+                return;
+            }
+            if (!ReferenceEquals(result, _overlayResult))
+            {
+                // 新结果默认重新显示标注；这是对“排座完成”而非用户操作的响应。
+                _overlayResult = result;
+                _violationOverlayEnabled = true;
+                TglViolationOverlay.IsChecked = true;
+                ApplyViolationOverlay();
+            }
+        }
+
+        private bool _violationOverlayEnabled = true;
+
+        private void TglViolationOverlay_Click(object sender, RoutedEventArgs e)
+        {
+            _violationOverlayEnabled = TglViolationOverlay.IsChecked == true;
+            ApplyViolationOverlay();
+        }
+
+        /// <summary>打开最近一次排座报告（顶栏按钮与主窗口 InfoBar 共用）。</summary>
+        public async Task ShowArrangeReport()
+        {
+            SeatingResult result = _state.LastArrangeResult;
+            if (result == null)
+            {
+                _state.RaiseStatus("还没有自动排座结果；先按 F5 自动排座。");
+                return;
+            }
+            ApplyViolationOverlay();
+            bool timedOut = result.StopReason == SolveStopReason.TimeLimit;
+            await SeatingReportDialog.ShowAsync(this.XamlRoot, _hwnd, result, _state.Class,
+                timedOut,
+                (int row, int col) => { _chart.FocusSeat(row, col); },
+                (string msg) => { _state.RaiseStatus(msg); });
+        }
+
+        /// <summary>定位到指定座位（供统计页等外部入口跳转后聚焦违规座位）。</summary>
+        public void LocateSeat(int row, int col)
+        {
+            _chart.FocusSeat(row, col);
+        }
+
+        private void ApplyViolationOverlay()
+        {
+            if (!_violationOverlayEnabled)
+            {
+                _chart.ClearViolationOverlay();
+                return;
+            }
+            Dictionary<long, int> overlay = [];
+            SeatingResult result = _state.LastArrangeResult;
+            if (result != null && result.Violations != null)
+            {
+                foreach (RuleViolation v in result.Violations)
+                {
+                    if (v.Seats == null) continue;
+                    foreach (SeatRef seat in v.Seats)
+                    {
+                        long key = (long)seat.Row * 1000 + seat.Column;
+                        overlay.TryGetValue(key, out int count);
+                        overlay[key] = count + 1;
+                    }
+                }
+            }
+            _chart.SetViolationOverlay(overlay);
+        }
+
+        private async void BtnReport_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "排座报告", ShowArrangeReport);
+        }
+
+        /// <summary>退出演示模式后重绘（视口尺寸已变，需要重新自动缩放）。</summary>
+        public void RefreshChartForPresentationExit()
+        {
+            RefreshChart();
+        }
+
+        internal void RefreshChart()
+        {
+            LegendLeader.Visibility = _state.Settings.ShowLeaderOnSeat ? Visibility.Visible : Visibility.Collapsed;
+            LegendVision.Visibility = _state.Settings.ShowVisionIconOnSeat ? Visibility.Visible : Visibility.Collapsed;
+            if (!HasClass)
+            {
+                LegendDeskmate.Visibility = Visibility.Collapsed;
+                SeatEmptyState.Visibility = Visibility.Collapsed;
+                _chart.ClearSelection();
+                if (_chart.SelectedSeat == null)
+                    LblSelection.Text = "提示：请先新建或打开一个班级。";
+                return;
+            }
+            LegendDeskmate.Visibility = _state.Class.Classroom.HasDeskmates
+                ? Visibility.Visible : Visibility.Collapsed;
+            SeatEmptyState.Visibility = _state.Class.Students == null || _state.Class.Students.Count == 0
+                ? Visibility.Visible : Visibility.Collapsed;
+            if (_chart.SelectedSeat == null)
+                LblSelection.Text = "提示：左键点选座位，再点另一个座位即可交换；右键座位可安排学生、编辑或停用座位。";
+            // 只重建一次：自动缩放下等本轮布局完成后再按视口尺寸重建。
+            if (_state.Settings.AutoZoomSeatingChart)
+                DispatcherQueue.TryEnqueue(() => _chart.Rebuild());
+            else
+                _chart.Rebuild();
+        }
+
+        private void Chart_SelectionChanged()
+        {
+            Seat seat = _chart.SelectedSeat;
+            if (seat == null)
+            {
+                LblSelection.Text = "提示：左键点选座位，再点另一个座位即可交换；右键座位可安排学生、编辑或停用座位。";
+                return;
+            }
+            string who = seat.Student == null ? "空座" : seat.Student.Name;
+            LblSelection.Text = string.Format("已选中 第 {0} 排第 {1} 列（{2}），再点另一个座位即可交换。",
+                seat.Row + 1, seat.Column + 1, who);
+        }
+
+        private void UpdateSnapshotCount()
+        {
+            if (!HasClass)
+            {
+                LblSnapshotCount.Text = "尚无快照";
+                return;
+            }
+            int total = _state.Class.Snapshots.Count;
+            string limit = "最多保留 " + Math.Max(1, _state.EffectiveMaxSnapshots) + " 条";
+            if (total == 0)
+            {
+                LblSnapshotCount.Text = "尚无快照 · 上限 " + Math.Max(1, _state.EffectiveMaxSnapshots) + " 条";
+                return;
+            }
+            int shown = GetSnapshotDisplayIndices().Count;
+            LblSnapshotCount.Text = shown == total
+                ? string.Format("共 {0} 条 · {1}", total, limit)
+                : string.Format("显示 {0} / 共 {1} 条 · {2}", shown, total, limit);
+        }
+
+        private int SelectedSnapshotIndex
+        {
+            get
+            {
+                ListViewItem item = ListSnapshots.SelectedItem as ListViewItem;
+                return item != null && item.Tag is int index ? index : -1;
+            }
+        }
+
+        private List<int> GetSnapshotDisplayIndices()
+        {
+            if (!HasClass) return [];
+            string keyword = TxtSnapshotSearch == null ? "" : (TxtSnapshotSearch.Text ?? "").Trim();
+            int filter = CboSnapshotFilter == null ? 0 : Math.Max(0, CboSnapshotFilter.SelectedIndex);
+            int mode = CboSnapshotSort == null ? 0 : CboSnapshotSort.SelectedIndex;
+            return SeatingSnapshotQuery.DisplayIndices(_state.Class.Snapshots, keyword,
+                filter, mode, _snapshotSortDescending);
+        }
+
+        private ListViewItem FindSnapshotItem(int realIndex)
+        {
+            foreach (object entry in ListSnapshots.Items)
+            {
+                ListViewItem item = entry as ListViewItem;
+                if (item != null && item.Tag is int index && index == realIndex)
+                    return item;
+            }
+            return null;
+        }
+
+        private ListViewItem FindSnapshotItemById(string snapshotId)
+        {
+            if (string.IsNullOrEmpty(snapshotId) || _state.Class == null) return null;
+            foreach (object entry in ListSnapshots.Items)
+            {
+                ListViewItem item = entry as ListViewItem;
+                if (item == null || item.Tag is not int index) continue;
+                if (index < 0 || index >= _state.Class.Snapshots.Count) continue;
+                SeatingSnapshot snap = _state.Class.Snapshots[index];
+                if (snap != null && string.Equals(snap.Id, snapshotId, StringComparison.Ordinal))
+                    return item;
+            }
+            return null;
+        }
+
+        private void UpdateSnapshotUi(bool allowPreview)
+        {
+            if (!HasClass)
+            {
+                BtnRestoreSnapshot.IsEnabled = false;
+                BtnRenameSnapshot.IsEnabled = false;
+                BtnDeleteSnapshot.IsEnabled = false;
+                BtnClearSnapshots.IsEnabled = false;
+                BtnSaveSnapshot.IsEnabled = false;
+                SnapshotEmptyState.Visibility = Visibility.Collapsed;
+                PreviewBanner.Visibility = Visibility.Collapsed;
+                return;
+            }
+            bool hasSnapshots = _state.Class.Snapshots.Count > 0;
+            int index = SelectedSnapshotIndex;
+            bool hasSelection = hasSnapshots && index >= 0 && index < _state.Class.Snapshots.Count;
+            bool canEditSnapshots = !_state.IsArranging;
+            BtnRestoreSnapshot.IsEnabled = hasSelection && canEditSnapshots;
+            BtnRenameSnapshot.IsEnabled = hasSelection && canEditSnapshots;
+            BtnDeleteSnapshot.IsEnabled = hasSelection && canEditSnapshots;
+            BtnClearSnapshots.IsEnabled = hasSnapshots && canEditSnapshots;
+            SnapshotEmptyState.Visibility = ListSnapshots.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            SnapshotEmptyTitle.Text = hasSnapshots ? "没有匹配的快照" : "还没有快照";
+            SnapshotEmptyHint.Text = hasSnapshots
+                ? "试试其他关键词，或点击搜索框右侧的 ✕ 清空搜索。"
+                : "点击“保存当前布局”记录这一刻的座次。";
+
+            if (hasSelection && allowPreview && index != _state.Class.CurrentSnapshotIndex)
+            {
+                if (!_previewing || _previewIndex != index)
+                {
+                    _chart.PreviewSnapshot(_state.Class.Snapshots[index]);
+                    _previewing = true;
+                    _previewIndex = index;
+                }
+                LblPreview.Text = "正在预览“" + _state.Class.Snapshots[index].Name + "”，座位图仅作展示。点击“恢复此快照”应用。";
+                PreviewBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                if (_previewing && !allowPreview)
+                {
+                    // 列表刷新期间保留预览，避免重绘造成闪烁。
+                }
+                else if (_previewing)
+                {
+                    EndSnapshotPreview();
+                }
+                if (!_previewing)
+                {
+                    PreviewBanner.Visibility = Visibility.Collapsed;
+                    LblSnapshotHint.Text = hasSelection && index == _state.Class.CurrentSnapshotIndex
+                        ? "当前座位正是这个快照的内容。"
+                        : "单击预览，双击恢复；右键可复制或删除，Ctrl+Z 撤销。";
+                }
+            }
+            // 预览时座位图展示的不是当前座位，禁止“保存当前布局”以免保存错内容；排座中也不允许改快照。
+            BtnSaveSnapshot.IsEnabled = !_previewing && canEditSnapshots;
+        }
+
+        private void EndSnapshotPreview()
+        {
+            if (!_previewing) return;
+            _previewing = false;
+            _previewIndex = -1;
+            _chart.EndPreview();
+            PreviewBanner.Visibility = Visibility.Collapsed;
+            BtnSaveSnapshot.IsEnabled = HasClass && !_state.IsArranging;
+        }
+
+        private void BtnExitPreview_Click(object sender, RoutedEventArgs e)
+        {
+            EndSnapshotPreview();
+            LblSnapshotHint.Text = "已退出预览，座位图显示当前座位。";
+        }
+
+        private void BtnGoStudents_Click(object sender, RoutedEventArgs e)
+        {
+            _navigate?.Invoke("students");
+        }
+
+        #region 班级名称 / 刷新 / 清空 / 导出
+
+        private void TxtClassName_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            if (_suppressNameChange || _state.Class == null) return;
+            string text = TxtClassName.Text ?? "";
+            // TextChanged 可能在 LoadTab 之后异步到达，名称没变时不能误标为已修改。
+            if (string.Equals(_state.Class.Name ?? "", text, StringComparison.Ordinal)) return;
+            if (_state.IsArranging || _state.IsPresentationMode)
+            {
+                _suppressNameChange = true;
+                TxtClassName.Text = _state.Class.Name ?? "";
+                _suppressNameChange = false;
+                _state.RaiseStatus("当前状态下不能修改班级名称");
+                return;
+            }
+            _state.RenameClass(text);
+            _state.RaiseDocumentInfoChanged();
+            _state.RaiseStatus("班级名称已修改为：" + text);
+        }
+
+        private void BtnRefresh_Click(object sender, RoutedEventArgs e)
+        {
+            RefreshAll();
+            _state.RaiseStatus("座位图已刷新");
+        }
+
+        private async void BtnClearSeats_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "清空座位", async () =>
+            {
+                ClassGroup group = _state.Class;
+                if (group == null || group.Classroom == null) return;
+                if (_state.Settings.ConfirmOnClear)
+                {
+                    bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "清空座位",
+                        "确定清空所有座位上的学生吗？此操作可以用 Ctrl+Z 撤销。", "清空", true);
+                    if (!ok) return;
+                    if (!ReferenceEquals(_state.Class, group))
+                    {
+                        _state.RaiseStatus("班级已切换，本次清空已取消");
+                        return;
+                    }
+                }
+                if (_state.ClearAllSeats())
+                    _state.RaiseStatus("已清空座位（可撤销）");
+            });
+        }
+
+        /// <summary>演示模式切换请求（由主窗口处理窗口级隐藏/恢复）。</summary>
+        public event Action PresentationToggleRequested;
+
+        private void BtnPresentation_Click(object sender, RoutedEventArgs e)
+        {
+            if (_state.Class == null)
+            {
+                _state.RaiseStatus("请先打开班级");
+                return;
+            }
+            // 按钮随外壳一起隐藏后提示窗不会自动收起，进入全屏前主动关闭。
+            PresentationTip.IsOpen = false;
+            PresentationToggleRequested?.Invoke();
+        }
+
+        private async void BtnExportPng_Click(object sender, RoutedEventArgs e)
+        {
+            // 渲染与保存对话框都是异步的；连续点击会共用 ExportHost 并互相清空临时渲染内容。
+            if (!_pngExportGate.TryEnter(out IDisposable lease))
+            {
+                _state?.RaiseStatus("正在导出 PNG，请稍候");
+                return;
+            }
+            try { await DialogHelper.RunSafeAsync(this.XamlRoot, "导出 PNG", ExportPngCoreAsync); }
+            finally { lease?.Dispose(); }
+        }
+
+        private async Task ExportPngCoreAsync()
+        {
+            if (_state.Class == null || _state.Class.Classroom == null) return;
+            if (_state.IsPresentationMode)
+            {
+                _state.RaiseStatus("请先退出演示模式再导出图片");
+                return;
+            }
+            // await 后文档可能已切换：先捕获本次渲染对应的班级名与所在目录，保证文件名与内容一致。
+            ClassGroup exportClass = _state.Class;
+            string exportFilePath = _state.FilePath;
+            string exportClassName = exportClass.Name;
+
+            SeatingChartView temp = new()
+            {
+                State = _state,
+                ForceFullRender = true
+            };
+            ExportHost.Children.Clear();
+            ExportHost.Children.Add(temp);
+            try
+            {
+                temp.Rebuild();
+                Size content = temp.ContentSize;
+                if (content.Width < 40 || content.Height < 40)
+                {
+                    _state.RaiseStatus("座位图尺寸异常，无法导出");
+                    return;
+                }
+                temp.Width = content.Width;
+                temp.Height = content.Height;
+                ExportHost.Width = content.Width;
+                ExportHost.Height = content.Height;
+                this.UpdateLayout();
+
+                // 限制单边长度、倍率与总像素，避免大教室一次分配数百 MB 像素缓冲。
+                if (!ExportBudget.TryComputePixels(content.Width, content.Height,
+                    out int pixelW, out int pixelH, out string budgetError))
+                {
+                    _state.RaiseStatus("导出 PNG 失败：" + budgetError);
+                    return;
+                }
+
+                RenderTargetBitmap bitmap = new();
+                await bitmap.RenderAsync(temp, pixelW, pixelH);
+                IBuffer buffer = await bitmap.GetPixelsAsync();
+                byte[] pixels = buffer.ToArray();
+                if (!HasVisiblePixel(pixels))
+                {
+                    _state.RaiseStatus("导出 PNG 失败：渲染结果为空白，请刷新座位图后重试");
+                    return;
+                }
+
+                string dir = !string.IsNullOrEmpty(exportFilePath)
+                    ? Path.GetDirectoryName(exportFilePath) : AppContext.BaseDirectory;
+                string name = SanitizeFileName(exportClassName) + "座位图-"
+                    + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".png";
+                FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
+                    "PNG 图片 (*.png)\0*.png\0所有文件 (*.*)\0*.*\0\0", "png");
+                if (!picked.Ok)
+                {
+                    if (!picked.Canceled)
+                        _state.RaiseStatus("打开导出对话框失败：" + picked.Error);
+                    return;
+                }
+                string path = picked.Path;
+
+                // 先在内存中渲染完整 PNG，再原子替换到目标路径，避免写入中断产生损坏图片。
+                using (InMemoryRandomAccessStream mem = new())
+                {
+                    BitmapEncoder encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, mem);
+                    encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+                        (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels);
+                    await encoder.FlushAsync();
+                    DataReader reader = new(mem.GetInputStreamAt(0));
+                    await reader.LoadAsync((uint)mem.Size);
+                    byte[] data = new byte[mem.Size];
+                    reader.ReadBytes(data);
+                    AtomicFile.WriteAllBytes(path, data, createBackup: false);
+                }
+                _state.RaiseStatus("已导出 PNG：" + Path.GetFileName(path)
+                    + "（" + bitmap.PixelWidth + "×" + bitmap.PixelHeight + "）");
+            }
+            catch (Exception ex)
+            {
+                _state.RaiseStatus("导出 PNG 失败：" + ex.Message);
+            }
+            finally
+            {
+                ExportHost.Children.Clear();
+                ExportHost.Width = double.NaN;
+                ExportHost.Height = double.NaN;
+            }
+        }
+
+        /// <summary>抽样检查 BGRA8 像素，任一不透明像素即视为渲染成功。</summary>
+        private static bool HasVisiblePixel(byte[] pixels)
+        {
+            if (pixels == null || pixels.Length < 4) return false;
+            int stride = 4;
+            int count = pixels.Length / stride;
+            // 按固定步长抽样，避免大图逐像素检查拖慢导出。
+            int step = Math.Max(1, count / 20000);
+            for (int i = 0; i < count; i += step)
+            {
+                if (pixels[i * stride + 3] != 0) return true;
+            }
+            return false;
+        }
+
+        private void BtnExportCsv_Click(object sender, RoutedEventArgs e)
+        {
+            if (_state == null || _state.Class == null || _state.Class.Classroom == null)
+            {
+                _state?.RaiseStatus("没有打开的班级，无法导出 CSV");
+                return;
+            }
+            string dir = !string.IsNullOrEmpty(_state.FilePath)
+                ? Path.GetDirectoryName(_state.FilePath) : AppContext.BaseDirectory;
+            string name = SanitizeFileName(_state.Class.Name) + "座位表.csv";
+            FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
+                "CSV 文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0", "csv");
+            if (!picked.Ok)
+            {
+                if (!picked.Canceled) _state.RaiseStatus("打开导出对话框失败：" + picked.Error);
+                return;
+            }
+            string path = picked.Path;
+
+            StringBuilder sb = new();
+            sb.AppendLine("排,列,姓名,学号,性别,身高(cm),视力,小组,班干部,成绩,备注");
+            Classroom room = _state.Class.Classroom;
+            for (int r = 0; r < room.Rows; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    Seat seat = room.Seats[r, c];
+                    Student s = seat.Student;
+                    // 停用的空座位不导出；停用座位上仍有人时照样导出，避免静默丢人。
+                    if (s == null && !seat.IsActive) continue;
+                    sb.Append(r + 1).Append(',').Append(c + 1).Append(',');
+                    if (s == null)
+                    {
+                        // 前缀已占用“排,列”两列，剩余 9 列留空，最后在备注列标注空座。
+                        sb.AppendLine(",,,,,,,,空座");
+                        continue;
+                    }
+                    string notes = s.Notes ?? "";
+                    if (!seat.IsActive)
+                        notes = notes.Length == 0 ? "座位已停用" : notes + "；座位已停用";
+                    sb.Append(Escape(s.Name)).Append(',')
+                      .Append(Escape(s.StudentNumber)).Append(',')
+                      .Append(s.HasGender ? Visuals.GenderText(s.Gender) : "").Append(',')
+                      .Append(s.HasHeight ? s.Height.ToString(CultureInfo.InvariantCulture) : "").Append(',')
+                      .Append(s.VisionText).Append(',')
+                      .Append(Escape(s.Group)).Append(',')
+                      .Append(s.IsLeader ? "是" : "否").Append(',')
+                      .Append(s.GradeText).Append(',')
+                      .Append(Escape(notes)).AppendLine();
+                }
+            }
+            try
+            {
+                AtomicFile.WriteAllText(path, sb.ToString(), new UTF8Encoding(true), createBackup: false);
+                _state.RaiseStatus("已导出：" + path);
+            }
+            catch (Exception ex)
+            {
+                _state.RaiseStatus("导出失败：" + ex.Message);
+            }
+        }
+
+        private static string Escape(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            // 防止 Excel 把 = + - @ 或制表符开头的文本当成公式执行。
+            if (text[0] == '=' || text[0] == '+' || text[0] == '-' || text[0] == '@' || text[0] == '\t')
+                text = "'" + text;
+            if (text.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0) return text;
+            return "\"" + text.Replace("\"", "\"\"") + "\"";
+        }
+
+        private static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "班级";
+            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            return name;
+        }
+
+        #endregion
+
+        #region 座位右键菜单
+
+        private void Chart_SeatContextRequested(Seat seat, FrameworkElement target, Point position)
+        {
+            MenuFlyout flyout = new();
+
+            if (seat.IsActive)
+            {
+                MenuFlyoutItem assign = new()
+                {
+                    Text = seat.Student == null ? "安排学生…" : "更换学生…"
+                };
+                assign.Click += async (_, _) =>
+                {
+                    await DialogHelper.RunGuardedAsync(this.XamlRoot, "安排学生",
+                        () => PickAndAssignAsync(seat));
+                };
+                flyout.Items.Add(assign);
+
+                if (seat.Student != null)
+                {
+                    MenuFlyoutItem edit = new() { Text = "编辑该学生…" };
+                    Student student = seat.Student;
+                    edit.Click += async (_, _) =>
+                    {
+                        await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", async () =>
+                        {
+                            ClassGroup group = _state.Class;
+                            if (group == null) return;
+                            Student edited = await StudentEditorDialog.ShowAsync(this.XamlRoot, student, group.Students);
+                            if (edited == null) return;
+                            if (!ReferenceEquals(_state.Class, group))
+                            {
+                                _state.RaiseStatus("班级已切换，本次编辑已取消");
+                                return;
+                            }
+                            // 撤销/重做会整体替换学生列表；按 Id 取回活学生，不能把字段写回旧引用。
+                            Student liveStudent = _state.ResolveLiveStudent(student);
+                            if (liveStudent == null)
+                            {
+                                _state.RaiseStatus("该学生已不存在，本次编辑已取消");
+                                return;
+                            }
+                            if (!_state.PushUndo("编辑学生")) return;
+                            StudentEditorDialog.CopyEditableFields(edited, liveStudent);
+                            _state.MarkDirty();
+                            _state.RaiseSeatingChanged();
+                            _state.RaiseStatus("已修改学生信息");
+                        });
+                    };
+                    flyout.Items.Add(edit);
+
+                    MenuFlyoutItem clear = new() { Text = "清空该座位" };
+                    clear.Click += (_, _) =>
+                    {
+                        if (_state.ClearSeat(seat))
+                            _state.RaiseStatus("已清空该座位（可撤销）");
+                    };
+                    flyout.Items.Add(clear);
+
+                    SeatingRule fixedRule = FindFixedRule(seat.Student);
+                    MenuFlyoutItem fix = new()
+                    {
+                        Text = fixedRule == null ? "设为固定位置" : "更新为此固定位置"
+                    };
+                    fix.Click += (_, _) => { SetSeatFixed(seat.Student, seat); };
+                    flyout.Items.Add(fix);
+
+                    if (fixedRule != null)
+                    {
+                        MenuFlyoutItem unfix = new() { Text = "取消固定位置" };
+                        unfix.Click += (_, _) => { ClearSeatFixed(seat.Student); };
+                        flyout.Items.Add(unfix);
+                    }
+                }
+            }
+
+            MenuFlyoutItem toggle = new()
+            {
+                Text = seat.IsActive ? "停用该座位" : "启用该座位"
+            };
+            bool targetActive = !seat.IsActive;
+            toggle.Click += async (_, _) =>
+            {
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, "座位启停", async () =>
+                {
+                    ClassGroup group = _state.Class;
+                    if (group == null) return;
+                    Seat liveSeat = _state.ResolveLiveSeat(seat);
+                    if (liveSeat == null)
+                    {
+                        _state.RaiseStatus("座位图已刷新，请重试");
+                        _state.RaiseSeatingChanged();
+                        return;
+                    }
+                    if (liveSeat.IsActive == targetActive)
+                    {
+                        _state.RaiseStatus(targetActive ? "座位已启用" : "座位已停用");
+                        return;
+                    }
+                    if (!targetActive && liveSeat.IsActive && liveSeat.Student != null)
+                    {
+                        bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "停用座位",
+                            "该座位上有学生，停用后该学生会被移出座位。确定停用吗？", "停用", true);
+                        if (!ok) return;
+                        if (!ReferenceEquals(_state.Class, group))
+                        {
+                            _state.RaiseStatus("班级已切换，本次操作已取消");
+                            return;
+                        }
+                        liveSeat = _state.ResolveLiveSeat(seat);
+                        if (liveSeat == null)
+                        {
+                            _state.RaiseStatus("座位图已刷新，请重试");
+                            _state.RaiseSeatingChanged();
+                            return;
+                        }
+                        if (liveSeat.IsActive == targetActive)
+                        {
+                            _state.RaiseStatus("座位状态已是最新");
+                            return;
+                        }
+                    }
+                    _state.SetSeatActive(liveSeat, targetActive);
+                    _state.RaiseStatus(targetActive ? "座位已启用" : "座位已停用");
+                });
+            };
+            if (flyout.Items.Count > 0) flyout.Items.Add(new MenuFlyoutSeparator());
+            flyout.Items.Add(toggle);
+
+            flyout.ShowAt(target, position);
+        }
+
+        private async Task PickAndAssignAsync(Seat seat)
+        {
+            ClassGroup group = _state.Class;
+            if (group == null) return;
+            SeatPalette palette = Visuals.Palette(this);
+            List<Student> students = [.. group.Students];
+            List<Student> unseated = _state.GetUnseatedStudents();
+            HashSet<string> unseatedIds = [];
+            foreach (Student s in unseated) unseatedIds.Add(s.Id);
+            students.Sort((Student a, Student b) =>
+            {
+                bool ua = unseatedIds.Contains(a.Id);
+                bool ub = unseatedIds.Contains(b.Id);
+                if (ua != ub) return ua ? -1 : 1;
+                return string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
+            });
+
+            TextBox search = new() { PlaceholderText = "搜索姓名或学号…" };
+            ListView list = new()
+            {
+                SelectionMode = ListViewSelectionMode.Single,
+                Height = 340,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6)
+            };
+
+            Classroom room = group.Classroom;
+            Dictionary<string, string> seatText = [];
+            for (int r = 0; r < room.Rows; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    Student s = room.Seats[r, c].Student;
+                    if (s != null) seatText[s.Id] = "第 " + (r + 1) + " 排第 " + (c + 1) + " 列";
+                }
+            }
+
+            Action<string> fill = (string keyword) =>
+            {
+                list.Items.Clear();
+                foreach (Student s in students)
+                {
+                    if (!string.IsNullOrEmpty(keyword))
+                    {
+                        string k = keyword.Trim();
+                        if ((s.Name ?? "").IndexOf(k, StringComparison.CurrentCultureIgnoreCase) < 0
+                            && (s.StudentNumber ?? "").IndexOf(k, StringComparison.OrdinalIgnoreCase) < 0)
+                            continue;
+                    }
+                    if (!seatText.TryGetValue(s.Id, out string extra))
+                        extra = "未入座";
+                    List<string> details = [s.HasGender ? Visuals.GenderText(s.Gender) : "性别未填"];
+                    if (s.HasHeight) details.Add("身高 " + s.Height + "cm");
+                    if (s.HasVision) details.Add("视力 " + s.VisionText);
+                    details.Add(extra);
+                    string detail = string.Join(" · ", details);
+
+                    StackPanel itemPanel = new() { Spacing = 1, Padding = new Thickness(2) };
+                    TextBlock name = new() { Text = s.Name, FontWeight = FontWeights.SemiBold };
+                    TextBlock detailText = new()
+                    {
+                        Text = detail,
+                        FontSize = 11,
+                        Foreground = Visuals.Brush(palette.SeatSubText)
+                    };
+                    itemPanel.Children.Add(name);
+                    itemPanel.Children.Add(detailText);
+
+                    ListViewItem item = new()
+                    {
+                        Content = itemPanel,
+                        Tag = s,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch
+                    };
+                    list.Items.Add(item);
+                }
+            };
+
+            fill("");
+            search.TextChanged += (_, _) => { fill(search.Text); };
+
+            StackPanel panel = new() { Spacing = 8, Width = 400 };
+            panel.Children.Add(search);
+            panel.Children.Add(list);
+            TextBlock hint = new()
+            {
+                Text = "已入座的学生也可以选择，系统会把他/她从原座位移过来。",
+                FontSize = 11,
+                Foreground = Visuals.Brush(palette.SeatSubText),
+                TextWrapping = TextWrapping.Wrap
+            };
+            panel.Children.Add(hint);
+
+            ContentDialog dialog = new()
+            {
+                XamlRoot = this.XamlRoot,
+                Title = string.Format("第 {0} 排第 {1} 列 · 安排学生", seat.Row + 1, seat.Column + 1),
+                Content = panel,
+                PrimaryButtonText = "安排",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (seat.Student != null) dialog.SecondaryButtonText = "清空该座位";
+
+            list.SelectionChanged += (_, _) =>
+            {
+                dialog.IsPrimaryButtonEnabled = list.SelectedItem != null;
+            };
+            dialog.IsPrimaryButtonEnabled = false;
+
+            ContentDialogResult result = await DialogHelper.ShowAsync(dialog);
+            if (!ReferenceEquals(_state.Class, group))
+            {
+                _state.RaiseStatus("班级已切换，本次安排已取消");
+                return;
+            }
+            if (result == ContentDialogResult.Primary)
+            {
+                ListViewItem selected = list.SelectedItem as ListViewItem;
+                Student chosen = selected == null ? null : selected.Tag as Student;
+                if (chosen != null && _state.AssignStudent(seat, chosen))
+                    _state.RaiseStatus("已安排 " + chosen.Name);
+            }
+            else if (result == ContentDialogResult.Secondary)
+            {
+                if (_state.ClearSeat(seat))
+                    _state.RaiseStatus("已清空该座位（可撤销）");
+            }
+        }
+
+        #endregion
+
+        #region 固定位置规则
+
+        private SeatingRule FindFixedRule(Student student)
+        {
+            if (student == null) return null;
+            foreach (SeatingRule rule in _state.Class.Rules)
+            {
+                if (rule.GetEffectiveType() == RuleType.FixedPosition
+                    && rule.StudentIds != null && rule.StudentIds.Contains(student.Id))
+                    return rule;
+            }
+            return null;
+        }
+
+        private void SetSeatFixed(Student student, Seat seat)
+        {
+            Student liveStudent = _state.ResolveLiveStudent(student);
+            Seat liveSeat = _state.ResolveLiveSeat(seat);
+            if (liveStudent == null || liveSeat == null)
+            {
+                _state.RaiseStatus("座位或学生已变化，请刷新后重试");
+                _state.RaiseSeatingChanged();
+                return;
+            }
+            student = liveStudent;
+            seat = liveSeat;
+            if (!_state.PushUndo("固定位置")) return;
+            SeatingRule rule = FindFixedRule(student);
+            if (rule != null && (rule.StudentIds == null || rule.StudentIds.Count != 1))
+            {
+                // 固定位置规则只能对应一个目标座位；旧规则若含多名学生，先把当前学生拆出来。
+                rule.StudentIds.Remove(student.Id);
+                rule = null;
+            }
+            if (rule == null)
+            {
+                rule = new SeatingRule(RuleType.FixedPosition, "固定位置")
+                {
+                    Priority = RulePriority.Hard
+                };
+                _state.Class.Rules.Add(rule);
+            }
+            // 必须写成“指定学生”，不能保留“所有学生”，否则规则会要求全班坐到同一座位。
+            rule.StudentSelector = StudentSelectorType.Individual;
+            rule.StudentIds = [student.Id];
+            // 若命中的旧规则被手动禁用，重新固定时要一并启用，否则界面显示已固定但实际不生效。
+            rule.IsEnabled = true;
+            rule.TargetRow = seat.Row;
+            rule.TargetColumn = seat.Column;
+            rule.SetParam(SeatingRule.ParamKeys.Row, (seat.Row + 1).ToString());
+            rule.SetParam(SeatingRule.ParamKeys.Column, (seat.Column + 1).ToString());
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            _state.RaiseStatus(string.Format("已固定 {0} 到第 {1} 排第 {2} 列",
+                student.Name, seat.Row + 1, seat.Column + 1));
+        }
+
+        private void ClearSeatFixed(Student student)
+        {
+            Student liveStudent = _state.ResolveLiveStudent(student);
+            if (liveStudent == null)
+            {
+                _state.RaiseStatus("该学生已不存在，请刷新后重试");
+                _state.RaiseSeatingChanged();
+                return;
+            }
+            student = liveStudent;
+            SeatingRule rule = FindFixedRule(student);
+            if (rule == null) return;
+            if (!_state.PushUndo("取消固定位置")) return;
+            rule.StudentIds?.Remove(student.Id);
+            if (rule.StudentIds == null || rule.StudentIds.Count == 0)
+            {
+                _state.Class.Rules.Remove(rule);
+                // 规则可能是某个组合的子规则，删除后同步清理父规则里的引用。
+                foreach (SeatingRule other in _state.Class.Rules)
+                {
+                    other.ChildRuleIds?.RemoveAll(id => id == rule.Id);
+                }
+            }
+            _state.MarkDirty();
+            _state.RaiseClassChanged();
+            _state.RaiseStatus("已取消 " + student.Name + " 的固定座位");
+        }
+
+        #endregion
+
+        #region 快照
+
+        private void RefreshSnapshots()
+        {
+            if (!HasClass)
+            {
+                _suppressPreview = true;
+                ListSnapshots.Items.Clear();
+                _suppressPreview = false;
+                UpdateSnapshotUi(false);
+                UpdateSnapshotCount();
+                return;
+            }
+            int selected = SelectedSnapshotIndex;
+            List<SeatingSnapshot> snapshots = _state.Class.Snapshots;
+            string selectedId = selected >= 0 && selected < snapshots.Count && snapshots[selected] != null
+                ? snapshots[selected].Id : null;
+
+            _suppressPreview = true;
+            ListSnapshots.Items.Clear();
+            foreach (int i in GetSnapshotDisplayIndices())
+                ListSnapshots.Items.Add(BuildSnapshotItem(i, snapshots[i]));
+
+            // 新增/删除/排序会使索引变化，优先按快照 Id 找回原来选中的项。
+            ListViewItem target = FindSnapshotItemById(selectedId);
+            if (target == null)
+            {
+                int current = _state.Class.CurrentSnapshotIndex;
+                if (current >= 0 && current < snapshots.Count)
+                    target = FindSnapshotItem(current);
+            }
+            if (target == null && ListSnapshots.Items.Count > 0)
+                target = (ListViewItem)ListSnapshots.Items[0];
+            ListSnapshots.SelectedItem = target;
+            _suppressPreview = false;
+
+            // 选中项与正在预览的快照/索引不一致时结束预览，避免横幅和座位图停留在旧快照。
+            if (_previewing && _previewIndex != SelectedSnapshotIndex)
+                EndSnapshotPreview();
+            UpdateSnapshotUi(_previewing);
+            UpdateSnapshotCount();
+        }
+
+        private ListViewItem BuildSnapshotItem(int index, SeatingSnapshot snap)
+        {
+            SeatPalette palette = Visuals.Palette(this);
+            StackPanel panel = new() { Spacing = 2, Padding = new Thickness(2) };
+            Grid top = new();
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            TextBlock name = new()
+            {
+                Text = snap.Name,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            top.Children.Add(name);
+
+            if (index == _state.Class.CurrentSnapshotIndex)
+            {
+                Border chip = new()
+                {
+                    Background = Visuals.Brush(palette.SnapshotChipBg),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(6, 1, 6, 1),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                TextBlock chipText = new()
+                {
+                    Text = "当前",
+                    FontSize = 10,
+                    Foreground = Visuals.Brush(palette.SnapshotChipText)
+                };
+                chip.Child = chipText;
+                Grid.SetColumn(chip, 1);
+                top.Children.Add(chip);
+            }
+            panel.Children.Add(top);
+
+            string meta = string.Format("{0} · {1:MM-dd HH:mm} · {2} 人",
+                Visuals.SnapshotTypeText(snap.Type), snap.CreateTime, snap.Assignments.Count);
+            TextBlock metaText = new()
+            {
+                Text = meta,
+                FontSize = 11,
+                Foreground = Visuals.Brush(palette.SeatSubText)
+            };
+            panel.Children.Add(metaText);
+
+            if (snap.HardTotal + snap.SoftTotal > 0)
+            {
+                TextBlock score = new()
+                {
+                    Text = string.Format(CultureInfo.InvariantCulture,
+                        "硬约束 {0}/{1} · 软约束 {2}/{3} · 总罚分 {4}",
+                        snap.HardSatisfied, snap.HardTotal, snap.SoftSatisfied, snap.SoftTotal, snap.TotalScore),
+                    FontSize = 11,
+                    Foreground = Visuals.Brush(palette.SeatSubText)
+                };
+                panel.Children.Add(score);
+            }
+
+            if (!string.IsNullOrEmpty(snap.Description))
+            {
+                TextBlock desc = new()
+                {
+                    Text = snap.Description,
+                    FontSize = 11,
+                    Foreground = Visuals.Brush(palette.SeatSubText),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                panel.Children.Add(desc);
+            }
+
+            ListViewItem item = new()
+            {
+                Content = panel,
+                Tag = index,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                IsDoubleTapEnabled = true
+            };
+            AutomationProperties.SetName(item, "快照 " + snap.Name);
+            AutomationProperties.SetHelpText(item, "单击预览，双击恢复，右键打开更多操作");
+            item.DoubleTapped += SnapshotItem_DoubleTapped;
+            item.RightTapped += SnapshotItem_RightTapped;
+            return item;
+        }
+
+        private void SnapshotItem_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+        {
+            ListViewItem item = sender as ListViewItem;
+            if (item == null || !(item.Tag is int index)) return;
+            e.Handled = true;
+            RestoreSnapshotAt(index);
+        }
+
+        private void SnapshotItem_RightTapped(object sender, RightTappedRoutedEventArgs e)
+        {
+            ListViewItem item = sender as ListViewItem;
+            if (item == null || !(item.Tag is int index)) return;
+            e.Handled = true;
+            if (index < 0 || index >= _state.Class.Snapshots.Count) return;
+            if (SelectedSnapshotIndex != index) ListSnapshots.SelectedItem = FindSnapshotItem(index);
+
+            MenuFlyout flyout = new();
+            MenuFlyoutItem restore = new() { Text = "恢复此快照" };
+            restore.Click += (_, _) => { RestoreSnapshotAt(index); };
+            flyout.Items.Add(restore);
+            MenuFlyoutItem duplicate = new() { Text = "复制此快照（副本）" };
+            duplicate.Click += (_, _) => { _state.DuplicateSnapshot(index); };
+            flyout.Items.Add(duplicate);
+            MenuFlyoutItem copyInfo = new() { Text = "复制快照信息" };
+            copyInfo.Click += (_, _) => { CopySnapshotInfo(_state.Class.GetSnapshot(index)); };
+            flyout.Items.Add(copyInfo);
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            MenuFlyoutItem rename = new() { Text = "重命名…" };
+            rename.Click += (_, _) => { _ = RenameSnapshotAt(index); };
+            flyout.Items.Add(rename);
+            MenuFlyoutItem delete = new() { Text = "删除此快照" };
+            delete.Click += (_, _) => { _ = DeleteSnapshotAt(index); };
+            flyout.Items.Add(delete);
+            if (_previewing)
+            {
+                flyout.Items.Add(new MenuFlyoutSeparator());
+                MenuFlyoutItem exit = new() { Text = "退出预览" };
+                exit.Click += (_, _) => { EndSnapshotPreview(); };
+                flyout.Items.Add(exit);
+            }
+            flyout.ShowAt(item, e.GetPosition(item));
+        }
+
+        private void ListSnapshots_RightTapped(object sender, RightTappedRoutedEventArgs e)
+        {
+            if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;
+            e.Handled = true;
+            MenuFlyout flyout = new();
+            MenuFlyoutItem save = new()
+            {
+                Text = "保存当前布局为快照",
+                IsEnabled = !_previewing
+            };
+            save.Click += (_, _) => { BtnSaveSnapshot_Click(save, new RoutedEventArgs()); };
+            flyout.Items.Add(save);
+            if (!string.IsNullOrEmpty(TxtSnapshotSearch.Text))
+            {
+                MenuFlyoutItem clear = new() { Text = "清空搜索" };
+                clear.Click += (_, _) => { TxtSnapshotSearch.Text = ""; };
+                flyout.Items.Add(clear);
+            }
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            MenuFlyoutItem clearAll = new()
+            {
+                Text = "清空全部快照…",
+                IsEnabled = _state.Class.Snapshots.Count > 0
+            };
+            clearAll.Click += (_, _) => { BtnClearSnapshots_Click(clearAll, new RoutedEventArgs()); };
+            flyout.Items.Add(clearAll);
+            flyout.ShowAt(ListSnapshots, e.GetPosition(ListSnapshots));
+        }
+
+        public void FocusSearch()
+        {
+            TxtSnapshotSearch.Focus(FocusState.Programmatic);
+            TxtSnapshotSearch.SelectAll();
+        }
+
+        private void SnapshotSearch_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            BtnClearSnapshotSearch.Visibility = string.IsNullOrEmpty(TxtSnapshotSearch.Text)
+                ? Visibility.Collapsed : Visibility.Visible;
+            RefreshSnapshots();
+        }
+
+        private void BtnClearSnapshotSearch_Click(object sender, RoutedEventArgs e)
+        {
+            TxtSnapshotSearch.Text = "";
+            TxtSnapshotSearch.Focus(FocusState.Programmatic);
+        }
+
+        private void SnapshotSort_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressSnapshotRefresh) return;
+            RefreshSnapshots();
+        }
+
+        private void SnapshotFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressSnapshotRefresh) return;
+            RefreshSnapshots();
+        }
+
+        private void BtnSnapshotSortDir_Click(object sender, RoutedEventArgs e)
+        {
+            _snapshotSortDescending = !_snapshotSortDescending;
+            BtnSnapshotSortDir.Content = _snapshotSortDescending ? "↓ 降序" : "↑ 升序";
+            RefreshSnapshots();
+        }
+
+        private void CopySnapshotInfo(SeatingSnapshot snap)
+        {
+            if (snap == null) return;
+            StringBuilder sb = new();
+            sb.AppendLine("快照：" + snap.Name);
+            sb.AppendLine("时间：" + snap.CreateTime.ToString("yyyy-MM-dd HH:mm:ss"));
+            sb.AppendLine("类型：" + Visuals.SnapshotTypeText(snap.Type));
+            sb.AppendLine("人数：" + snap.Assignments.Count);
+            if (snap.HardTotal + snap.SoftTotal > 0)
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "硬约束 {0}/{1} · 软约束 {2}/{3} · 总罚分 {4}",
+                    snap.HardSatisfied, snap.HardTotal, snap.SoftSatisfied, snap.SoftTotal, snap.TotalScore));
+            if (!string.IsNullOrEmpty(snap.Description))
+                sb.AppendLine("说明：" + snap.Description);
+            CopyToClipboard(sb.ToString().TrimEnd());
+        }
+
+        private void CopyToClipboard(string text)
+        {
+            if (ClipboardHelper.SetText(text))
+                _state.RaiseStatus("已复制到剪贴板");
+            else
+                _state.RaiseStatus("复制失败：无法访问剪贴板");
+        }
+
+        private void BtnSaveSnapshot_Click(object sender, RoutedEventArgs e)
+        {
+            if (_previewing)
+            {
+                _state.RaiseStatus("正在预览快照，请先退出预览再保存当前布局");
+                return;
+            }
+            // 一键保存：默认用时间命名，需要时可在下方重命名，避免每次保存都弹窗打断操作。
+            string name = "快照 " + DateTime.Now.ToString("MM-dd HH:mm:ss");
+            if (_state.SaveSnapshot(name, SnapshotType.Manual))
+                _state.RaiseStatus("已保存快照：" + name + "（可重命名）");
+        }
+
+        private void BtnRestoreSnapshot_Click(object sender, RoutedEventArgs e)
+        {
+            RestoreSnapshotAt(SelectedSnapshotIndex);
+        }
+
+        private void RestoreSnapshotAt(int index)
+        {
+            if (!HasClass)
+            {
+                _state.RaiseStatus("请先新建或打开一个班级");
+                return;
+            }
+            SeatingSnapshot snap = _state.Class.GetSnapshot(index);
+            if (snap == null)
+            {
+                _state.RaiseStatus("请先在右侧选择一个快照");
+                return;
+            }
+            EndSnapshotPreview();
+            if (_state.RestoreSnapshot(index))
+                _state.RaiseStatus("已恢复快照：" + snap.Name + "（可撤销）");
+        }
+
+        private async void BtnRenameSnapshot_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
+                () => RenameSnapshotAt(SelectedSnapshotIndex));
+        }
+
+        private async Task RenameSnapshotAt(int index)
+        {
+            ClassGroup group = _state.Class;
+            if (group == null)
+            {
+                _state.RaiseStatus("请先新建或打开一个班级");
+                return;
+            }
+            SeatingSnapshot snap = group.GetSnapshot(index);
+            if (snap == null)
+            {
+                _state.RaiseStatus("请先在右侧选择一个快照");
+                return;
+            }
+            string name = await DialogHelper.InputAsync(this.XamlRoot, "重命名快照", "快照名称", snap.Name);
+            if (name == null || string.IsNullOrWhiteSpace(name)) return;
+            if (!ReferenceEquals(_state.Class, group))
+            {
+                _state.RaiseStatus("班级已切换，本次重命名已取消");
+                return;
+            }
+            int current = string.IsNullOrEmpty(snap.Id)
+                ? group.Snapshots.IndexOf(snap) : group.IndexOfSnapshot(snap.Id);
+            if (current < 0)
+            {
+                _state.RaiseStatus("该快照已不存在，本次重命名已取消");
+                return;
+            }
+            if (_state.RenameSnapshot(current, name.Trim()))
+                _state.RaiseStatus("快照已重命名为：" + name.Trim());
+        }
+
+        private async void BtnDeleteSnapshot_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",
+                () => DeleteSnapshotAt(SelectedSnapshotIndex));
+        }
+
+        private async Task DeleteSnapshotAt(int index)
+        {
+            ClassGroup group = _state.Class;
+            if (group == null)
+            {
+                _state.RaiseStatus("请先新建或打开一个班级");
+                return;
+            }
+            SeatingSnapshot snap = group.GetSnapshot(index);
+            if (snap == null)
+            {
+                _state.RaiseStatus("请先在右侧选择一个快照");
+                return;
+            }
+            bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "删除快照",
+                "确定删除快照“" + snap.Name + "”吗？此操作可以用 Ctrl+Z 撤销。", "删除", true);
+            if (!ok) return;
+            if (!ReferenceEquals(_state.Class, group))
+            {
+                _state.RaiseStatus("班级已切换，本次删除已取消");
+                return;
+            }
+            int current = string.IsNullOrEmpty(snap.Id)
+                ? group.Snapshots.IndexOf(snap) : group.IndexOfSnapshot(snap.Id);
+            if (current < 0)
+            {
+                _state.RaiseStatus("该快照已不存在，本次删除已取消");
+                return;
+            }
+            if (_state.DeleteSnapshot(current))
+                _state.RaiseStatus("已删除快照：" + snap.Name);
+        }
+
+        private async void BtnClearSnapshots_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "清空快照", async () =>
+            {
+                ClassGroup group = _state.Class;
+                if (group == null || group.Snapshots.Count == 0) return;
+                bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "清空快照",
+                    "确定清空全部快照吗？此操作可以用 Ctrl+Z 撤销。", "清空", true);
+                if (!ok) return;
+                if (!ReferenceEquals(_state.Class, group))
+                {
+                    _state.RaiseStatus("班级已切换，本次清空已取消");
+                    return;
+                }
+                if (_state.ClearSnapshots())
+                    _state.RaiseStatus("已清空快照（可撤销）");
+            });
+        }
+
+        #endregion
+    }
+}
