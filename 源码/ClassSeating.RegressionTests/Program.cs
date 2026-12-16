@@ -279,7 +279,8 @@ internal static class Program
             Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent),
             Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
             Test("按区域选择器诊断不误报静态冲突", ByAreaDiagnosisAvoidsStaticConflict),
-            Test("历史补偿与连续诊断停用座位口径一致", HistoryIssueDescriptionMatchesInactiveSeatSemantics)
+            Test("历史补偿与连续诊断停用座位口径一致", HistoryIssueDescriptionMatchesInactiveSeatSemantics),
+            Test("无实际变化的撤销守卫判定", UndoNoOpGuards)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -6483,6 +6484,220 @@ internal static class Program
 
         string canceled = UserErrorText.Describe(new OperationCanceledException());
         Assert(canceled.Contains("已取消"), "取消操作应返回明确的中文取消提示：" + canceled);
+    }
+
+    private static void UndoNoOpGuards()
+    {
+        Student original = Student("s1", "张三");
+        original.StudentNumber = "001";
+        original.Gender = Gender.Male;
+        original.Height = 170;
+        original.Vision = 5.0;
+        original.Group = "一组";
+        original.IsLeader = true;
+        original.Grade = 90;
+        original.Notes = "备注";
+        original.CustomProperties["特长"] = "阅读";
+        Student copy = Student("s1", "张三");
+        StudentFieldCopier.CopyEditableFields(original, copy);
+        Assert(!StudentFieldCopier.EditableFieldsDiffer(original, copy),
+            "复制后的学生字段应判定为无变化");
+        copy.Height = 171;
+        Assert(StudentFieldCopier.EditableFieldsDiffer(original, copy),
+            "身高变化应判定为有变化");
+        copy.Height = 170;
+        copy.Vision = double.NaN;
+        Assert(StudentFieldCopier.EditableFieldsDiffer(original, copy),
+            "视力从已填变为未填应判定为有变化");
+        copy.Vision = 5.0;
+        copy.CustomProperties["特长"] = "运动";
+        Assert(StudentFieldCopier.EditableFieldsDiffer(original, copy),
+            "自定义属性值变化应判定为有变化");
+        copy.CustomProperties["特长"] = "阅读";
+        copy.CustomProperties["额外"] = "保留";
+        Assert(!StudentFieldCopier.EditableFieldsDiffer(original, copy),
+            "目标额外自定义属性不会被复制删除，应判定为无变化");
+        Student nanLeft = Student("n1", "甲");
+        Student nanRight = Student("n1", "甲");
+        StudentFieldCopier.CopyEditableFields(nanLeft, nanRight);
+        Assert(!StudentFieldCopier.EditableFieldsDiffer(nanLeft, nanRight),
+            "两侧视力均为未填写 (NaN) 应判定为无变化");
+        nanRight.Vision = 4.8;
+        Assert(StudentFieldCopier.EditableFieldsDiffer(nanLeft, nanRight),
+            "视力从未填写变为已填应判定为有变化");
+        Student sourceKey = Student("k1", "乙");
+        sourceKey.CustomProperties["Trait"] = "x";
+        Student targetKey = Student("k1", "乙");
+        targetKey.CustomProperties[" trait "] = "x";
+        Assert(!StudentFieldCopier.EditableFieldsDiffer(sourceKey, targetKey),
+            "自定义属性键名修剪与忽略大小写后同值应判定为无变化");
+        targetKey.CustomProperties[" trait "] = "y";
+        Assert(StudentFieldCopier.EditableFieldsDiffer(sourceKey, targetKey),
+            "自定义属性键名大小写不同但值不同应判定为有变化");
+
+        BulkEditValues bulk = new()
+        {
+            SetGender = true, Gender = Gender.Female,
+            SetHeight = true, Height = 160,
+            SetVision = true, Vision = double.NaN,
+            SetGrade = true, Grade = 80,
+            SetGroup = true, Group = "二组",
+            SetLeader = true, Leader = true
+        };
+        Student bulkStudent = Student("b1", "李四");
+        Assert(bulk.WouldChange(bulkStudent) && bulk.Apply(bulkStudent)
+            && bulkStudent.Gender == Gender.Female && bulkStudent.Height == 160
+            && double.IsNaN(bulkStudent.Vision) && bulkStudent.Grade == 80
+            && bulkStudent.Group == "二组" && bulkStudent.IsLeader,
+            "批量修改应正确应用已勾选字段");
+        Assert(!bulk.WouldChange(bulkStudent) && !bulk.Apply(bulkStudent),
+            "批量修改相同字段值不应判定为有变化");
+        BulkEditValues clearGroup = new() { SetGroup = true, Group = null };
+        Student ungrouped = Student("b2", "王五");
+        Assert(!clearGroup.WouldChange(ungrouped) && !clearGroup.Apply(ungrouped) && ungrouped.Group == "",
+            "批量清空本就是空字符串的小组不应判定为有变化");
+
+        Classroom room = new(2, 4);
+        Student first = Student("c1", "甲");
+        Student second = Student("c2", "乙");
+        room.Seats[0, 0].Student = first;
+        room.Seats[0, 1].Student = second;
+        Assert(UndoChangeGuard.SwapSeatsUnchanged(room.Seats[1, 0], room.Seats[1, 1]),
+            "交换两个空座位应判定为无变化");
+        Assert(!UndoChangeGuard.SwapSeatsUnchanged(room.Seats[0, 0], room.Seats[0, 1]),
+            "交换两名学生应判定为有变化");
+        Assert(UndoChangeGuard.SwapSeatsUnchanged(room.Seats[0, 0], room.Seats[0, 0]),
+            "同一座位交换应判定为无变化");
+        Assert(UndoChangeGuard.AssignStudentUnchanged(room, room.Seats[0, 0], first)
+            && !UndoChangeGuard.AssignStudentUnchanged(room, room.Seats[0, 0], second)
+            && !UndoChangeGuard.AssignStudentUnchanged(room, room.Seats[1, 0], first)
+            && UndoChangeGuard.AssignStudentUnchanged(room, room.Seats[1, 0], null)
+            && !UndoChangeGuard.AssignStudentUnchanged(room, room.Seats[0, 0], null),
+            "安排学生无变化判定错误");
+        room.Seats[1, 1].Student = first;
+        Assert(!UndoChangeGuard.AssignStudentUnchanged(room, room.Seats[0, 0], first),
+            "同一学生异常重复在两个座位时应视为需要清理的变化");
+        room.Seats[1, 1].Student = null;
+        Assert(UndoChangeGuard.HasAnySeatedStudent(room), "已有学生入座应判定存在座位占用");
+        room.Seats[0, 0].Student = null;
+        room.Seats[0, 1].Student = null;
+        Assert(!UndoChangeGuard.HasAnySeatedStudent(room), "全部座位为空应判定清空无变化");
+
+        Classroom activeRoom = new(1, 2);
+        Assert(UndoChangeGuard.AllSeatsAtActiveState(activeRoom, true)
+            && !UndoChangeGuard.AllSeatsAtActiveState(activeRoom, false),
+            "全部启用状态下启用应无变化而停用有变化");
+        activeRoom.Seats[0, 1].IsActive = false;
+        Assert(!UndoChangeGuard.AllSeatsAtActiveState(activeRoom, true),
+            "存在停用座位时启用全部应有变化");
+        activeRoom.Seats[0, 0].IsActive = false;
+        Assert(UndoChangeGuard.AllSeatsAtActiveState(activeRoom, false),
+            "全部座位已停用且无学生时停用全部应无变化");
+        activeRoom.Seats[0, 1].Student = first;
+        Assert(!UndoChangeGuard.AllSeatsAtActiveState(activeRoom, false),
+            "停用状态仍残留学生时停用全部应视为有变化");
+
+        Classroom layoutRoom = new(6, 8);
+        Assert(UndoChangeGuard.ClassroomLayoutUnchanged(layoutRoom, 6, 8,
+            layoutRoom.Direction, layoutRoom.PodiumWidth, layoutRoom.HasDeskmates, layoutRoom.StudentsPerDesk),
+            "完全相同布局参数应判定为无变化");
+        Assert(!UndoChangeGuard.ClassroomLayoutUnchanged(layoutRoom, 6, 8,
+            ClassroomDirection.South, layoutRoom.PodiumWidth, layoutRoom.HasDeskmates, layoutRoom.StudentsPerDesk)
+            && !UndoChangeGuard.ClassroomLayoutUnchanged(layoutRoom, 6, 8,
+            layoutRoom.Direction, layoutRoom.PodiumWidth, layoutRoom.HasDeskmates, 3)
+            && !UndoChangeGuard.ClassroomLayoutUnchanged(layoutRoom, 6, 7,
+            layoutRoom.Direction, layoutRoom.PodiumWidth, layoutRoom.HasDeskmates, layoutRoom.StudentsPerDesk),
+            "方向/每桌人数/列数变化应判定为有变化");
+        Classroom malformedRoom = new(2, 2);
+        malformedRoom.DeskmateGroups = [[0]];
+        Assert(!UndoChangeGuard.ClassroomLayoutUnchanged(malformedRoom, 2, 2,
+            malformedRoom.Direction, malformedRoom.PodiumWidth, malformedRoom.HasDeskmates, malformedRoom.StudentsPerDesk),
+            "同桌分组缺少列时应用布局会补齐，应视为有变化");
+
+        Classroom deskRoom = new(2, 4);
+        Assert(!UndoChangeGuard.DeskmateToggleUnchanged(deskRoom, 0)
+            && UndoChangeGuard.DeskmateToggleUnchanged(deskRoom, 3)
+            && UndoChangeGuard.DeskmateResetUnchanged(deskRoom, 2)
+            && UndoChangeGuard.DeskmateResetUnchanged(deskRoom, null)
+            && !UndoChangeGuard.DeskmateResetUnchanged(deskRoom, 3),
+            "同桌切换与默认分组无变化判定错误");
+        deskRoom.ToggleDeskmateAdjacent(1);
+        Assert(!UndoChangeGuard.DeskmateResetUnchanged(deskRoom, 2),
+            "自定义同桌分组恢复默认应判定为有变化");
+        deskRoom.HasDeskmates = false;
+        Assert(UndoChangeGuard.DeskmateToggleUnchanged(deskRoom, 0),
+            "未开启同桌模式时切换同桌应无变化");
+
+        ClassGroup infoClass = new() { Name = "高一(1)班", Grade = "高一", Notes = "原备注" };
+        Assert(UndoChangeGuard.ClassInfoUnchanged(infoClass, " 高一(1)班 ", "高一", "原备注")
+            && !UndoChangeGuard.ClassInfoUnchanged(infoClass, "高一(2)班", "高一", "原备注")
+            && !UndoChangeGuard.ClassInfoUnchanged(infoClass, "高一(1)班", "高二", "原备注")
+            && !UndoChangeGuard.ClassInfoUnchanged(infoClass, "高一(1)班", "高一", "新备注")
+            && !UndoChangeGuard.ClassInfoUnchanged(infoClass, "高一(1)班", "高一", null),
+            "班级信息无变化判定错误");
+        SeatingSnapshot snapshot = new() { Name = "快照 A" };
+        Assert(UndoChangeGuard.SnapshotRenameUnchanged(snapshot, "快照 A")
+            && !UndoChangeGuard.SnapshotRenameUnchanged(snapshot, "快照 B"),
+            "快照重命名无变化判定错误");
+
+        Student fixedStudent = Student("f1", "固定生");
+        Seat fixedSeat = new(1, 2, true);
+        SeatingRule fixedRule = new(RuleType.FixedPosition, "固定位置")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [fixedStudent.Id],
+            IsEnabled = true
+        };
+        fixedRule.TargetRow = 1;
+        fixedRule.TargetColumn = 2;
+        Assert(UndoChangeGuard.FixedPositionRuleAlreadyMatches(fixedRule, fixedStudent, fixedSeat),
+            "同学生同座位已启用固定规则应判定为无变化");
+        fixedRule.IsEnabled = false;
+        Assert(!UndoChangeGuard.FixedPositionRuleAlreadyMatches(fixedRule, fixedStudent, fixedSeat),
+            "已禁用固定规则重新固定应判定为有变化");
+        fixedRule.IsEnabled = true;
+        fixedRule.TargetColumn = 1;
+        Assert(!UndoChangeGuard.FixedPositionRuleAlreadyMatches(fixedRule, fixedStudent, fixedSeat),
+            "固定目标座位不同应判定为有变化");
+        fixedRule.TargetColumn = 2;
+        fixedRule.StudentIds.Add("other");
+        Assert(!UndoChangeGuard.FixedPositionRuleAlreadyMatches(fixedRule, fixedStudent, fixedSeat),
+            "多人固定规则需拆分重写应判定为有变化");
+
+        SeatingRule enabledRule = new(RuleType.FixedPosition, "规则1") { IsEnabled = true };
+        SeatingRule disabledRule = new(RuleType.FixedPosition, "规则2") { IsEnabled = false };
+        Assert(UndoChangeGuard.RulesAlreadyAtEnabledState(new List<SeatingRule> { enabledRule }, true)
+            && !UndoChangeGuard.RulesAlreadyAtEnabledState(new List<SeatingRule> { enabledRule }, false)
+            && !UndoChangeGuard.RulesAlreadyAtEnabledState(new List<SeatingRule> { enabledRule, disabledRule }, true)
+            && !UndoChangeGuard.RulesAlreadyAtEnabledState(new List<SeatingRule>(), true),
+            "规则批量启停无变化判定错误");
+
+        ClassGroup ruleClass = new();
+        SeatingRule composite = new(RuleType.CompositeAnd, "规则组") { IsComposite = true };
+        SeatingRule child = new(RuleType.FixedPosition, "子规则") { Usage = RuleUsage.SubRuleOnly };
+        ruleClass.Rules.Add(composite);
+        ruleClass.Rules.Add(child);
+        composite.ChildRuleIds = [child.Id];
+        Assert(!UndoChangeGuard.RuleAlreadyStandalone(ruleClass, child),
+            "仍被规则组引用的子规则不应判定为独立规则");
+        child.Usage = RuleUsage.Standalone;
+        Assert(!UndoChangeGuard.RuleAlreadyStandalone(ruleClass, child),
+            "仍被规则组引用时即使 Usage 独立也需清理关系");
+        composite.ChildRuleIds.Clear();
+        Assert(UndoChangeGuard.RuleAlreadyStandalone(ruleClass, child)
+            && !UndoChangeGuard.RuleAlreadyStandalone(null, child),
+            "独立规则无变化判定错误");
+
+        List<Student> groupStudents = [Student("g1", "甲"), Student("g2", "乙")];
+        groupStudents[0].IsLeader = true;
+        groupStudents[1].IsLeader = true;
+        groupStudents[0].Group = "一组";
+        groupStudents[1].Group = "一组";
+        Assert(!UndoChangeGuard.AnyLeaderStateChange(groupStudents, true)
+            && UndoChangeGuard.AnyLeaderStateChange(groupStudents, false)
+            && !UndoChangeGuard.AnyGroupChange(groupStudents, "一组")
+            && UndoChangeGuard.AnyGroupChange(groupStudents, "二组"),
+            "班干部与小组批量操作无变化判定错误");
     }
 
     private static void LayoutInputFallbackMatchesCurrent()

@@ -1230,6 +1230,7 @@ namespace ClassSeating.WinUI
             b = LiveReferenceResolver.ResolveSeat(current, b);
             if (a == null || b == null || ReferenceEquals(a, b)) return;
             if (RejectInPresentation()) return;
+            if (UndoChangeGuard.SwapSeatsUnchanged(a, b)) return;
             if (!PushUndo("交换座位")) return;
             (b.Student, a.Student) = (a.Student, b.Student);
             Class.CurrentSnapshotIndex = -1;
@@ -1271,6 +1272,7 @@ namespace ClassSeating.WinUI
                     return false;
                 }
             }
+            if (UndoChangeGuard.AssignStudentUnchanged(Class.Classroom, liveSeat, liveStudent)) return false;
             if (!PushUndo("安排学生")) return false;
             // 先把该学生从其它座位移走
             if (liveStudent != null)
@@ -1313,6 +1315,7 @@ namespace ClassSeating.WinUI
         {
             if (Class == null || Class.Classroom == null) return false;
             if (RejectInPresentation()) return false;
+            if (!UndoChangeGuard.HasAnySeatedStudent(Class.Classroom)) return false;
             if (!PushUndo("清空所有座位")) return false;
             Class.Classroom.ClearAllAssignments();
             Class.CurrentSnapshotIndex = -1;
@@ -1332,6 +1335,9 @@ namespace ClassSeating.WinUI
             if (RejectInPresentation()) return false;
             if (IsArranging) { RaiseStatus("正在自动排座，请稍候再修改布局"); return false; }
             Classroom old = Class.Classroom;
+            if (UndoChangeGuard.ClassroomLayoutUnchanged(old, rows, columns, direction,
+                podiumWidth, hasDeskmates, studentsPerDesk))
+                return false;
             int overlapRows = Math.Min(old.Rows, rows);
             int overlapCols = Math.Min(old.Columns, columns);
 
@@ -1385,6 +1391,7 @@ namespace ClassSeating.WinUI
         {
             if (Class == null || Class.Classroom == null) return;
             if (RejectInPresentation()) return;
+            if (UndoChangeGuard.DeskmateToggleUnchanged(Class.Classroom, col)) return;
             if (!PushUndo("调整同桌分组")) return;
             Class.Classroom.ToggleDeskmateAdjacent(col);
             Class.CurrentSnapshotIndex = -1;
@@ -1400,6 +1407,7 @@ namespace ClassSeating.WinUI
         {
             if (Class == null || Class.Classroom == null) return false;
             if (RejectInPresentation()) return false;
+            if (UndoChangeGuard.DeskmateResetUnchanged(Class.Classroom, studentsPerDesk)) return false;
             if (!PushUndo("恢复默认同桌")) return false;
             Class.Classroom.ResetDeskmateGroupsToDefault(studentsPerDesk);
             Class.CurrentSnapshotIndex = -1;
@@ -1413,6 +1421,7 @@ namespace ClassSeating.WinUI
         {
             if (Class == null || Class.Classroom == null) return false;
             if (RejectInPresentation()) return false;
+            if (UndoChangeGuard.AllSeatsAtActiveState(Class.Classroom, active)) return false;
             if (!PushUndo(active ? "启用全部座位" : "停用全部座位")) return false;
             Classroom room = Class.Classroom;
             for (int r = 0; r < room.Rows; r++)
@@ -2006,6 +2015,7 @@ namespace ClassSeating.WinUI
             SeatingSnapshot snap = Class == null ? null : Class.GetSnapshot(index);
             if (snap == null) return false;
             if (RejectInPresentation()) return false;
+            if (UndoChangeGuard.SnapshotRenameUnchanged(snap, name)) return false;
             if (!PushUndo("重命名快照")) return false;
             // 写时复制：撤销栈里可能共享该快照，不能原地改旧历史。
             SeatingSnapshot copy = CloneSnapshot(snap);

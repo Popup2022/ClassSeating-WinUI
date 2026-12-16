@@ -7,23 +7,6 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace ClassSeating.WinUI.Helpers
 {
-    /// <summary>批量修改的字段集合；未勾选的字段不改动。</summary>
-    public class BulkEditValues
-    {
-        public bool SetGender;
-        public Gender Gender;
-        public bool SetHeight;
-        public int Height;
-        public bool SetVision;
-        public double Vision;
-        public bool SetGrade;
-        public int Grade;
-        public bool SetGroup;
-        public string Group;
-        public bool SetLeader;
-        public bool Leader;
-    }
-
     /// <summary>批量修改学生属性（一次撤销）。</summary>
     public static class BulkEditDialog
     {
@@ -244,15 +227,9 @@ namespace ClassSeating.WinUI.Helpers
             return dialogResult == ContentDialogResult.Primary ? values : null;
         }
 
-        public static void Apply(Student student, BulkEditValues values)
+        public static bool Apply(Student student, BulkEditValues values)
         {
-            if (student == null || values == null) return;
-            if (values.SetGender) student.Gender = values.Gender;
-            if (values.SetHeight) student.Height = values.Height;
-            if (values.SetVision) student.Vision = values.Vision;
-            if (values.SetGrade) student.Grade = values.Grade;
-            if (values.SetGroup) student.Group = values.Group ?? "";
-            if (values.SetLeader) student.IsLeader = values.Leader;
+            return values != null && values.Apply(student);
         }
 
         private static void AddRow(Grid grid, int row, CheckBox check, FrameworkElement field)

@@ -830,6 +830,11 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("班级或学生名单已变化，本次编辑已取消");
                 return;
             }
+            if (!StudentFieldCopier.EditableFieldsDiffer(edited, liveStudent))
+            {
+                _state.RaiseStatus("学生信息没有变化");
+                return;
+            }
             if (!_state.PushUndo("编辑学生")) return;
             StudentEditorDialog.CopyEditableFields(edited, liveStudent);
             _state.MarkDirty();
@@ -1160,8 +1165,22 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("选中的学生已不存在，本次批量修改已取消");
                 return;
             }
+            bool anyChange = false;
+            foreach (Student student in live)
+            {
+                if (values.WouldChange(student))
+                {
+                    anyChange = true;
+                    break;
+                }
+            }
+            if (!anyChange)
+            {
+                _state.RaiseStatus("所选学生的字段与要修改的值相同，无需修改");
+                return;
+            }
             if (!_state.PushUndo("批量修改学生")) return;
-            foreach (Student student in live) BulkEditDialog.Apply(student, values);
+            foreach (Student student in live) values.Apply(student);
             _state.MarkDirty();
             _state.RaiseClassChanged();
             RefreshGroupFilter();
@@ -1827,6 +1846,11 @@ namespace ClassSeating.WinUI.Pages
         {
             List<Student> selected = GetSelectedStudents();
             if (selected.Count == 0) return;
+            if (!UndoChangeGuard.AnyLeaderStateChange(selected, leader))
+            {
+                _state.RaiseStatus(leader ? "所选学生已经都是班干部" : "所选学生都不是班干部");
+                return;
+            }
             if (!_state.PushUndo(leader ? "设为班干部" : "取消班干部")) return;
             foreach (Student s in selected) s.IsLeader = leader;
             _state.MarkDirty();
@@ -1841,8 +1865,16 @@ namespace ClassSeating.WinUI.Pages
         {
             List<Student> selected = GetSelectedStudents();
             if (selected.Count == 0) return;
+            string targetGroup = group ?? "";
+            if (!UndoChangeGuard.AnyGroupChange(selected, targetGroup))
+            {
+                _state.RaiseStatus(targetGroup.Length == 0
+                    ? "所选学生已经都没有小组归属"
+                    : "所选学生已经都在该小组");
+                return;
+            }
             if (!_state.PushUndo("移动到小组")) return;
-            foreach (Student s in selected) s.Group = group;
+            foreach (Student s in selected) s.Group = targetGroup;
             _state.MarkDirty();
             _state.RaiseClassChanged();
             RefreshGroupFilter();

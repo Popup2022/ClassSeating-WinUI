@@ -3086,6 +3086,11 @@ namespace ClassSeating.WinUI.Pages
         {
             List<SeatingRule> rules = GetCheckedRules();
             if (rules.Count == 0) return;
+            if (UndoChangeGuard.RulesAlreadyAtEnabledState(rules, enabled))
+            {
+                _state.RaiseStatus("已勾选的规则已经全部" + (enabled ? "启用" : "停用"));
+                return;
+            }
             if (!_state.PushUndo(enabled ? "批量启用规则" : "批量停用规则")) return;
             foreach (SeatingRule rule in rules) rule.IsEnabled = enabled;
             _state.MarkDirty();
@@ -3655,6 +3660,11 @@ namespace ClassSeating.WinUI.Pages
         {
             SeatingRule rule = GetSelectedRule();
             if (rule == null || _state.Class == null) return;
+            if (UndoChangeGuard.RuleAlreadyStandalone(_state.Class, rule))
+            {
+                _state.RaiseStatus("该规则已经是独立规则");
+                return;
+            }
             // 只改 Usage 不够：RuleEngine 仍会把它当作某个组合的子规则，必须从所有上级规则组里移除
             if (!_state.PushUndo("设为独立规则")) return;
             foreach (SeatingRule parent in RuleTree.GetParentGroups(_state.Class.Rules, rule.Id))

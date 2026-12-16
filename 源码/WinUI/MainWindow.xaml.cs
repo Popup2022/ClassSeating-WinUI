@@ -1229,10 +1229,18 @@ namespace ClassSeating.WinUI
                 _state.RaiseStatus("班级已切换，本次班级信息修改已取消");
                 return;
             }
+            string nextName = name.Text == null ? "" : name.Text.Trim();
+            string nextGrade = grade.Text == null ? "" : grade.Text.Trim();
+            string nextNotes = notes.Text ?? "";
+            if (UndoChangeGuard.ClassInfoUnchanged(cls, nextName, nextGrade, nextNotes))
+            {
+                _state.RaiseStatus("班级信息没有变化");
+                return;
+            }
             if (!_state.PushUndo("编辑班级信息")) return;
-            cls.Name = name.Text == null ? "" : name.Text.Trim();
-            cls.Grade = grade.Text == null ? "" : grade.Text.Trim();
-            cls.Notes = notes.Text ?? "";
+            cls.Name = nextName;
+            cls.Grade = nextGrade;
+            cls.Notes = nextNotes;
             cls.LastModifyTime = DateTime.Now;
             _state.MarkDirty();
             _state.RaiseClassChanged();

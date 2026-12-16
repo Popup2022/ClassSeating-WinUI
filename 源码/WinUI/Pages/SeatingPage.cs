@@ -832,6 +832,11 @@ namespace ClassSeating.WinUI.Pages
                                 _state.RaiseStatus("该学生已不存在，本次编辑已取消");
                                 return;
                             }
+                            if (!StudentFieldCopier.EditableFieldsDiffer(edited, liveStudent))
+                            {
+                                _state.RaiseStatus("学生信息没有变化");
+                                return;
+                            }
                             if (!_state.PushUndo("编辑学生")) return;
                             StudentEditorDialog.CopyEditableFields(edited, liveStudent);
                             _state.MarkDirty();
@@ -1080,8 +1085,13 @@ namespace ClassSeating.WinUI.Pages
             }
             student = liveStudent;
             seat = liveSeat;
-            if (!_state.PushUndo("固定位置")) return;
             SeatingRule rule = FindFixedRule(student);
+            if (UndoChangeGuard.FixedPositionRuleAlreadyMatches(rule, student, seat))
+            {
+                _state.RaiseStatus("该学生已经固定在此座位");
+                return;
+            }
+            if (!_state.PushUndo("固定位置")) return;
             if (rule != null && (rule.StudentIds == null || rule.StudentIds.Count != 1))
             {
                 // 固定位置规则只能对应一个目标座位；旧规则若含多名学生，先把当前学生拆出来。
