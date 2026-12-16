@@ -30,6 +30,8 @@ internal static class Program
             return ProfileStudentList();
         if (args.Length > 0 && string.Equals(args[0], "--profile-scale-3600", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunScaleProfileCli();
+        if (args.Length > 0 && string.Equals(args[0], "--profile-snapshot-3600", StringComparison.OrdinalIgnoreCase))
+            return SeatingBenchmark.RunSnapshotLayoutProfileCli();
         Directory.CreateDirectory(TempRoot);
         string filter = args.Length > 0 ? args[0] : null;
         var tests = new List<KeyValuePair<string, Action>>
@@ -267,6 +269,7 @@ internal static class Program
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
+            Test("快照共享布局索引与序列化边界", SnapshotLayoutIndexAndEscapeBoundaries),
             Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents),
             Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent),
             Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
@@ -9887,6 +9890,84 @@ internal static class Program
         Assert(restoredS1History.Count == 0
             && realEngineS1.EvaluateRule(sameSeatRule) == previewS1Satisfied,
             "恢复 S1 后的真实历史评价应与预览评价一致（历史为空）");
+    }
+
+    private static void SnapshotLayoutIndexAndEscapeBoundaries()
+    {
+        Classroom room = new(2, 6);
+        List<List<int>> expectedGroups = [];
+        HashSet<int> seenStarts = [];
+        for (int c = 0; c < room.Columns; c++)
+        {
+            List<int> group = room.GetDeskmateGroup(c);
+            if (group.Count < 2) continue;
+            if (seenStarts.Add(group[0])) expectedGroups.Add(group);
+        }
+        List<List<int>> layoutGroups = room.GetDeskmateLayoutGroups();
+        Assert(layoutGroups.Count == expectedGroups.Count && layoutGroups.Count == 3,
+            "同桌底板分组数量与逐列口径不一致");
+        for (int i = 0; i < layoutGroups.Count; i++)
+            Assert(layoutGroups[i].SequenceEqual(expectedGroups[i]), "同桌底板分组顺序或内容不一致");
+        room.HasDeskmates = false;
+        Assert(room.GetDeskmateLayoutGroups().Count == 0, "关闭同桌模式不应返回底板分组");
+
+        DateTime baseTime = new(2026, 12, 17, 1, 0, 0, DateTimeKind.Utc);
+        SeatingSnapshot MakeEmpty(string name, int minute)
+        {
+            return new SeatingSnapshot { Name = name, CreateTime = baseTime.AddMinutes(minute) };
+        }
+        SeatingSnapshot emptyNew = MakeEmpty("新空", 30);
+        SeatingSnapshot emptyOld = MakeEmpty("旧空", 20);
+        SeatingSnapshot nonEmptyOld = MakeEmpty("旧非空", 10);
+        nonEmptyOld.Assignments.Add(Pair("a", 0, 1));
+        List<SeatingSnapshot> emptyHistory = SeatingSnapshotQuery.BuildHistoryBefore(
+            [emptyNew, emptyOld, nonEmptyOld], 0);
+        Assert(emptyHistory.Count == 1 && ReferenceEquals(emptyHistory[0], nonEmptyOld),
+            "空布局前缀去重后应保留首个非相同布局快照");
+
+        SeatingSnapshot dupNew = MakeEmpty("重复位置新", 30);
+        dupNew.Assignments.Add(Pair("a", 0, 1));
+        dupNew.Assignments.Add(Pair("b", 0, 1));
+        SeatingSnapshot dupOld = MakeEmpty("重复位置旧", 20);
+        dupOld.Assignments.Add(Pair("a", 0, 1));
+        dupOld.Assignments.Add(Pair("b", 0, 1));
+        Assert(!SeatingSnapshotQuery.SameLayout(dupNew, dupOld), "含重复位置的布局应保守判为不相同");
+        List<SeatingSnapshot> dupHistory = SeatingSnapshotQuery.BuildHistoryBefore([dupNew, dupOld], 0);
+        Assert(dupHistory.Count == 1 && ReferenceEquals(dupHistory[0], dupOld),
+            "锚点含重复位置时不应误去重较旧快照");
+
+        SeatingSnapshot nullNew = MakeEmpty("空记录新", 30);
+        nullNew.Assignments.Add(null);
+        SeatingSnapshot nullOld = MakeEmpty("空记录旧", 20);
+        nullOld.Assignments.Add(null);
+        Assert(!SeatingSnapshotQuery.SameLayout(nullNew, nullOld), "含空记录的布局应保守判为不相同");
+        List<SeatingSnapshot> nullHistory = SeatingSnapshotQuery.BuildHistoryBefore([nullNew, nullOld], 0);
+        Assert(nullHistory.Count == 1 && ReferenceEquals(nullHistory[0], nullOld),
+            "锚点含空记录时不应误去重较旧快照");
+
+        string path = TempFile("snapshot-escape.seat");
+        var cls = new ClassGroup { Name = "快照转义班" };
+        Student specialStudent = Student("s|%2C=;1", "甲");
+        cls.Students.Add(specialStudent);
+        cls.Classroom.Seats[0, 1].Student = specialStudent;
+        var snap = new SeatingSnapshot
+        {
+            Id = "sp|%2C=;a\r\nb",
+            Name = "名称|=%",
+            Description = "描述;=%",
+            Rows = cls.Classroom.Rows,
+            Columns = cls.Classroom.Columns
+        };
+        snap.Assignments.Add(Pair(specialStudent.Id, 0, 1));
+        cls.Snapshots.Add(snap);
+        ClassFileService.Save(cls, path);
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Snapshots.Count == 1 && loaded.Snapshots[0].Id == snap.Id
+            && loaded.Snapshots[0].Name == snap.Name
+            && loaded.Snapshots[0].Description == snap.Description
+            && loaded.Snapshots[0].Assignments.Count == 1
+            && loaded.Snapshots[0].Assignments[0].StudentId == specialStudent.Id,
+            "快照ID/名称/描述及分配中的特殊字符序列化后未完整还原");
     }
 
     private static void StartupAutoSavePreservationDecision()

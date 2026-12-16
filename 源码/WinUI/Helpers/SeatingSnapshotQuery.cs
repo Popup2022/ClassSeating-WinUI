@@ -151,6 +151,11 @@ namespace ClassSeating.WinUI.Helpers
 
             DateTime anchorTime = anchor.CreateTime;
             bool contentPrefix = true;
+            Dictionary<long, string> anchorPositions = null;
+            HashSet<long> matchedPositions = null;
+            bool anchorIndexBuilt = false;
+            bool anchorIndexValid = false;
+            int anchorCount = 0;
             for (int i = 0; i < snapshots.Count; i++)
             {
                 if (i == anchorIndex) continue;
@@ -159,11 +164,65 @@ namespace ClassSeating.WinUI.Helpers
                 bool older = candidate.CreateTime < anchorTime
                     || (candidate.CreateTime == anchorTime && i > anchorIndex);
                 if (!older) continue;
-                if (contentPrefix && SameLayout(candidate, anchor)) continue;
+                if (contentPrefix)
+                {
+                    if (!anchorIndexBuilt)
+                    {
+                        anchorIndexBuilt = true;
+                        anchorIndexValid = TryBuildPositionMap(anchor.Assignments, out anchorPositions);
+                        if (anchorIndexValid)
+                        {
+                            anchorCount = anchor.Assignments?.Count ?? 0;
+                            matchedPositions = anchorCount > 0 ? new HashSet<long>(anchorCount) : null;
+                        }
+                    }
+                    if (anchorIndexValid
+                        && SameLayoutWithPositionIndex(candidate.Assignments, anchorCount,
+                            anchorPositions, matchedPositions))
+                        continue;
+                }
                 contentPrefix = false;
                 history.Add(candidate);
             }
             return history;
+        }
+
+        private static bool TryBuildPositionMap(List<StudentSeatPair> pairs,
+            out Dictionary<long, string> positions)
+        {
+            positions = null;
+            if (pairs == null)
+            {
+                positions = [];
+                return true;
+            }
+            Dictionary<long, string> map = new(pairs.Count);
+            foreach (StudentSeatPair pair in pairs)
+            {
+                if (pair == null) return false;
+                long key = ((long)pair.Row << 32) | (uint)pair.Column;
+                if (!map.TryAdd(key, pair.StudentId)) return false;
+            }
+            positions = map;
+            return true;
+        }
+
+        private static bool SameLayoutWithPositionIndex(List<StudentSeatPair> candidatePairs,
+            int expectedCount, Dictionary<long, string> anchorPositions, HashSet<long> matchedPositions)
+        {
+            if ((candidatePairs?.Count ?? 0) != expectedCount) return false;
+            if (expectedCount == 0) return true;
+            matchedPositions.Clear();
+            foreach (StudentSeatPair pair in candidatePairs)
+            {
+                if (pair == null) return false;
+                long key = ((long)pair.Row << 32) | (uint)pair.Column;
+                if (!anchorPositions.TryGetValue(key, out string studentId)
+                    || !string.Equals(studentId, pair.StudentId, StringComparison.Ordinal))
+                    return false;
+                if (!matchedPositions.Add(key)) return false;
+            }
+            return true;
         }
 
         /// <summary>

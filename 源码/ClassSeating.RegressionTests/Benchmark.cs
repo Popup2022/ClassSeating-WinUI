@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -652,6 +653,170 @@ internal static class SeatingBenchmark
             + oldClassMeasure.Ms.ToString("0.0000") + " ms/次，新="
             + newClassMeasure.Ms.ToString("0.0000") + " ms/次");
         GC.KeepAlive(seatSink);
+        return 0;
+    }
+
+    /// <summary>
+    /// 第二十二轮 60×60 大班级快照与座位图热点实测（不启动 WinUI 窗口）：
+    /// 快照序列化、快照历史布局查询、座位图同桌底板分组重复构建。
+    /// </summary>
+    public static int RunSnapshotLayoutProfileCli()
+    {
+        const int Rows = 60, Cols = 60, Count = 3600, SnapCount = 20;
+        Classroom room = new(Rows, Cols);
+        List<Student> students = new(Count);
+        for (int i = 0; i < Count; i++)
+        {
+            Student s = new("学生" + i) { Id = "s" + i, StudentNumber = i.ToString("0000") };
+            students.Add(s);
+            room.Seats[i / Cols, i % Cols].Student = s;
+        }
+
+        ClassGroup cls = new()
+        {
+            Name = "60x60快照压测班",
+            Classroom = room
+        };
+        cls.Students.AddRange(students);
+        for (int s = 0; s < SnapCount; s++)
+        {
+            SeatingSnapshot snap = new()
+            {
+                Id = "snap-" + s,
+                Name = "快照" + s,
+                Description = "60x60大班级快照",
+                CreateTime = new DateTime(2026, 12, 17, 0, 0, 0).AddMinutes(-s),
+                Rows = Rows,
+                Columns = Cols,
+                Direction = room.Direction,
+                PodiumWidth = room.PodiumWidth,
+                HasDeskmates = room.HasDeskmates,
+                StudentsPerDesk = room.StudentsPerDesk
+            };
+            for (int i = 0; i < Count; i++)
+            {
+                snap.Assignments.Add(new StudentSeatPair
+                {
+                    StudentId = students[i].Id,
+                    Row = i / Cols,
+                    Column = i % Cols
+                });
+            }
+            cls.Snapshots.Add(snap);
+        }
+
+        Console.WriteLine("=== 60×60 大班级快照与座位图热点对比实测 ===");
+        Console.WriteLine("-- 快照序列化（20 份快照 × 3600 座位分配）--");
+        string tempDir = Path.Combine(Path.GetTempPath(), "ClassSeating.Profile22",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string warmPath = Path.Combine(tempDir, "warm.seat");
+            ClassFileService.Save(cls, warmPath);
+            const int SaveIterations = 3;
+            long allocBefore = GC.GetTotalAllocatedBytes(true);
+            Stopwatch saveSw = Stopwatch.StartNew();
+            long fileSize = 0;
+            for (int i = 0; i < SaveIterations; i++)
+            {
+                string path = Path.Combine(tempDir, "save-" + i + ".seat");
+                ClassFileService.Save(cls, path);
+                fileSize = new FileInfo(path).Length;
+            }
+            saveSw.Stop();
+            long allocated = GC.GetTotalAllocatedBytes(true) - allocBefore;
+            Console.WriteLine("Save 序列化并写入：耗时="
+                + (saveSw.Elapsed.TotalMilliseconds / SaveIterations).ToString("0.00")
+                + " ms/次，分配=" + (allocated / 1024.0 / SaveIterations).ToString("0.0")
+                + " KB/次，文件大小=" + (fileSize / 1024.0 / 1024.0).ToString("0.00") + " MB");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+
+        Console.WriteLine("-- 快照历史布局查询（新→旧 20 份同布局快照，锚点第 0 份）--");
+        var dummy = SeatingSnapshotQuery.BuildHistoryBefore(cls.Snapshots, 0);
+        GC.KeepAlive(dummy);
+        const int QueryIterations = 5;
+        long queryAllocBefore = GC.GetTotalAllocatedBytes(true);
+        Stopwatch querySw = Stopwatch.StartNew();
+        int querySink = 0;
+        for (int i = 0; i < QueryIterations; i++)
+            querySink += SeatingSnapshotQuery.BuildHistoryBefore(cls.Snapshots, 0).Count;
+        querySw.Stop();
+        long queryAllocated = GC.GetTotalAllocatedBytes(true) - queryAllocBefore;
+        Console.WriteLine("BuildHistoryBefore（前缀去重比较19次）：耗时="
+            + (querySw.Elapsed.TotalMilliseconds / QueryIterations).ToString("0.00")
+            + " ms/次，分配=" + (queryAllocated / 1024.0 / QueryIterations).ToString("0.0") + " KB/次");
+        GC.KeepAlive(querySink);
+
+        Console.WriteLine("-- 座位图同桌底板分组计算（60×60，可见 30 排×60 列）--");
+        static int OldBackdropPrep(Classroom room, int visibleRows)
+        {
+            int sink = 0;
+            for (int i = 0; i < visibleRows; i++)
+            {
+                HashSet<int> drawn = [];
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    List<int> group = room.GetDeskmateGroup(c);
+                    if (group.Count < 2) continue;
+                    int key = group[0];
+                    if (!drawn.Add(key)) continue;
+                    int minV = int.MaxValue, maxV = int.MinValue;
+                    foreach (int c2 in group)
+                    {
+                        minV = Math.Min(minV, c2);
+                        maxV = Math.Max(maxV, c2);
+                    }
+                    sink += (maxV - minV + 1) + key;
+                }
+            }
+            return sink;
+        }
+        static int NewBackdropPrep(Classroom room, int visibleRows)
+        {
+            List<List<int>> groups = room.GetDeskmateLayoutGroups();
+            List<(int MinV, int MaxV)> bounds = new(groups.Count);
+            foreach (List<int> group in groups)
+            {
+                int minV = int.MaxValue, maxV = int.MinValue;
+                foreach (int c2 in group)
+                {
+                    minV = Math.Min(minV, c2);
+                    maxV = Math.Max(maxV, c2);
+                }
+                bounds.Add((minV, maxV));
+            }
+            int sink = 0;
+            for (int i = 0; i < visibleRows; i++)
+            {
+                foreach ((int minV, int maxV) in bounds)
+                    sink += (maxV - minV + 1) + minV;
+            }
+            return sink;
+        }
+        int prepSink = OldBackdropPrep(room, 30) + NewBackdropPrep(room, 30);
+        const int PrepIterations = 200;
+        long oldAllocBefore = GC.GetTotalAllocatedBytes(true);
+        Stopwatch oldPrepSw = Stopwatch.StartNew();
+        for (int i = 0; i < PrepIterations; i++) prepSink += OldBackdropPrep(room, 30);
+        oldPrepSw.Stop();
+        long oldPrepAlloc = GC.GetTotalAllocatedBytes(true) - oldAllocBefore;
+        long newAllocBefore = GC.GetTotalAllocatedBytes(true);
+        Stopwatch newPrepSw = Stopwatch.StartNew();
+        for (int i = 0; i < PrepIterations; i++) prepSink += NewBackdropPrep(room, 30);
+        newPrepSw.Stop();
+        long newPrepAlloc = GC.GetTotalAllocatedBytes(true) - newAllocBefore;
+        Console.WriteLine("同桌底板分组遍历（旧逐行逐列调用 GetDeskmateGroup）：耗时="
+            + (oldPrepSw.Elapsed.TotalMilliseconds / PrepIterations).ToString("0.0000")
+            + " ms/次，分配=" + (oldPrepAlloc / 1024.0 / PrepIterations).ToString("0.0")
+            + " KB/次；新一次收集+复用="
+            + (newPrepSw.Elapsed.TotalMilliseconds / PrepIterations).ToString("0.0000")
+            + " ms/次，分配=" + (newPrepAlloc / 1024.0 / PrepIterations).ToString("0.0") + " KB/次");
+        GC.KeepAlive(prepSink);
         return 0;
     }
 

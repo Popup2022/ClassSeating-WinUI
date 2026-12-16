@@ -102,7 +102,7 @@ namespace ClassSeating.Services
             if (cls == null) throw new ArgumentNullException("cls");
             EnsureParentDirectory(filePath);
 
-            StringBuilder sb = new();
+            StringBuilder sb = new(EstimateSerializedCapacity(cls));
             sb.AppendLine(Header);
             sb.AppendLine("; 班级排座系统数据文件（文本格式，可直接用记事本查看）");
             sb.AppendLine("; 本文件包含班级、学生、教室布局、规则、快照，修改前请先备份");
@@ -124,11 +124,9 @@ namespace ClassSeating.Services
             {
                 try
                 {
-                    byte[] bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
                     using (FileStream fs = new(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
-                        fs.Write(bytes, 0, bytes.Length);
-                        fs.Flush(true);
+                        WriteSerializedText(fs, sb, new UTF8Encoding(false));
                     }
                 }
                 catch (Exception ex) when (IsFileAccessException(ex))
@@ -156,6 +154,28 @@ namespace ClassSeating.Services
                 catch (UnauthorizedAccessException) { }
             }
             return true;
+        }
+
+        /// <summary>
+        /// 将序列化字符分块按 UTF-8 写入临时流并刷盘，避免大班级多快照保存时同时保留
+        /// 完整字符串副本与整段字节数组造成托管内存峰值；最终文件内容与一次性转码完全一致。
+        /// </summary>
+        private static void WriteSerializedText(FileStream fs, StringBuilder sb, Encoding encoding)
+        {
+            char[] buffer = new char[16384];
+            int position = 0;
+            using (StreamWriter writer = new(fs, encoding, 16384, leaveOpen: true))
+            {
+                while (position < sb.Length)
+                {
+                    int count = Math.Min(buffer.Length, sb.Length - position);
+                    sb.CopyTo(position, buffer, 0, count);
+                    writer.Write(buffer, 0, count);
+                    position += count;
+                }
+                writer.Flush();
+            }
+            fs.Flush(true);
         }
 
         private static void ReplaceFile(string tempPath, string filePath)
@@ -426,6 +446,35 @@ namespace ClassSeating.Services
             }
         }
 
+        /// <summary>
+        /// 估算序列化文本的字符容量，供 StringBuilder 一次分配，避免大班级多快照保存时多次扩容拷贝。
+        /// 仅作容量提示：估算偏小会自动扩容，不影响输出格式。
+        /// </summary>
+        private static int EstimateSerializedCapacity(ClassGroup cls)
+        {
+            long estimate = 4096;
+            int studentCount = cls.Students?.Count ?? 0;
+            estimate += studentCount * 96L;
+            if (cls.Classroom != null)
+                estimate += (long)Math.Max(0, cls.Classroom.Rows)
+                    * Math.Max(0, cls.Classroom.Columns) * 24L;
+            estimate += (cls.Rules?.Count ?? 0) * 320L;
+            estimate += (cls.RuleFolders?.Count ?? 0) * 128L;
+            if (cls.Snapshots != null)
+            {
+                foreach (SeatingSnapshot snap in cls.Snapshots)
+                {
+                    if (snap == null) continue;
+                    string snapId = snap.Id ?? "";
+                    int assignmentCount = snap.Assignments?.Count ?? 0;
+                    estimate += 512L + assignmentCount * (snapId.Length + 26L);
+                }
+            }
+            const long MaxEstimate = 16L * 1024 * 1024;
+            if (estimate > MaxEstimate) estimate = MaxEstimate;
+            return (int)Math.Max(4096, estimate);
+        }
+
         private static void WriteSnapshots(StringBuilder sb, ClassGroup cls)
         {
             if (cls.Snapshots == null) return;
@@ -434,8 +483,9 @@ namespace ClassSeating.Services
             foreach (SeatingSnapshot snap in cls.Snapshots)
             {
                 if (snap == null) continue;
+                string escapedSnapId = Escape(snap.Id);
                 sb.Append("Snapshot=");
-                sb.Append("Id=").Append(Escape(snap.Id)).Append("|");
+                sb.Append("Id=").Append(escapedSnapId).Append("|");
                 sb.Append("Name=").Append(Escape(snap.Name)).Append("|");
                 sb.Append("Time=").Append(FmtTime(snap.CreateTime)).Append("|");
                 sb.Append("Type=").Append(snap.Type.ToString()).Append("|");
@@ -466,7 +516,7 @@ namespace ClassSeating.Services
                     {
                         if (pair == null) continue;
                         sb.Append("SnapshotSeat=");
-                        sb.Append(Escape(snap.Id)).Append("|");
+                        sb.Append(escapedSnapId).Append("|");
                         sb.Append(Escape(pair.StudentId)).Append("|");
                         sb.Append(pair.Row).Append("|");
                         sb.Append(pair.Column);
@@ -1649,12 +1699,32 @@ namespace ClassSeating.Services
         private static string Escape(string text)
         {
             if (text == null) return "";
-            return text.Replace("%", "%25")
-                       .Replace("|", "%7C")
-                       .Replace("=", "%3D")
-                       .Replace(";", "%3B")
-                       .Replace("\r", "%0D")
-                       .Replace("\n", "%0A");
+            bool needsEscape = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch == '%' || ch == '|' || ch == '=' || ch == ';' || ch == '\r' || ch == '\n')
+                {
+                    needsEscape = true;
+                    break;
+                }
+            }
+            if (!needsEscape) return text;
+            StringBuilder builder = new(text.Length + 8);
+            for (int i = 0; i < text.Length; i++)
+            {
+                switch (text[i])
+                {
+                    case '%': builder.Append("%25"); break;
+                    case '|': builder.Append("%7C"); break;
+                    case '=': builder.Append("%3D"); break;
+                    case ';': builder.Append("%3B"); break;
+                    case '\r': builder.Append("%0D"); break;
+                    case '\n': builder.Append("%0A"); break;
+                    default: builder.Append(text[i]); break;
+                }
+            }
+            return builder.ToString();
         }
 
         private static string Unescape(string text)

@@ -419,6 +419,25 @@ namespace ClassSeating.Models
         }
 
         /// <summary>
+        /// 返回按列顺序去重的有效同桌组（仅含至少 2 列的组），供座位图整表/视口底板一次计算复用，
+        /// 避免每行每列反复调用 GetDeskmateGroup 扫描分组并分配列表副本。
+        /// </summary>
+        public List<List<int>> GetDeskmateLayoutGroups()
+        {
+            List<List<int>> groups = [];
+            if (!HasDeskmates || DeskmateGroups == null || DeskmateGroups.Count == 0) return groups;
+            HashSet<int> seenStarts = [];
+            for (int c = 0; c < Columns; c++)
+            {
+                List<int> group = GetDeskmateGroup(c);
+                if (group.Count < 2) continue;
+                int key = group[0];
+                if (seenStarts.Add(key)) groups.Add(group);
+            }
+            return groups;
+        }
+
+        /// <summary>
         /// 返回 col 所在同桌组的全部列号（升序）；无同桌时返回仅含 col 的单元素列表。
         /// </summary>
         public List<int> GetDeskmateGroup(int col)

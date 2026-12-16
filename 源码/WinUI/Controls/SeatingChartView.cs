@@ -796,6 +796,7 @@ namespace ClassSeating.WinUI.Controls
             int colStart, int colEnd, SeatPalette palette)
         {
             const double pad = 3;
+            List<(int MinV, int MaxV)> groups = CollectDeskmateBackdrops(room);
             if (!_transposedLayout)
             {
                 rowStart = Math.Max(0, Math.Min(rowStart, room.Rows));
@@ -804,19 +805,8 @@ namespace ClassSeating.WinUI.Controls
                 colEnd = Math.Max(colStart, Math.Min(colEnd, room.Columns));
                 for (int i = rowStart; i < rowEnd; i++)
                 {
-                    HashSet<int> drawn = [];
-                    for (int c = 0; c < room.Columns; c++)
+                    foreach ((int minV, int maxV) in groups)
                     {
-                        List<int> group = room.GetDeskmateGroup(c);
-                        if (group.Count < 2) continue;
-                        int key = group[0];
-                        if (!drawn.Add(key)) continue;
-                        int minV = int.MaxValue, maxV = int.MinValue;
-                        foreach (int c2 in group)
-                        {
-                            minV = Math.Min(minV, c2);
-                            maxV = Math.Max(maxV, c2);
-                        }
                         // 同桌组只要与可见列范围有交集就绘制完整底板，横向滚动到同组另一端时底板保持连续。
                         if (maxV < colStart || minV >= colEnd) continue;
                         Border bd = new()
@@ -842,19 +832,8 @@ namespace ClassSeating.WinUI.Controls
             rowEnd = Math.Max(rowStart, Math.Min(rowEnd, room.Columns));
             for (int vcol = colStart; vcol < colEnd; vcol++)
             {
-                HashSet<int> drawn = [];
-                for (int c = 0; c < room.Columns; c++)
+                foreach ((int minV, int maxV) in groups)
                 {
-                    List<int> group = room.GetDeskmateGroup(c);
-                    if (group.Count < 2) continue;
-                    int key = group[0];
-                    if (!drawn.Add(key)) continue;
-                    int minV = int.MaxValue, maxV = int.MinValue;
-                    foreach (int c2 in group)
-                    {
-                        minV = Math.Min(minV, c2);
-                        maxV = Math.Max(maxV, c2);
-                    }
                     int localMin = Math.Max(minV, rowStart);
                     int localMax = Math.Min(maxV, rowEnd - 1);
                     if (localMin > localMax) continue;
@@ -1748,29 +1727,35 @@ namespace ClassSeating.WinUI.Controls
         /// 在座位卡片下层绘制同桌连体底板：同一同桌组的座位共用一块圆角背景。
         /// 非转置方向为水平连体，转置（东/西）方向为垂直连体；打印分页时按当前切片裁剪。
         /// </summary>
+        /// <summary>一次计算本页所有同桌底板分组的列范围，避免逐行逐列重复扫描分组与分配列表。</summary>
+        private static List<(int MinV, int MaxV)> CollectDeskmateBackdrops(Classroom room)
+        {
+            List<List<int>> groups = room.GetDeskmateLayoutGroups();
+            List<(int MinV, int MaxV)> bounds = new(groups.Count);
+            foreach (List<int> group in groups)
+            {
+                int minV = int.MaxValue, maxV = int.MinValue;
+                foreach (int c2 in group)
+                {
+                    minV = Math.Min(minV, c2);
+                    maxV = Math.Max(maxV, c2);
+                }
+                bounds.Add((minV, maxV));
+            }
+            return bounds;
+        }
+
         private void RenderDeskmateBackdrops(Classroom room, double gridLeft, double gridTop,
             bool transposed, int orthoStart, int orthoCount, SeatPalette palette)
         {
             const double pad = 3;
+            List<(int MinV, int MaxV)> groups = CollectDeskmateBackdrops(room);
             if (!transposed)
             {
                 for (int i = 0; i < orthoCount; i++)
                 {
-                    HashSet<int> drawn = [];
-                    for (int c = 0; c < room.Columns; c++)
+                    foreach ((int minV, int maxV) in groups)
                     {
-                        List<int> group = room.GetDeskmateGroup(c);
-                        if (group.Count < 2) continue;
-                        int key = group[0];
-                        if (!drawn.Add(key)) continue;
-
-                        int minV = int.MaxValue, maxV = int.MinValue;
-                        foreach (int c2 in group)
-                        {
-                            minV = Math.Min(minV, c2);
-                            maxV = Math.Max(maxV, c2);
-                        }
-
                         Border bd = new()
                         {
                             Background = Visuals.Brush(palette.DeskmateBackdrop),
@@ -1791,20 +1776,8 @@ namespace ClassSeating.WinUI.Controls
             for (int r = 0; r < room.Rows; r++)
             {
                 int vcol = room.Direction == ClassroomDirection.East ? room.Rows - 1 - r : r;
-                HashSet<int> drawn = [];
-                for (int c = 0; c < room.Columns; c++)
+                foreach ((int minV, int maxV) in groups)
                 {
-                    List<int> group = room.GetDeskmateGroup(c);
-                    if (group.Count < 2) continue;
-                    int key = group[0];
-                    if (!drawn.Add(key)) continue;
-
-                    int minV = int.MaxValue, maxV = int.MinValue;
-                    foreach (int c2 in group)
-                    {
-                        minV = Math.Min(minV, c2);
-                        maxV = Math.Max(maxV, c2);
-                    }
                     int localMin = Math.Max(minV, orthoStart) - orthoStart;
                     int localMax = Math.Min(maxV, orthoStart + orthoCount - 1) - orthoStart;
                     if (localMin > localMax) continue;
