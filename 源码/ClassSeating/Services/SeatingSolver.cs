@@ -57,6 +57,8 @@ namespace ClassSeating.Services
         private string _lnsTargetRuleId = "";
         private readonly HashSet<string> _lnsTargetedRuleIds = new(StringComparer.Ordinal);
         private long _temperatureProbeDeadlineMs = long.MaxValue;
+        private List<Seat> _activeSeats;
+        private bool? _initiallyAllSeated;
 
         // 分层精确目标缓存：0=硬约束，1=高，2=中，3=低。
         private readonly double[] _curPenalties = new double[RuleEngine.PriorityLevelCount];
@@ -153,6 +155,29 @@ namespace ClassSeating.Services
             };
         }
 
+        internal const int DeterministicMaxStudents = 60;
+        internal const int DeterministicMaxRules = 20;
+
+        /// <summary>小规模实例走确定性核心：不受墙钟阶段截止影响，只受固定评估/迭代上限约束。</summary>
+        internal static bool IsDeterministicInstance(int studentCount, int ruleCount)
+        {
+            return studentCount <= DeterministicMaxStudents && ruleCount <= DeterministicMaxRules;
+        }
+
+        /// <summary>
+        /// 汇总最终停止原因：非确定性核心受总限时约束；任何已经到达的阶段截止都记为超时，
+        /// 否则沿用核心阶段自己的停止原因。确定性核心不因墙钟超过限时而误报超时。
+        /// </summary>
+        internal static SolveStopReason ResolveStopReason(SolveStopReason coreStopReason,
+            long elapsedMs, int timeLimitSeconds, bool reachedStageDeadline, bool deterministicCore)
+        {
+            if (!deterministicCore && timeLimitSeconds > 0 && elapsedMs >= timeLimitSeconds * 1000L)
+                return SolveStopReason.TimeLimit;
+            if (reachedStageDeadline)
+                return SolveStopReason.TimeLimit;
+            return coreStopReason;
+        }
+
         /// <summary>
         /// 随机种子（大于 0 时同样输入可得到可复现的结果）
         /// </summary>
@@ -224,6 +249,19 @@ namespace ClassSeating.Services
 
         public SeatingResult Solve(CancellationToken token = default)
         {
+            _activeSeats = null;
+            try
+            {
+                return SolveCore(token);
+            }
+            finally
+            {
+                _activeSeats = null;
+            }
+        }
+
+        private SeatingResult SolveCore(CancellationToken token)
+        {
             Stopwatch sw = Stopwatch.StartNew();
             SeatingResult result = new() { Strength = Strength, TimeLimitSeconds = TimeLimitSeconds };
             _ruleEngine.ResetEvaluationStatistics();
@@ -261,6 +299,7 @@ namespace ClassSeating.Services
             _repairMoveClock = 0;
             _lastProgressReportMilliseconds = 0;
             _lastProgressStage = "";
+            _initiallyAllSeated = null;
             ReportProgress("初始化", 0, 0, sw, true, "准备座位与学生");
             token.ThrowIfCancellationRequested();
             if (_seed > 0) _random = new Random(_seed);
@@ -276,7 +315,7 @@ namespace ClassSeating.Services
                 return result;
             }
 
-            List<Seat> activeSeats = _classroom.GetActiveSeats();
+            List<Seat> activeSeats = GetActiveSeatsCached();
             if (_students.Count > activeSeats.Count)
             {
                 result.IsSuccess = false;
@@ -318,6 +357,8 @@ namespace ClassSeating.Services
                 return FinalizeResult(result, sw, SaveAssignment(), 0, 0, 0, 0,
                     SolveStopReason.InfeasibleConstraints, matchingDiagnostic);
             }
+            _initiallyAllSeated = _students.Count == 0
+                || _students.All(student => _classroom.GetStudentSeat(student) != null);
             ReportProgress("初始化", 0, 0, sw, false, "Hard允许域增广匹配完成");
             AddFeasibleSolutionEstimate(result);
             AddPairHardPreflightWarnings(result);
@@ -325,7 +366,7 @@ namespace ClassSeating.Services
             // 先划出完整阶段预算，再让初始化修复使用其中的一小段，避免初始化吞掉独立 GA 时间片。
             List<Seat> movableSeats = CollectMovableSeats();
             bool gaPlanned = UseGeneticAlgorithm && movableSeats.Count >= 2;
-            bool deterministicRepair = _students.Count <= 60 && _rules.Count <= 20;
+            bool deterministicRepair = IsDeterministicInstance(_students.Count, _rules.Count);
             bool deterministicCore = deterministicRepair && Strength != SolveStrength.Low && !gaPlanned;
             int baseSeconds = MaxSeconds;
             int coreSeconds = Strength == SolveStrength.Low ? TimeLimitSeconds : baseSeconds;
@@ -625,11 +666,9 @@ namespace ClassSeating.Services
             }
 
             token.ThrowIfCancellationRequested();
-            SolveStopReason stopReason = coreStopReason;
-            if (TimeLimitSeconds > 0 && sw.ElapsedMilliseconds >= TimeLimitSeconds * 1000L)
-                stopReason = SolveStopReason.TimeLimit;
-            else if (reachedStageDeadline)
-                stopReason = SolveStopReason.TimeLimit;
+            long elapsedAtStopMs = TimeLimitSeconds > 0 ? sw.ElapsedMilliseconds : 0;
+            SolveStopReason stopReason = ResolveStopReason(coreStopReason, elapsedAtStopMs,
+                TimeLimitSeconds, reachedStageDeadline, deterministicCore);
 
             return FinalizeResult(result, sw, bestAssignment, iterations, restartCount,
                 reheatingCount, temperature, stopReason);
@@ -963,7 +1002,7 @@ namespace ClassSeating.Services
         /// <summary>把硬约束允许域下的可行方案数量级估算写入预检提示与结果。</summary>
         private void AddFeasibleSolutionEstimate(SeatingResult result)
         {
-            List<Seat> activeSeats = _classroom.GetActiveSeats();
+            List<Seat> activeSeats = GetActiveSeatsCached();
             if (_students.Count == 0 || activeSeats.Count == 0) return;
             Dictionary<int, int> seatIndex = [];
             for (int i = 0; i < activeSeats.Count; i++) seatIndex[SeatKey(activeSeats[i])] = i;
@@ -1213,7 +1252,7 @@ namespace ClassSeating.Services
         {
             _ruleEngine.FastEvaluateByPriority(_curPenalties, _curViolations,
                 _curDeviationSums, _curWorstDeviations);
-            bool deterministic = _students.Count <= 60 && _rules.Count <= 20;
+            bool deterministic = IsDeterministicInstance(_students.Count, _rules.Count);
             if (movable.Count < 2 || (!deterministic && sw.ElapsedMilliseconds >= _temperatureProbeDeadlineMs)) return 0.25;
             int level = FirstViolatedLevel(_curViolations);
             HashSet<int> offenders = level < 0 ? [] : CollectOffenderSeats(level);
@@ -1325,7 +1364,7 @@ namespace ClassSeating.Services
             foreach (Seat seat in movable) movableIds.Add(seat.Student.Id);
             Dictionary<Seat, int> movableIndex = [];
             for (int i = 0; i < movable.Count; i++) movableIndex[movable[i]] = i;
-            List<Seat> allSeats = _classroom.GetActiveSeats();
+            List<Seat> allSeats = GetActiveSeatsCached();
 
             double[] bestPenalties = new double[RuleEngine.PriorityLevelCount];
             int[] bestViolations = new int[RuleEngine.PriorityLevelCount];
@@ -1724,25 +1763,46 @@ namespace ClassSeating.Services
             return true;
         }
 
+        private List<Seat> GetActiveSeatsCached()
+        {
+            return _activeSeats ??= _classroom.GetActiveSeats();
+        }
+
+        /// <summary>
+        /// 返回随机空座。两遍行优先扫描避免每次调用分配 List；
+        /// 没有任何空座时直接返回 null，且不消耗随机数，保持原有随机序列。
+        /// </summary>
         private Seat GetRandomEmptySeat()
         {
-            List<Seat> empties = [];
+            int emptyCount = 0;
             for (int r = 0; r < _classroom.Rows; r++)
             {
                 for (int c = 0; c < _classroom.Columns; c++)
                 {
                     Seat seat = _classroom.Seats[r, c];
-                    if (seat.IsActive && seat.Student == null) empties.Add(seat);
+                    if (seat.IsActive && seat.Student == null) emptyCount++;
                 }
             }
-            if (empties.Count == 0) return null;
-            return empties[RandomIndex(empties.Count)];
+            if (emptyCount == 0) return null;
+            int target = RandomIndex(emptyCount);
+            int seen = 0;
+            for (int r = 0; r < _classroom.Rows; r++)
+            {
+                for (int c = 0; c < _classroom.Columns; c++)
+                {
+                    Seat seat = _classroom.Seats[r, c];
+                    if (!seat.IsActive || seat.Student != null) continue;
+                    if (seen == target) return seat;
+                    seen++;
+                }
+            }
+            return null;
         }
 
         private void AdmitCurrentToPareto()
         {
             if (_paretoPopulation == null) return;
-            List<Seat> seats = _classroom.GetActiveSeats();
+            List<Seat> seats = GetActiveSeatsCached();
             _paretoPopulation.Add(CreateGenome(seats),
                 CreateObjectiveVector(_curViolations, _curDeviationSums, _curWorstDeviations),
                 CreateObjectiveVector(_bestViolations, _bestDeviationSums, _bestWorstDeviations));
@@ -1752,7 +1812,7 @@ namespace ClassSeating.Services
         private void AdmitBestToPareto()
         {
             if (_paretoPopulation == null) return;
-            List<Seat> seats = _classroom.GetActiveSeats();
+            List<Seat> seats = GetActiveSeatsCached();
             _paretoPopulation.Add(CreateGenome(seats),
                 CreateObjectiveVector(_bestViolations, _bestDeviationSums, _bestWorstDeviations),
                 CreateObjectiveVector(_bestViolations, _bestDeviationSums, _bestWorstDeviations));
@@ -1776,7 +1836,7 @@ namespace ClassSeating.Services
 
         private void ApplyGenome(int[] genome)
         {
-            List<Seat> seats = _classroom.GetActiveSeats();
+            List<Seat> seats = GetActiveSeatsCached();
             List<Seat> changed = [];
             for (int i = 0; i < seats.Count && i < genome.Length; i++)
             {
@@ -1791,7 +1851,7 @@ namespace ClassSeating.Services
 
         private bool IsGenomeValid(int[] genome)
         {
-            List<Seat> seats = _classroom.GetActiveSeats();
+            List<Seat> seats = GetActiveSeatsCached();
             if (genome == null || genome.Length != seats.Count) return false;
             bool[] seen = new bool[seats.Count];
             for (int i = 0; i < seats.Count; i++)
@@ -2009,6 +2069,9 @@ namespace ClassSeating.Services
             CancellationToken token, long deadlineMs)
         {
             if (movable == null || movable.Count < 3) return false;
+            // 重建只移动本次被破坏的学生：若进入重建前所有学生都已落座，
+            // 重建完成后完整性等价于“本次被移除的学生全部重新安置”。
+            _initiallyAllSeated ??= _students.All(student => _classroom.GetStudentSeat(student) != null);
             StudentSeatPair[] original = SaveAssignment();
             int highestLevel = FirstViolatedLevel(_curViolations);
             if (highestLevel < 0) return false;
@@ -2112,7 +2175,7 @@ namespace ClassSeating.Services
             {
                 token.ThrowIfCancellationRequested();
                 if (sw.ElapsedMilliseconds >= deadlineMs) break;
-                List<Seat> empty = _classroom.GetActiveSeats().Where(seat => seat.Student == null).ToList();
+                List<Seat> empty = GetActiveSeatsCached().Where(seat => seat.Student == null).ToList();
                 if (!_hardAllowedSeats.TryGetValue(student.Id, out AllowedSeatDomain domain)) break;
                 List<Seat> candidates = empty.Where(seat => domain.Contains(SeatKey(seat))).ToList();
                 if (mode <= 1 && originalSeats.TryGetValue(student, out Seat source) && Chance(0.75))
@@ -2201,7 +2264,7 @@ namespace ClassSeating.Services
             }
 
             token.ThrowIfCancellationRequested();
-            bool complete = _students.All(student => _classroom.GetStudentSeat(student) != null);
+            bool complete = _initiallyAllSeated == true && placedInRebuild.Count == removed.Count;
             if (complete) _lnsRebuildCompleted++;
             if (!complete || sw.ElapsedMilliseconds >= deadlineMs)
             {
@@ -2235,7 +2298,7 @@ namespace ClassSeating.Services
             moves = [];
             if (root == null || placedInRebuild == null || placedInRebuild.Count == 0) return false;
             if (!_hardAllowedSeats.TryGetValue(root.Id, out AllowedSeatDomain rootDomain)) return false;
-            List<Seat> activeSeats = _classroom.GetActiveSeats();
+            List<Seat> activeSeats = GetActiveSeatsCached();
             Queue<Student> queue = new();
             queue.Enqueue(root);
             HashSet<Student> visited = [root];
@@ -2341,7 +2404,7 @@ namespace ClassSeating.Services
 
             List<Student> remaining = [.. _students];
             remaining.Sort(CompareStudents);
-            List<Seat> activeSeats = _classroom.GetActiveSeats();
+            List<Seat> activeSeats = GetActiveSeatsCached();
             Dictionary<Seat, Student> owner = [];
             Dictionary<Student, Seat> assigned = [];
             int processed = 0;
@@ -2449,7 +2512,7 @@ namespace ClassSeating.Services
             _classroom.ClearAllAssignments();
             _ruleEngine.InvalidateCache();
             LegacyGreedyInitialization();
-            List<Seat> empty = _classroom.GetActiveSeats().Where(seat => seat.Student == null).ToList();
+            List<Seat> empty = GetActiveSeatsCached().Where(seat => seat.Student == null).ToList();
             foreach (Student student in _students)
             {
                 if (_classroom.GetStudentSeat(student) != null) continue;
@@ -2469,7 +2532,7 @@ namespace ClassSeating.Services
         /// </summary>
         private void LegacyGreedyInitialization()
         {
-            List<Seat> availableSeats = [.. _classroom.GetActiveSeats()];
+            List<Seat> availableSeats = [.. GetActiveSeatsCached()];
             List<Student> unassigned = [.. _students];
 
             // === 阶段 1：固定位置 ===
@@ -2607,7 +2670,7 @@ namespace ClassSeating.Services
             Dictionary<string, AllowedSeatDomain> domains = [];
             HashSet<string> frontIds = [];
             HashSet<string> backIds = [];
-            List<Seat> activeSeats = _classroom.GetActiveSeats();
+            List<Seat> activeSeats = GetActiveSeatsCached();
             AllowedSeatDomain fullDomain = AllowedSeatDomain.CreateFull(activeSeats,
                 _classroom.Rows, _classroom.Columns);
             foreach (Student student in _students)

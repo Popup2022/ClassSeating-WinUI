@@ -163,6 +163,104 @@ namespace ClassSeating.WinUI.Services
             return false;
         }
 
+        /// <summary>
+        /// 与班级库页面一致的条目构建路径：合并收藏、最近打开与目录扫描结果。
+        /// 搜索词会传入每个目录的扫描，使超出单目录 300 条上限的旧文件也能按关键词命中。
+        /// </summary>
+        public static List<LibraryItem> BuildItems(List<string> favorites, List<string> recents,
+            List<string> folders, string search, CancellationToken token = default(CancellationToken))
+        {
+            List<LibraryItem> items = [];
+            Dictionary<string, LibraryItem> seen = new(StringComparer.OrdinalIgnoreCase);
+            List<string> favoriteList = favorites ?? [];
+            List<string> recentList = recents ?? [];
+            List<string> folderList = folders ?? [];
+
+            foreach (string path in favoriteList)
+            {
+                if (token.IsCancellationRequested) return items;
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                string key = NormalizePath(path);
+                if (seen.TryGetValue(key, out LibraryItem existing))
+                {
+                    existing.Favorite = true;
+                    continue;
+                }
+                LibraryItem item = ReadInfo(path, true, token);
+                if (!item.Exists) continue; // 收藏的文件已被删除则不显示（但不从持久化收藏列表移除）
+                item.Source = "收藏";
+                seen[key] = item;
+                items.Add(item);
+            }
+
+            foreach (string path in recentList)
+            {
+                if (token.IsCancellationRequested) return items;
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                string key = NormalizePath(path);
+                // 同一文件可能同时是收藏/最近打开/扫描目录文件；标记来源位而不是丢掉后续来源，
+                // 否则按“最近打开”或“扫描目录”过滤时会漏掉重叠文件。
+                if (seen.TryGetValue(key, out LibraryItem existing))
+                {
+                    existing.ListedAsRecent = true;
+                    continue;
+                }
+                LibraryItem item = ReadInfo(path, false, token);
+                if (!item.Exists) continue; // 最近打开的文件已被删除则不显示
+                item.Source = "最近打开";
+                item.ListedAsRecent = true;
+                seen[key] = item;
+                items.Add(item);
+            }
+
+            foreach (string folder in folderList)
+            {
+                if (token.IsCancellationRequested) return items;
+                List<LibraryItem> scanned = ScanFolder(
+                    folder, favoriteList, search, "目录 · " + FolderLabel(folder), token);
+                foreach (LibraryItem item in scanned)
+                {
+                    string key = NormalizePath(item.Path);
+                    if (seen.TryGetValue(key, out LibraryItem existing))
+                    {
+                        existing.ListedFromDirectory = true;
+                        if (existing.Favorite != item.Favorite) existing.Favorite = item.Favorite;
+                        continue;
+                    }
+                    item.ListedFromDirectory = true;
+                    seen[key] = item;
+                    items.Add(item);
+                }
+            }
+
+            items.Sort((LibraryItem a, LibraryItem b) =>
+            {
+                if (a.Favorite != b.Favorite) return a.Favorite ? -1 : 1;
+                if (!a.Exists != !b.Exists) return a.Exists ? -1 : 1;
+                return b.Modified.CompareTo(a.Modified);
+            });
+            return items;
+        }
+
+        private static string NormalizePath(string path)
+        {
+            try { return Path.GetFullPath(path); }
+            catch { return path; }
+        }
+
+        private static string FolderLabel(string folder)
+        {
+            try
+            {
+                DirectoryInfo info = new(folder);
+                return info.Name;
+            }
+            catch
+            {
+                return folder;
+            }
+        }
+
         public static bool Matches(LibraryItem item, string search)
         {
             if (string.IsNullOrEmpty(search)) return true;

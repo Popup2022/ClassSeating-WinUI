@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using ClassSeating.Models;
 using ClassSeating.WinUI.Helpers;
 using ClassSeating.WinUI.Services;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -28,6 +29,8 @@ namespace ClassSeating.WinUI.Pages
         private int _refreshGeneration;
         private int _filterSource;
         private string _pendingFocusPath;
+        private string _refreshSearch;
+        private DispatcherQueueTimer _searchDebounceTimer;
 
         private AutoSuggestBox _searchBox;
         private ComboBox _filterBox;
@@ -65,21 +68,35 @@ namespace ClassSeating.WinUI.Pages
         {
             string focus = _pendingFocusPath;
             if (string.IsNullOrEmpty(focus)) return;
+            string focusSearch = Path.GetFileNameWithoutExtension(focus);
+            if (string.IsNullOrEmpty(_searchBox.Text)) _searchBox.Text = focusSearch;
             ApplyFilter(focus);
-            if (SelectedItem == null)
+            bool refreshRunning = _refreshCts != null;
+            bool refreshUsesSearch = refreshRunning && string.Equals(
+                (_refreshSearch ?? "").Trim(), (_searchBox.Text ?? "").Trim(),
+                StringComparison.OrdinalIgnoreCase);
+            LibraryFocusAction action = LibraryFocusPolicy.Resolve(true, SelectedItem != null,
+                scanCompleted, refreshRunning, refreshUsesSearch);
+            switch (action)
             {
-                _searchBox.Text = "";
-                ApplyFilter(focus);
+                case LibraryFocusAction.ClearAndSelect:
+                    _pendingFocusPath = null;
+                    if (_listFiles.SelectedItem is ListViewItem row)
+                        _listFiles.ScrollIntoView(row);
+                    break;
+                case LibraryFocusAction.Refresh:
+                    // 保留待定位路径与搜索词，按当前搜索词重新扫描后再定位。
+                    _lblHint.Text = "正在刷新并定位…";
+                    _state.RaiseStatus("正在刷新并定位…");
+                    RefreshData();
+                    break;
+                case LibraryFocusAction.HintAndClear:
+                    _pendingFocusPath = null;
+                    string message = "未在班级库中找到：" + Path.GetFileName(focus);
+                    _lblHint.Text = message;
+                    _state.RaiseStatus(message);
+                    break;
             }
-            if (SelectedItem == null)
-            {
-                // 扫描仍在进行时保留待定位请求，等 RefreshAsync 完成后重试。
-                if (scanCompleted || _refreshCts == null) _pendingFocusPath = null;
-                return;
-            }
-            _pendingFocusPath = null;
-            if (_listFiles.SelectedItem is ListViewItem row)
-                _listFiles.ScrollIntoView(row);
         }
 
         /// <summary>重新扫描班级库（后台线程，可被后续刷新取消）。</summary>
@@ -308,24 +325,26 @@ namespace ClassSeating.WinUI.Pages
             _refreshCts = cts;
             int generation = ++_refreshGeneration;
             _btnRefresh.IsEnabled = false;
-            _lblHint.Text = "正在扫描班级库…";
+            _lblHint.Text = !string.IsNullOrEmpty(_pendingFocusPath) ? "正在刷新并定位…" : "正在扫描班级库…";
             string selectedPath = SelectedItem?.Path;
 
-            // 在 UI 线程快照设置，后台扫描期间不再访问设置对象。
+            // 在 UI 线程快照设置与搜索词，后台扫描期间不再访问 UI 或设置对象。
             List<string> favorites = _state.Settings.GetFavorites();
             List<string> recents = _state.Settings.GetRecentFiles();
             List<string> folders = CollectFolders();
+            string search = _searchBox.Text ?? "";
+            _refreshSearch = search;
 
             try
             {
                 List<LibraryItem> items = await Task.Run(
-                    () => BuildItems(favorites, recents, folders, cts.Token));
+                    () => ClassLibraryService.BuildItems(favorites, recents, folders, search, cts.Token));
                 if (cts.IsCancellationRequested || generation != _refreshGeneration) return;
                 _items = items;
-                if (!string.IsNullOrEmpty(_pendingFocusPath)) ApplyPendingFocus(true);
-                else ApplyFilter(selectedPath);
                 _lblHint.Text = "共 " + _items.Count + " 个文件 · 已扫描 " + folders.Count
                     + " 个目录（单层 *.seat）；收藏、最近打开、当前文件/自动保存/自动备份目录均已纳入。";
+                if (!string.IsNullOrEmpty(_pendingFocusPath)) ApplyPendingFocus(true);
+                else ApplyFilter(selectedPath);
             }
             catch (OperationCanceledException)
             {
@@ -340,6 +359,7 @@ namespace ClassSeating.WinUI.Pages
                 if (ReferenceEquals(_refreshCts, cts))
                 {
                     _refreshCts = null;
+                    _refreshSearch = null;
                     _btnRefresh.IsEnabled = true;
                 }
                 cts.Dispose();
@@ -378,78 +398,6 @@ namespace ClassSeating.WinUI.Pages
             return folders;
         }
 
-        private static List<LibraryItem> BuildItems(List<string> favorites, List<string> recents,
-            List<string> folders, CancellationToken token)
-        {
-            List<LibraryItem> items = [];
-            Dictionary<string, LibraryItem> seen = new(StringComparer.OrdinalIgnoreCase);
-
-            foreach (string path in favorites)
-            {
-                if (token.IsCancellationRequested) return items;
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                string key = NormalizePath(path);
-                if (seen.TryGetValue(key, out LibraryItem existing))
-                {
-                    existing.Favorite = true;
-                    continue;
-                }
-                LibraryItem item = ClassLibraryService.ReadInfo(path, true, token);
-                if (!item.Exists) continue; // 收藏的文件已被删除则不显示（但不从持久化收藏列表移除）
-                item.Source = "收藏";
-                seen[key] = item;
-                items.Add(item);
-            }
-
-            foreach (string path in recents)
-            {
-                if (token.IsCancellationRequested) return items;
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                string key = NormalizePath(path);
-                // 同一文件可能同时是收藏/最近打开/扫描目录文件；标记来源位而不是丢掉后续来源，
-                // 否则按“最近打开”或“扫描目录”过滤时会漏掉重叠文件。
-                if (seen.TryGetValue(key, out LibraryItem existing))
-                {
-                    existing.ListedAsRecent = true;
-                    continue;
-                }
-                LibraryItem item = ClassLibraryService.ReadInfo(path, false, token);
-                if (!item.Exists) continue; // 最近打开的文件已被删除则不显示
-                item.Source = "最近打开";
-                item.ListedAsRecent = true;
-                seen[key] = item;
-                items.Add(item);
-            }
-
-            foreach (string folder in folders)
-            {
-                if (token.IsCancellationRequested) return items;
-                List<LibraryItem> scanned = ClassLibraryService.ScanFolder(
-                    folder, favorites, "", "目录 · " + FolderLabel(folder), token);
-                foreach (LibraryItem item in scanned)
-                {
-                    string key = NormalizePath(item.Path);
-                    if (seen.TryGetValue(key, out LibraryItem existing))
-                    {
-                        existing.ListedFromDirectory = true;
-                        if (existing.Favorite != item.Favorite) existing.Favorite = item.Favorite;
-                        continue;
-                    }
-                    item.ListedFromDirectory = true;
-                    seen[key] = item;
-                    items.Add(item);
-                }
-            }
-
-            items.Sort((LibraryItem a, LibraryItem b) =>
-            {
-                if (a.Favorite != b.Favorite) return a.Favorite ? -1 : 1;
-                if (!a.Exists != !b.Exists) return a.Exists ? -1 : 1;
-                return b.Modified.CompareTo(a.Modified);
-            });
-            return items;
-        }
-
         private void BtnRefresh_Click(object sender, RoutedEventArgs e)
         {
             _state.RaiseStatus("正在刷新班级库…");
@@ -459,7 +407,27 @@ namespace ClassSeating.WinUI.Pages
         private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
         {
             if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
+            {
                 ApplyFilter(SelectedItem?.Path);
+                ScheduleSearchRefresh();
+            }
+        }
+
+        private void ScheduleSearchRefresh()
+        {
+            if (_searchDebounceTimer == null)
+            {
+                _searchDebounceTimer = DispatcherQueue.CreateTimer();
+                _searchDebounceTimer.Interval = TimeSpan.FromMilliseconds(300);
+                _searchDebounceTimer.IsRepeating = false;
+                _searchDebounceTimer.Tick += (timer, args) =>
+                {
+                    timer.Stop();
+                    RefreshData();
+                };
+            }
+            _searchDebounceTimer.Stop();
+            _searchDebounceTimer.Start();
         }
 
         private void FilterBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -791,19 +759,6 @@ namespace ClassSeating.WinUI.Pages
         {
             try { return Path.GetFullPath(path); }
             catch { return path; }
-        }
-
-        private static string FolderLabel(string folder)
-        {
-            try
-            {
-                DirectoryInfo info = new(folder);
-                return info.Name;
-            }
-            catch
-            {
-                return folder;
-            }
         }
     }
 }

@@ -253,7 +253,10 @@ internal static class Program
             Test("启动文件保留其他标签自动保存决策", StartupAutoSavePreservationDecision),
             Test("规则参数保存前校验", RuleParamValidation),
             Test("导入预览筛选截断与只读投影", ImportPreviewPresenterFiltersAndTruncates),
-            Test("可打印座位表停用学生与文件名清洗", PrintableHtmlKeepsInactiveOccupants)
+            Test("可打印座位表停用学生与文件名清洗", PrintableHtmlKeepsInactiveOccupants),
+            Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
+            Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
+            Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -5844,6 +5847,184 @@ internal static class Program
         List<LibraryItem> found = ClassLibraryService.ScanFolder(dir, null, "目标班级", "测试");
         Assert(found.Count == 1 && found[0].ClassName == "目标班级",
             "按名称搜索时目标文件排在第 301 位被漏掉，命中数：" + found.Count);
+
+        // UI 同款构建路径：BuildItems 必须把搜索词传入目录扫描，才能命中超出旧 300 上限的最旧文件。
+        List<LibraryItem> builtFound = ClassLibraryService.BuildItems(null, null, [dir], "目标班级");
+        Assert(builtFound.Count == 1 && builtFound[0].ClassName == "目标班级"
+            && builtFound[0].ListedFromDirectory,
+            "班级库 UI 构建路径按名称搜索未命中第 301 个旧文件，命中数：" + builtFound.Count);
+
+        // 空搜索仍限制为每个目录最多 300 条，按修改时间倒序，不包含更旧的目标文件。
+        List<LibraryItem> builtAll = ClassLibraryService.BuildItems(null, null, [dir], "");
+        Assert(builtAll.Count == 300, "空搜索应限制为 300 条，实际：" + builtAll.Count);
+        Assert(!builtAll.Any(item => item.ClassName == "目标班级"),
+            "空搜索不应越过 300 条上限加载最旧文件");
+        for (int i = 1; i < builtAll.Count; i++)
+            Assert(builtAll[i - 1].Modified >= builtAll[i].Modified,
+                "空搜索扫描结果未按修改时间倒序：第 " + (i - 1) + " 与 " + i + " 项");
+    }
+
+    private static void SolverEmptySeatScanAndActiveSeatCache()
+    {
+        // 两遍行优先扫描与旧列表实现的空座顺序、随机数消耗保持一致。
+        var room = new Classroom(3, 3);
+        room.Seats[0, 1].IsActive = false;
+        room.Seats[1, 2].IsActive = false;
+        Student a1 = Student("a", "甲");
+        Student a2 = Student("b", "乙");
+        room.Seats[0, 0].Student = a1;
+        room.Seats[2, 2].Student = a2;
+        List<Seat> expectedEmpties = room.GetActiveSeats().Where(seat => seat.Student == null).ToList();
+        var solver = new SeatingSolver(room, [a1, a2], []) { Seed = 424242 };
+        SetSolverField(solver, "_random", new Random(424242));
+        Random reference = new(424242);
+        for (int i = 0; i < 20; i++)
+        {
+            Seat picked = (Seat)InvokeSolver(solver, "GetRandomEmptySeat");
+            int expectedIndex = reference.Next(expectedEmpties.Count);
+            Assert(ReferenceEquals(picked, expectedEmpties[expectedIndex]),
+                "随机空座两遍扫描顺序/随机数消耗与列表实现不一致，第 " + i + " 次");
+        }
+
+        // 无空座时返回 null 且不推进随机数。
+        var fullRoom = new Classroom(1, 2);
+        Student f1 = Student("f1", "甲");
+        Student f2 = Student("f2", "乙");
+        fullRoom.Seats[0, 0].Student = f1;
+        fullRoom.Seats[0, 1].Student = f2;
+        var fullSolver = new SeatingSolver(fullRoom, [f1, f2], []) { Seed = 99 };
+        SetSolverField(fullSolver, "_random", new Random(99));
+        Seat none = (Seat)InvokeSolver(fullSolver, "GetRandomEmptySeat");
+        Assert(none == null, "满座教室仍返回空座");
+        Random actualRandom = (Random)GetSolverField(fullSolver, "_random");
+        Assert(actualRandom.Next(100000) == new Random(99).Next(100000),
+            "无空座时 GetRandomEmptySeat 不应消耗随机数");
+
+        // 60×60 稀疏大教室：固定种子可复现，求解结束后清空活动座位缓存。
+        static string RunSparse()
+        {
+            var big = new Classroom(60, 60);
+            List<Student> students = [];
+            for (int i = 0; i < 30; i++) students.Add(Student("b" + i, "学生" + i));
+            var rules = new List<SeatingRule>
+            {
+                new(RuleType.HeightSort, "身高")
+                {
+                    StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+                },
+                new(RuleType.FixedPosition, "固定")
+                {
+                    StudentSelector = StudentSelectorType.Individual, StudentIds = ["b0"],
+                    Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 0
+                }
+            };
+            rules[0].SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+            var sparseSolver = new SeatingSolver(big, students, rules) { Seed = 20261216, MaxSeconds = 2 };
+            SeatingResult result = sparseSolver.Solve();
+            Assert(result.IsSuccess && big.GetActiveSeats().Count(seat => seat.Student != null) == 30,
+                "60×60 稀疏实例未完整落座");
+            Assert(GetSolverField(sparseSolver, "_activeSeats") == null,
+                "求解结束后仍残留活动座位缓存");
+            return FlattenLayout(big);
+        }
+
+        string firstBig = RunSparse();
+        string secondBig = RunSparse();
+        Assert(firstBig == secondBig, "60×60 稀疏固定种子两次求解布局不一致");
+    }
+
+    private static void SolverDeterministicBoundaryAndStopReason()
+    {
+        Assert(SeatingSolver.DeterministicMaxStudents == 60 && SeatingSolver.DeterministicMaxRules == 20,
+            "确定性实例阈值常量被意外修改");
+        Assert(SeatingSolver.IsDeterministicInstance(59, 19)
+            && SeatingSolver.IsDeterministicInstance(60, 20)
+            && !SeatingSolver.IsDeterministicInstance(61, 20)
+            && !SeatingSolver.IsDeterministicInstance(60, 21),
+            "确定性实例学生/规则边界判断错误");
+
+        Assert(SeatingSolver.ResolveStopReason(SolveStopReason.Completed, 10000, 10, false, false)
+                == SolveStopReason.TimeLimit, "非确定性核心超时应记为 TimeLimit");
+        Assert(SeatingSolver.ResolveStopReason(SolveStopReason.Completed, 9999, 10, false, false)
+                == SolveStopReason.Completed, "非确定性核心未超时不应误报 TimeLimit");
+        Assert(SeatingSolver.ResolveStopReason(SolveStopReason.IterationLimit, 999999, 10, false, true)
+                == SolveStopReason.IterationLimit, "确定性核心不应因墙钟超过总限时误报 TimeLimit");
+        Assert(SeatingSolver.ResolveStopReason(SolveStopReason.Completed, 1, 10, true, true)
+                == SolveStopReason.TimeLimit, "已到达阶段截止应记为 TimeLimit");
+        Assert(SeatingSolver.ResolveStopReason(SolveStopReason.NoImprovement, 500, 0, false, false)
+                == SolveStopReason.NoImprovement, "不限时时应保留核心停止原因");
+        Assert(SeatingSolver.ResolveStopReason(SolveStopReason.TimeLimit, 500, 10, true, false)
+                == SolveStopReason.TimeLimit, "核心超时应保留 TimeLimit");
+
+        // 小规模确定性实例 MaxSeconds=1 不应因墙钟误报超时。
+        var smallRoom = new Classroom(2, 2);
+        List<Student> small = [Student("a", "甲"), Student("b", "乙"), Student("c", "丙"), Student("d", "丁")];
+        var smallRule = new SeatingRule(RuleType.HeightSort, "身高")
+        {
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        SeatingResult smallResult = new SeatingSolver(smallRoom, small, [smallRule])
+        { MaxSeconds = 1, Seed = 20261216 }.Solve();
+        Assert(smallResult.IsSuccess && smallResult.StopReason != SolveStopReason.TimeLimit,
+            "小规模确定性实例误报超时：" + smallResult.StopReason);
+
+        // 超过确定性阈值（61 人、21 条规则）时按限时搜索并报告 TimeLimit。
+        const int count = 61;
+        var bigRoom = new Classroom(9, 8);
+        List<Student> bigStudents = [];
+        for (int i = 0; i < count; i++) bigStudents.Add(Student("s" + i, "学生" + i));
+        var history = new List<SeatingSnapshot>();
+        for (int h = 0; h < 640; h++)
+        {
+            var snap = new SeatingSnapshot
+            {
+                Rows = bigRoom.Rows, Columns = bigRoom.Columns,
+                HasDeskmates = true, DeskmateGroups = bigRoom.DeskmateGroups
+            };
+            for (int i = 0; i < count; i++)
+                snap.Assignments.Add(Pair(bigStudents[i].Id, i / 8, i % 8));
+            history.Add(snap);
+        }
+        var bigRules = new List<SeatingRule>
+        {
+            new(RuleType.DeskmateRepeatLimit, "高成本历史评价")
+            {
+                HistoryCompareCount = history.Count, Priority = RulePriority.Medium
+            }
+        };
+        bigRules[0].SetParam(SeatingRule.ParamKeys.MinSatisfaction, 100);
+        while (bigRules.Count < 21)
+        {
+            bigRules.Add(new SeatingRule(RuleType.MustBeFrontRow, "前排" + bigRules.Count)
+            {
+                StudentSelector = StudentSelectorType.Individual, StudentIds = ["s0"],
+                Priority = RulePriority.Low
+            });
+        }
+        var bigSolver = new SeatingSolver(bigRoom, bigStudents, bigRules)
+        { MaxSeconds = 1, Seed = 12345 };
+        bigSolver.SetHistorySnapshots(history);
+        SeatingResult bigResult = bigSolver.Solve();
+        Assert(bigResult.StopReason == SolveStopReason.TimeLimit,
+            "超过确定性阈值的实例应报告 TimeLimit，实际：" + bigResult.StopReason);
+    }
+
+    private static void LibraryFocusPolicyStateMachine()
+    {
+        Assert(LibraryFocusPolicy.Resolve(false, true, true, true, true) == LibraryFocusAction.None,
+            "没有待定位请求时不应产生动作");
+        Assert(LibraryFocusPolicy.Resolve(true, true, false, false, false) == LibraryFocusAction.ClearAndSelect,
+            "已找到文件时应清除待定位并选中");
+        Assert(LibraryFocusPolicy.Resolve(true, false, false, false, false) == LibraryFocusAction.Refresh,
+            "未找到且当前无扫描时应保留待定位并触发刷新");
+        Assert(LibraryFocusPolicy.Resolve(true, false, false, true, false) == LibraryFocusAction.Refresh,
+            "正在进行的扫描未按当前搜索词执行时应重新刷新定位");
+        Assert(LibraryFocusPolicy.Resolve(true, false, false, true, true) == LibraryFocusAction.WaitForScan,
+            "已按当前搜索词扫描中应保留待定位等待完成");
+        Assert(LibraryFocusPolicy.Resolve(true, false, true, false, false) == LibraryFocusAction.HintAndClear,
+            "扫描完成仍未找到应提示并结束定位");
+        Assert(LibraryFocusPolicy.Resolve(true, false, true, true, true) == LibraryFocusAction.HintAndClear,
+            "扫描完成仍未找到（即使刷新标记仍在）应提示并结束定位");
     }
 
     private static void DiagnosisIgnoresDisabledCompositeChildren()
