@@ -317,6 +317,9 @@ namespace ClassSeating.WinUI.Helpers
 
         private static HashSet<string> CollectRuleStudentIds(SeatingRule rule, ClassGroup cls)
         {
+            // 按所在区域选择器的对象随当前座位动态变化，无法静态展开为全班名单做“确定冲突”证明；
+            // 运行期由 RuleEngine 按实际启用座位评价，求解器也不会把动态区域规则写入静态 Hard 允许域。
+            if (rule.StudentSelector == StudentSelectorType.ByArea) return [];
             RuleType type = rule.GetEffectiveType();
             bool hasIds = rule.StudentIds != null && rule.StudentIds.Count > 0;
             // 固定座位始终按显式名单；禁止座位仅在“指定学生”或旧版“所有学生+名单”时按名单，
@@ -628,7 +631,7 @@ namespace ClassSeating.WinUI.Helpers
                 if (rule.StudentSelector == StudentSelectorType.ByArea)
                 {
                     Seat seat = FindSeat(room, student.Id);
-                    if (seat == null) continue;
+                    if (seat == null || !seat.IsActive) continue;
                     if (!SeatingRule.TryParseAreaSelectorRows(rule.StudentSelectorValue,
                         room == null ? 0 : room.Rows, out int first, out int last)
                         || seat.Row < first || seat.Row > last) continue;

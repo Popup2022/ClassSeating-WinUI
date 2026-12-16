@@ -1892,8 +1892,9 @@ namespace ClassSeating.Services
             if (rule.SeatRange == SeatRangeType.RowList)
             {
                 HashSet<int> rows = [];
-                foreach (string part in (rule.SeatRangeValue ?? "").Split(','))
-                    if (int.TryParse(part.Trim(), out int row) && row >= 1 && row <= _classroom.Rows)
+                string normalizedRange = RuleInput.NormalizeRangeSyntax(rule.SeatRangeValue);
+                foreach (string part in normalizedRange.Split(','))
+                    if (RuleInput.TryParseInt(part, out int row) && row >= 1 && row <= _classroom.Rows)
                         rows.Add(row - 1);
                 List<int> orderedRows = [.. rows];
                 orderedRows.Sort();
@@ -1904,8 +1905,9 @@ namespace ClassSeating.Services
             if (rule.SeatRange == SeatRangeType.ColumnList)
             {
                 HashSet<int> columns = [];
-                foreach (string part in (rule.SeatRangeValue ?? "").Split(','))
-                    if (int.TryParse(part.Trim(), out int col) && col >= 1 && col <= _classroom.Columns)
+                string normalizedRange = RuleInput.NormalizeRangeSyntax(rule.SeatRangeValue);
+                foreach (string part in normalizedRange.Split(','))
+                    if (RuleInput.TryParseInt(part, out int col) && col >= 1 && col <= _classroom.Columns)
                         columns.Add(col - 1);
                 List<int> orderedColumns = [.. columns];
                 orderedColumns.Sort();
@@ -2039,6 +2041,7 @@ namespace ClassSeating.Services
                     StudentSeatPair previous = snapshot.GetStudentSeat(student.Id);
                     if (current == null || !current.IsActive || previous == null || previous.Row < backStart
                         || previous.Row < 0 || previous.Row >= rows) continue;
+                    if (snapshot.IsSeatInactive(previous.Row, previous.Column, _classroom.Columns)) continue;
                     checkedCount++;
                     if (current.Row < previous.Row) continue;
                     bad++;
@@ -2155,7 +2158,7 @@ namespace ClassSeating.Services
             foreach (Student student in GetMatchedStudents(rule))
             {
                 Seat current = GetStudentSeatCached(student);
-                if (current == null) continue;
+                if (current == null || !current.IsActive) continue;
                 considered++;
                 bool inTarget = seatRange
                     ? SeatingRule.IsSeatInRange(rule.SeatRange, rule.SeatRangeValue,
@@ -2168,6 +2171,7 @@ namespace ClassSeating.Services
                 {
                     StudentSeatPair previous = snapshot.GetStudentSeat(student.Id);
                     if (previous == null) break;
+                    if (snapshot.IsSeatInactive(previous.Row, previous.Column, _classroom.Columns)) break;
                     bool previousInTarget;
                     if (seatRange)
                     {

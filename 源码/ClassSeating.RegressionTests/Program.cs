@@ -263,7 +263,10 @@ internal static class Program
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
             Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents),
-            Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent)
+            Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent),
+            Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
+            Test("按区域选择器诊断不误报静态冲突", ByAreaDiagnosisAvoidsStaticConflict),
+            Test("历史补偿与连续诊断停用座位口径一致", HistoryIssueDescriptionMatchesInactiveSeatSemantics)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -6151,6 +6154,163 @@ internal static class Program
             && LayoutInputResolver.Resolve(3.5, 4) == 4
             && LayoutInputResolver.Resolve(0.0, 4) == 0,
             "有效数值应按既有四舍五入口径解析，不能被回退值覆盖");
+    }
+
+    private static void GroupLeaderRangeListNormalizesSyntax()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲"); a.Group = "一组"; a.IsLeader = true;
+        var b = Student("b", "乙"); b.Group = "二组";
+        var c = Student("c", "丙"); c.Group = "一组";
+        var d = Student("d", "丁"); d.Group = "二组";
+        List<Student> students = [a, b, c, d];
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[1, 0].Student = c;
+        room.Seats[1, 1].Student = d;
+
+        // 第一列一组有干部，第二列二组没有干部；多排/多列列表使用全角数字与全角逗号时
+        // 应与半角写法一样逐列划分区域并判为未满足，不能被解析成空区域而静默满足。
+        SeatingRule MakeLeaderRule(SeatRangeType range, string value)
+        {
+            var rule = new SeatingRule(RuleType.GroupLeaderRequired, "多区域干部-" + range)
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Hard,
+                SeatRange = range,
+                SeatRangeValue = value
+            };
+            rule.SetParam(SeatingRule.ParamKeys.N, 1);
+            return rule;
+        }
+
+        foreach ((SeatRangeType range, string fullWidth, string ascii) in new[]
+        {
+            (SeatRangeType.RowList, "１，２", "1,2"),
+            (SeatRangeType.ColumnList, "１，２", "1,2")
+        })
+        {
+            SeatingRule full = MakeLeaderRule(range, fullWidth);
+            SeatingRule half = MakeLeaderRule(range, ascii);
+            var engine = new RuleEngine(room, students, [full, half]);
+            Assert(!engine.EvaluateRule(full) && !engine.EvaluateRule(half),
+                "多区域干部规则应检出无干部区域：" + range);
+            Assert(engine.GetRulePenalty(full) > 0 && Math.Abs(engine.GetRulePenalty(full) - engine.GetRulePenalty(half)) < 1e-9,
+                "全角多区域输入与半角写法的评分不一致：" + range);
+            RuleAnalysis analysis = engine.AnalyzeRule(full);
+            Assert(analysis.IsScored && !analysis.IsSatisfied && analysis.Deviation > 0
+                && analysis.Seats.Count > 0,
+                "全角多区域干部规则的违规定位缺失：" + range);
+        }
+    }
+
+    private static void ByAreaDiagnosisAvoidsStaticConflict()
+    {
+        // 动态区域硬规则本身可行（求解器已通过），诊断不得按“作用于全班”误报确定冲突或容量不足。
+        var room = new Classroom(3, 1);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[2, 0].Student = b;
+        var rule = new SeatingRule(RuleType.MustInSeatRange, "前两排学生坐第一排")
+        {
+            Id = "byarea-diagnosis",
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "前2排",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        var solver = new SeatingSolver(room, [a, b], [rule])
+        {
+            Strength = SolveStrength.Low,
+            MaxSeconds = 1,
+            Seed = 20261126
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess, "动态ByArea硬规则应可求解：" + result.Message);
+        var cls = new ClassGroup { Classroom = room };
+        cls.Students.AddRange([a, b]);
+        cls.Rules.Add(rule);
+        List<string> diagnosis = SeatingDiagnosis.Build(result, cls, false);
+        Assert(!diagnosis.Any(message => message.StartsWith("确定无法同时满足")
+                || message.Contains("有效座位只有")),
+            "动态ByArea硬规则被诊断误报为确定冲突：" + string.Join(" | ", diagnosis));
+
+        // 停用座位上的学生不参与按区域选择器的正反关系判定，诊断不得据此误报互相矛盾。
+        var paused = new Classroom(1, 2);
+        var p = Student("p", "丙");
+        var q = Student("q", "丁");
+        paused.Seats[0, 0].Student = p;
+        paused.Seats[0, 1].Student = q;
+        paused.Seats[0, 1].IsActive = false;
+        var sameRow = new SeatingRule(RuleType.SameRowRequired, "区域同排")
+        {
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "前1排",
+            Priority = RulePriority.Hard
+        };
+        var forbidRow = new SeatingRule(RuleType.SameRowForbidden, "区域禁同排")
+        {
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "前1排",
+            Priority = RulePriority.Hard
+        };
+        var pausedCls = new ClassGroup { Classroom = paused };
+        pausedCls.Students.AddRange([p, q]);
+        pausedCls.Rules.AddRange([sameRow, forbidRow]);
+        List<string> pausedDiagnosis = SeatingDiagnosis.Build(new SeatingResult(), pausedCls, false);
+        Assert(!pausedDiagnosis.Any(message => message.Contains("互相矛盾")),
+            "停用座位学生被诊断计入按区域正反矛盾：" + string.Join(" | ", pausedDiagnosis));
+    }
+
+    private static void HistoryIssueDescriptionMatchesInactiveSeatSemantics()
+    {
+        var room = new Classroom(2, 1);
+        var a = Student("a", "甲");
+        room.Seats[1, 0].Student = a;
+        var snap = new SeatingSnapshot
+        {
+            Id = "history-inactive-seat",
+            Name = "历史停用后排",
+            Rows = 2,
+            Columns = 1,
+            InactiveSeats = [1]
+        };
+        snap.Assignments.Add(Pair("a", 1, 0));
+
+        var compensation = new SeatingRule(RuleType.RowCompensation, "后排补偿")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Medium,
+            HistoryCompareCount = 1
+        };
+        compensation.SetParam(SeatingRule.ParamKeys.N, 1);
+        var consecutive = new SeatingRule(RuleType.NotConsecutiveInSeatRange, "范围连续")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Medium,
+            SeatRange = SeatRangeType.BackRows,
+            SeatRangeValue = "1"
+        };
+        consecutive.SetParam(SeatingRule.ParamKeys.Count, 1);
+
+        var engine = new RuleEngine(room, [a], [compensation, consecutive]);
+        engine.SetHistorySnapshots([snap]);
+        Assert(engine.EvaluateRule(compensation) && engine.EvaluateRule(consecutive),
+            "历史停用座位上的记录不应触发补偿或连续违规");
+        RuleAnalysis compAnalysis = engine.AnalyzeRule(compensation);
+        Assert(compAnalysis.IsSatisfied && compAnalysis.EvaluatedCount == 0
+            && compAnalysis.IssueCount == 0 && compAnalysis.Seats.Count == 0,
+            "后排补偿诊断仍把历史停用座位计入违规：evaluated=" + compAnalysis.EvaluatedCount
+            + " issue=" + compAnalysis.IssueCount + " seats=" + compAnalysis.Seats.Count);
+        RuleAnalysis consecAnalysis = engine.AnalyzeRule(consecutive);
+        Assert(consecAnalysis.IsSatisfied && consecAnalysis.EvaluatedCount == 1
+            && consecAnalysis.IssueCount == 0 && consecAnalysis.Seats.Count == 0,
+            "范围连续诊断仍把历史停用座位计入违规：evaluated=" + consecAnalysis.EvaluatedCount
+            + " issue=" + consecAnalysis.IssueCount + " seats=" + consecAnalysis.Seats.Count);
     }
 
     private static int ProfileStudentList()
