@@ -62,6 +62,19 @@ namespace ClassSeating.WinUI.Helpers
             if (rows == null) return plan;
 
             List<Student> current = existing ?? [];
+            Dictionary<string, Student> numberIndex = new(current.Count, StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, Student> nameIndex = new(current.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (Student s in current)
+            {
+                if (s == null) continue;
+                // 与旧逐行线性查找保持同一口径：去首尾空白、忽略大小写、同名/同学号取名单中第一个。
+                string existingNumber = (s.StudentNumber ?? "").Trim();
+                if (existingNumber.Length > 0 && !numberIndex.ContainsKey(existingNumber))
+                    numberIndex[existingNumber] = s;
+                string existingName = (s.Name ?? "").Trim();
+                if (!nameIndex.ContainsKey(existingName))
+                    nameIndex[existingName] = s;
+            }
             HashSet<string> batchNumbers = new(StringComparer.OrdinalIgnoreCase);
             HashSet<string> batchNames = new(StringComparer.OrdinalIgnoreCase);
             HashSet<string> overwrittenIds = [];
@@ -83,8 +96,10 @@ namespace ClassSeating.WinUI.Helpers
                 Student draft = row.Student;
                 string name = (draft.Name ?? "").Trim();
                 string number = (draft.StudentNumber ?? "").Trim();
-                Student numberMatch = string.IsNullOrEmpty(number) ? null : FindByNumber(current, number);
-                Student nameMatch = FindByName(current, name);
+                Student numberMatch = null;
+                if (!string.IsNullOrEmpty(number) && numberIndex.TryGetValue(number, out Student matchedNumber))
+                    numberMatch = matchedNumber;
+                Student nameMatch = nameIndex.TryGetValue(name, out Student matchedName) ? matchedName : null;
                 bool numberInBatch = !string.IsNullOrEmpty(number) && batchNumbers.Contains(number);
                 bool nameInBatch = !string.IsNullOrEmpty(name) && batchNames.Contains(name);
 
@@ -131,7 +146,7 @@ namespace ClassSeating.WinUI.Helpers
                     else if (strategy == ImportConflictStrategy.Rename)
                     {
                         action.Kind = 1;
-                        action.FinalName = MakeUniqueName(current, batchNames, name);
+                        action.FinalName = MakeUniqueName(nameIndex, batchNames, name);
                         action.Status = "追加并改名：" + action.FinalName;
                     }
                     else
@@ -163,6 +178,10 @@ namespace ClassSeating.WinUI.Helpers
         public static void Apply(StudentImportPlan plan, List<Student> students)
         {
             if (plan == null || students == null) return;
+            // 覆盖定位索引延迟到第一次覆盖动作再构建：引用集合命中常见路径；
+            // 仅当目标不是当前列表引用时才按需建立 Id 索引，新增动作会同步登记。
+            HashSet<Student> liveRefs = null;
+            Dictionary<string, Student> idIndex = null;
             foreach (ImportAction action in plan.Actions)
             {
                 if (action.Kind == 1 && action.Row != null && action.Row.Student != null)
@@ -170,14 +189,41 @@ namespace ClassSeating.WinUI.Helpers
                     Student student = action.Row.Student;
                     if (!string.IsNullOrEmpty(action.FinalName)) student.Name = action.FinalName;
                     students.Add(student);
+                    if (liveRefs != null)
+                    {
+                        liveRefs.Add(student);
+                        if (idIndex != null) AddIdIndexEntry(idIndex, student);
+                    }
                 }
                 else if (action.Kind == 2 && action.Target != null && action.Row != null)
                 {
                     Student draft = action.Row.Student;
                     if (draft == null) continue;
+                    if (liveRefs == null)
+                    {
+                        liveRefs = new HashSet<Student>(students.Count, ReferenceEqualityComparer.Instance);
+                        foreach (Student live in students)
+                            if (live != null) liveRefs.Add(live);
+                    }
                     // 计划生成后若发生撤销/重做，students 中已是同 Id 的活对象；
                     // 只在当前列表中解析覆盖目标，目标已不存在时不改脱钩旧对象。
-                    Student target = ResolveLiveTarget(students, action.Target);
+                    Student target = null;
+                    if (liveRefs.Contains(action.Target))
+                    {
+                        target = action.Target;
+                    }
+                    else if (!string.IsNullOrEmpty(action.Target.Id))
+                    {
+                        if (idIndex == null)
+                        {
+                            idIndex = new Dictionary<string, Student>(
+                                Math.Min(students.Count, 1024), StringComparer.Ordinal);
+                            foreach (Student live in students)
+                                AddIdIndexEntry(idIndex, live);
+                        }
+                        // 值为 null 表示同 Id 出现多次，无法唯一确定覆盖对象，与旧扫描一致跳过。
+                        if (idIndex.TryGetValue(action.Target.Id, out Student match)) target = match;
+                    }
                     if (target == null) continue;
                     if (!string.IsNullOrEmpty(action.FinalName)) draft.Name = action.FinalName;
                     StudentFieldCopier.CopyEditableFields(draft, target, action.Row.Provided);
@@ -185,49 +231,28 @@ namespace ClassSeating.WinUI.Helpers
             }
         }
 
-        private static Student ResolveLiveTarget(List<Student> students, Student target)
+        private static void AddIdIndexEntry(Dictionary<string, Student> idIndex, Student student)
         {
-            foreach (Student student in students)
-                if (ReferenceEquals(student, target)) return target;
-            if (string.IsNullOrEmpty(target.Id)) return null;
-            Student match = null;
-            foreach (Student student in students)
+            if (student == null) return;
+            string id = student.Id;
+            if (string.IsNullOrEmpty(id)) return;
+            if (idIndex.TryGetValue(id, out Student existing))
             {
-                if (student == null || !string.Equals(student.Id, target.Id, StringComparison.Ordinal)) continue;
-                if (match != null) return null; // 重复 Id 无法唯一确定覆盖对象，宁可跳过
-                match = student;
+                if (existing != null) idIndex[id] = null;
             }
-            return match;
+            else
+            {
+                idIndex[id] = student;
+            }
         }
 
-        private static Student FindByNumber(List<Student> students, string number)
-        {
-            foreach (Student s in students)
-            {
-                if (s != null && string.Equals((s.StudentNumber ?? "").Trim(), number,
-                    StringComparison.OrdinalIgnoreCase))
-                    return s;
-            }
-            return null;
-        }
-
-        private static Student FindByName(List<Student> students, string name)
-        {
-            foreach (Student s in students)
-            {
-                if (s != null && string.Equals((s.Name ?? "").Trim(), name,
-                    StringComparison.OrdinalIgnoreCase))
-                    return s;
-            }
-            return null;
-        }
-
-        private static string MakeUniqueName(List<Student> students, HashSet<string> batch, string baseName)
+        private static string MakeUniqueName(Dictionary<string, Student> nameIndex,
+            HashSet<string> batch, string baseName)
         {
             for (int i = 2; i < 1000; i++)
             {
                 string candidate = baseName + "(" + i + ")";
-                if (FindByName(students, candidate) == null && !batch.Contains(candidate)) return candidate;
+                if (!nameIndex.ContainsKey(candidate) && !batch.Contains(candidate)) return candidate;
             }
             return baseName + "(" + Guid.NewGuid().ToString("N")[..4] + ")";
         }

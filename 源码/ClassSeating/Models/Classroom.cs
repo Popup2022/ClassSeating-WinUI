@@ -159,6 +159,34 @@ namespace ClassSeating.Models
         }
 
         /// <summary>
+        /// 单次全表扫描统计座位使用情况：有效座位数、已入座人数、有效座位上的已入座人数。
+        /// 供状态栏/导航栏/统计/教室摘要共用，避免同一刷新流程重复扫描整张座位表。
+        /// </summary>
+        public void GetSeatUsage(out int activeSeats, out int seatedStudents, out int occupiedActiveSeats)
+        {
+            int active = 0;
+            int seated = 0;
+            int occupiedActive = 0;
+            for (int r = 0; r < Rows; r++)
+            {
+                for (int c = 0; c < Columns; c++)
+                {
+                    Seat seat = Seats[r, c];
+                    bool isActive = seat.IsActive;
+                    if (isActive) active++;
+                    if (seat.Student != null)
+                    {
+                        seated++;
+                        if (isActive) occupiedActive++;
+                    }
+                }
+            }
+            activeSeats = active;
+            seatedStudents = seated;
+            occupiedActiveSeats = occupiedActive;
+        }
+
+        /// <summary>
         /// 获取所有有效座位列表
         /// </summary>
         public List<Seat> GetActiveSeats()

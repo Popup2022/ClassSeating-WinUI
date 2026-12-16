@@ -195,21 +195,7 @@ namespace ClassSeating.WinUI.Pages
             List<Student> students = _state.Class.Students;
 
             // ---------- 基础计数 ----------
-            int seated = 0;
-            int occupiedActive = 0;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Seat seat = room.Seats[r, c];
-                    if (seat.Student != null)
-                    {
-                        seated++;
-                        if (seat.IsActive) occupiedActive++;
-                    }
-                }
-            }
-            int activeSeats = room.GetActiveSeatCount();
+            room.GetSeatUsage(out int activeSeats, out int seated, out int occupiedActive);
             int empty = Math.Max(0, activeSeats - occupiedActive);
 
             LblStudents.Text = students.Count.ToString();

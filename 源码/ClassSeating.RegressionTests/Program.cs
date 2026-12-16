@@ -28,6 +28,8 @@ internal static class Program
             return SeatingBenchmark.RunUiScaleProfileCli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-student-list", StringComparison.OrdinalIgnoreCase))
             return ProfileStudentList();
+        if (args.Length > 0 && string.Equals(args[0], "--profile-scale-3600", StringComparison.OrdinalIgnoreCase))
+            return SeatingBenchmark.RunScaleProfileCli();
         Directory.CreateDirectory(TempRoot);
         string filter = args.Length > 0 ? args[0] : null;
         var tests = new List<KeyValuePair<string, Action>>
@@ -199,6 +201,7 @@ internal static class Program
             Test("学生分组排序与全角学号自然比较", StudentGroupSortAndUnicodeNumberCompare),
             Test("学生字段部分覆盖保留未提供项", StudentFieldPartialOverwrite),
             Test("导入冲突策略跳过覆盖改名", StudentImportPlannerStrategies),
+            Test("导入索引定位与座位占用统计口径", ImportIndexAndSeatUsageConsistent),
             Test("日志超限保留末尾完整行", CrashLogTrimKeepsRecentLines),
             Test("规则组子规则全部停用视为不参与", CompositeAllChildrenDisabledIsInactive),
             Test("禁止座位排除选择器语义一致", NotFixedPositionAllExceptConsistent),
@@ -7069,6 +7072,83 @@ internal static class Program
             "按姓名覆盖时空白学号/小组不应清空原值");
         Assert(existing[2].Name == "王五" && existing[2].Group == "一组",
             "覆盖策略新增学生内容错误");
+    }
+
+    private static void ImportIndexAndSeatUsageConsistent()
+    {
+        var first = new Student(" 张三 ") { Id = "a", StudentNumber = " 1001 " };
+        var second = new Student("张三") { Id = "b", StudentNumber = "1001" };
+        var taken = new Student("张三(2)") { Id = "c", StudentNumber = "1002" };
+        List<Student> existing = [first, second, taken];
+        List<StudentImportRow> rows = StudentImportParser.ParseText(
+            "姓名,学号\n张三,3001\n张三,3002\n");
+        StudentImportPlan rename = StudentImportPlanner.Build(rows, existing, ImportConflictStrategy.Rename);
+        Assert(rename.AddedCount == 2 && rename.Actions[0].FinalName == "张三(3)"
+            && rename.Actions[1].FinalName == "张三(4)",
+            "索引改名未沿用去空白/忽略大小写与已有唯一名判断：" + string.Join("/", rename.Actions.Select(a => a.FinalName)));
+
+        List<StudentImportRow> overwriteRows = StudentImportParser.ParseText(
+            "姓名,学号,身高\n张三,1001,188\n");
+        StudentImportPlan overwrite = StudentImportPlanner.Build(overwriteRows, existing,
+            ImportConflictStrategy.Overwrite);
+        Assert(overwrite.OverwrittenCount == 1 && ReferenceEquals(overwrite.Actions[0].Target, first),
+            "索引匹配应取名单中第一个去空白/忽略大小写命中的学生");
+        StudentImportPlanner.Apply(overwrite, existing);
+        Assert(first.Height == 188 && second.Height != 188 && taken.Height != 188,
+            "覆盖应用写入了非首个匹配学生");
+
+        // 先新增同 Id 学生再覆盖：Apply 的活对象索引必须同步登记新增项。
+        var oldTarget = new Student("目标") { Id = "z", StudentNumber = "9001", Height = 160 };
+        List<StudentImportRow> liveRows = StudentImportParser.ParseText(
+            "姓名,学号,身高\n目标,9001,177\n");
+        StudentImportPlan livePlan = StudentImportPlanner.Build(liveRows, [oldTarget],
+            ImportConflictStrategy.Overwrite);
+        StudentImportPlan mixedPlan = new() { Strategy = ImportConflictStrategy.Overwrite };
+        mixedPlan.Actions.Add(new ImportAction
+        {
+            Kind = 1,
+            FinalName = "新目标",
+            Row = new StudentImportRow
+            {
+                Student = new Student("新目标") { Id = "z", StudentNumber = "9001", Height = 150 },
+                Provided = StudentImportFields.Name | StudentImportFields.StudentNumber | StudentImportFields.Height
+            }
+        });
+        mixedPlan.Actions.Add(livePlan.Actions[0]);
+        Student added = mixedPlan.Actions[0].Row.Student;
+        List<Student> live = [];
+        StudentImportPlanner.Apply(mixedPlan, live);
+        Assert(live.Count == 1 && ReferenceEquals(live[0], added) && added.Height == 177,
+            "覆盖前的同 Id 新增学生应在活对象索引中可被覆盖命中");
+
+        // 重复 Id 无法唯一确定目标时必须跳过；目标引用仍在列表时则直接命中引用。
+        var duplicateTarget = new Student("重复") { Id = "d", StudentNumber = "D1", Height = 160 };
+        List<StudentImportRow> dupRows = StudentImportParser.ParseText(
+            "姓名,学号,身高\n重复,D1,181\n");
+        StudentImportPlan dupPlan = StudentImportPlanner.Build(dupRows, [duplicateTarget],
+            ImportConflictStrategy.Overwrite);
+        var liveDup1 = new Student("重复") { Id = "d", Height = 160 };
+        var liveDup2 = new Student("重复2") { Id = "d", Height = 160 };
+        List<Student> ambiguous = [liveDup1, liveDup2];
+        StudentImportPlanner.Apply(dupPlan, ambiguous);
+        Assert(liveDup1.Height == 160 && liveDup2.Height == 160,
+            "重复 Id 无法唯一确定覆盖目标时应跳过");
+        List<Student> referenced = [duplicateTarget, liveDup2];
+        StudentImportPlanner.Apply(dupPlan, referenced);
+        Assert(duplicateTarget.Height == 181 && liveDup2.Height == 160,
+            "目标引用仍在当前列表时应直接命中引用");
+
+        Classroom room = new(2, 2);
+        Student seatedActive = new("甲") { Id = "1" };
+        Student seatedInactive = new("乙") { Id = "2" };
+        room.Seats[0, 0].Student = seatedActive;
+        room.Seats[1, 1].Student = seatedInactive;
+        room.Seats[0, 1].IsActive = false;
+        room.Seats[1, 1].IsActive = false;
+        room.GetSeatUsage(out int activeSeats, out int seatedStudents, out int occupiedActiveSeats);
+        Assert(activeSeats == 2 && activeSeats == room.GetActiveSeatCount()
+            && seatedStudents == 2 && occupiedActiveSeats == 1,
+            "座位占用统计口径与逐项扫描不一致：" + activeSeats + "/" + seatedStudents + "/" + occupiedActiveSeats);
     }
 
     private static void CrashLogTrimKeepsRecentLines()

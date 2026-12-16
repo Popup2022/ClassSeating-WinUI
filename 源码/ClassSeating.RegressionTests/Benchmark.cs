@@ -397,6 +397,264 @@ internal static class SeatingBenchmark
         return 0;
     }
 
+    /// <summary>
+    /// 60×60（3600 学生）大班级性能与内存热点对比实测（不启动 WinUI 窗口）：
+    /// 学生导入计划索引/应用定位、规则评价重复分配/名单全表扫描、座位状态刷新重复全表扫描。
+    /// </summary>
+    public static int RunScaleProfileCli()
+    {
+        const int Rows = 60, Cols = 60, Count = 3600;
+
+        static (Classroom Room, List<Student> Students) CreateFullRoom()
+        {
+            Classroom room = new(Rows, Cols);
+            List<Student> students = new(Count);
+            for (int i = 0; i < Count; i++)
+            {
+                Student s = new("学生" + i)
+                {
+                    Id = "s" + i,
+                    StudentNumber = i.ToString("0000"),
+                    Group = "第" + (i % 8) + "组"
+                };
+                s.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+                s.Height = 150 + i % 40;
+                s.Grade = 60 + i % 35;
+                s.Vision = 4.0 + (i % 9) * 0.1;
+                room.Seats[i / Cols, i % Cols].Student = s;
+                students.Add(s);
+            }
+            return (room, students);
+        }
+
+        static List<StudentImportRow> MakeImportRows(int count, string namePrefix, string numberPrefix)
+        {
+            List<StudentImportRow> rows = new(count);
+            for (int i = 0; i < count; i++)
+            {
+                Student draft = new(namePrefix + i)
+                {
+                    Id = "imp-" + numberPrefix + i,
+                    StudentNumber = numberPrefix + i
+                };
+                rows.Add(new StudentImportRow
+                {
+                    LineNumber = i + 2,
+                    Student = draft,
+                    Provided = StudentImportFields.All
+                });
+            }
+            return rows;
+        }
+
+        static (double Ms, double AllocKB) Measure(Action action, int iterations)
+        {
+            long allocatedBefore = GC.GetTotalAllocatedBytes(true);
+            Stopwatch sw = Stopwatch.StartNew();
+            for (int i = 0; i < iterations; i++) action();
+            sw.Stop();
+            long allocated = GC.GetTotalAllocatedBytes(true) - allocatedBefore;
+            return (sw.Elapsed.TotalMilliseconds / Math.Max(1, iterations),
+                allocated / 1024.0 / Math.Max(1, iterations));
+        }
+
+        Console.WriteLine("=== 60×60 大班级（3600 学生）性能与内存热点对比实测 ===");
+        Console.WriteLine("-- 学生导入计划（现有 3600 人 × 导入 3600 行）--");
+        List<Student> existing = new(Count);
+        for (int i = 0; i < Count; i++)
+        {
+            existing.Add(new Student("学生" + i)
+            {
+                Id = "s" + i,
+                StudentNumber = i.ToString("0000"),
+                Group = "第" + (i % 8) + "组"
+            });
+        }
+        // 预热 JIT（小样本）。
+        StudentImportPlanner.Build(MakeImportRows(16, "预热", "W"), existing, ImportConflictStrategy.Skip);
+
+        List<StudentImportRow> uniqueRows = MakeImportRows(Count, "新同学", "N");
+        var uniquePlanMeasure = Measure(() =>
+        {
+            StudentImportPlan p = StudentImportPlanner.Build(uniqueRows, existing, ImportConflictStrategy.Skip);
+            GC.KeepAlive(p);
+        }, 3);
+        Console.WriteLine("新增名单 Build（无冲突，Skip）：耗时=" + uniquePlanMeasure.Ms.ToString("0.0")
+            + " ms/次，分配=" + uniquePlanMeasure.AllocKB.ToString("0.0") + " KB/次");
+
+        List<StudentImportRow> renameRows = MakeImportRows(Count, "学生", "R");
+        var renameMeasure = Measure(() =>
+        {
+            StudentImportPlan p = StudentImportPlanner.Build(renameRows, existing, ImportConflictStrategy.Rename);
+            GC.KeepAlive(p);
+        }, 2);
+        Console.WriteLine("同名改名 Build（3600 行均重名，Rename）：耗时=" + renameMeasure.Ms.ToString("0.0")
+            + " ms/次，分配=" + renameMeasure.AllocKB.ToString("0.0") + " KB/次");
+
+        List<StudentImportRow> overwriteRows = MakeImportRows(Count, "覆盖", "O");
+        for (int i = 0; i < overwriteRows.Count; i++)
+            overwriteRows[i].Student.StudentNumber = i.ToString("0000");
+        StudentImportPlan overwritePlan = StudentImportPlanner.Build(overwriteRows, existing, ImportConflictStrategy.Overwrite);
+        StudentImportPlanner.Apply(overwritePlan, existing); // 预热
+        var applyMeasure = Measure(() => StudentImportPlanner.Apply(overwritePlan, existing), 3);
+        Console.WriteLine("覆盖应用 Apply（3600 个覆盖动作，目标均在名单内）：耗时=" + applyMeasure.Ms.ToString("0.00")
+            + " ms/次，分配=" + applyMeasure.AllocKB.ToString("0.0") + " KB/次");
+
+        Console.WriteLine("-- 规则评价（60×60 满座，3600 学生）--");
+        var fullA = CreateFullRoom();
+        SeatingRule genderMix = new(RuleType.GenderMix, "男女搭配")
+        {
+            Id = "scale-gender-mix", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        genderMix.SetParam(SeatingRule.ParamKeys.Ratio, "1");
+        SeatingRule deskHeight = new(RuleType.DeskmateHeightLimit, "同桌身高差")
+        {
+            Id = "scale-desk-height", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+        };
+        deskHeight.SetParam(SeatingRule.ParamKeys.N, "12");
+        SeatingRule deskGrade = new(RuleType.DeskmateGradeBalance, "同桌成绩互补")
+        {
+            Id = "scale-desk-grade", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+        };
+        deskGrade.SetParam(SeatingRule.ParamKeys.N, "18");
+        SeatingRule occlusion = new(RuleType.AvoidOcclusion, "避免遮挡")
+        {
+            Id = "scale-occlusion", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        occlusion.SetParam(SeatingRule.ParamKeys.MaxHeightGap, "10");
+        List<SeatingRule> spatialRules = [genderMix, deskHeight, deskGrade, occlusion];
+        RuleEngine spatialEngine = new(fullA.Room, fullA.Students, spatialRules);
+        spatialEngine.EvaluateAllRules(out _, out _, out _, out _, out _); // 预热
+        var spatialMeasure = Measure(() =>
+        {
+            spatialEngine.InvalidateCache();
+            spatialEngine.EvaluateAllRules(out _, out _, out _, out _, out _);
+        }, 80);
+        Console.WriteLine("空间类规则全量评价（男女搭配+同桌身高/成绩+避免遮挡）：耗时="
+            + spatialMeasure.Ms.ToString("0.00") + " ms/次，分配="
+            + spatialMeasure.AllocKB.ToString("0.0") + " KB/次");
+
+        List<string> allIds = new(Count);
+        foreach (Student s in fullA.Students) allIds.Add(s.Id);
+        SeatingRule individualRule = new(RuleType.MustInSeatRange, "指定3600人")
+        {
+            Id = "scale-individual-3600",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = allIds,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = Rows.ToString(),
+            Priority = RulePriority.Medium
+        };
+        individualRule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+        RuleEngine individualEngine = new(fullA.Room, fullA.Students, [individualRule]);
+        individualEngine.EvaluateAllRules(out _, out _, out _, out _, out _);
+        var individualMeasure = Measure(() =>
+        {
+            individualEngine.InvalidateCache();
+            individualEngine.EvaluateAllRules(out _, out _, out _, out _, out _);
+        }, 3);
+        Console.WriteLine("指定名单规则评价（Individual 3600 人）：耗时="
+            + individualMeasure.Ms.ToString("0.00") + " ms/次，分配="
+            + individualMeasure.AllocKB.ToString("0.0") + " KB/次");
+
+        SeatingRule fixedRule = new(RuleType.FixedPosition, "固定3600人")
+        {
+            Id = "scale-fixed-3600",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = allIds,
+            Priority = RulePriority.Hard
+        };
+        fixedRule.SetParam(SeatingRule.ParamKeys.Row, "0");
+        fixedRule.SetParam(SeatingRule.ParamKeys.Column, "0");
+        RuleEngine fixedEngine = new(fullA.Room, fullA.Students, [fixedRule]);
+        fixedEngine.EvaluateAllRules(out _, out _, out _, out _, out _);
+        var fixedMeasure = Measure(() =>
+        {
+            fixedEngine.InvalidateCache();
+            fixedEngine.EvaluateAllRules(out _, out _, out _, out _, out _);
+        }, 3);
+        Console.WriteLine("指定名单取学生（FixedPosition 3600 个 StudentIds）：耗时="
+            + fixedMeasure.Ms.ToString("0.00") + " ms/次，分配="
+            + fixedMeasure.AllocKB.ToString("0.0") + " KB/次");
+
+        Console.WriteLine("-- 座位状态/人数刷新（60×60=3600 格全表扫描）--");
+        static int OldMainRefresh(Classroom room)
+        {
+            int seated = 0;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null) seated++;
+            int active = room.GetActiveSeatCount();
+            int active2 = room.GetActiveSeatCount();
+            int seated2 = 0;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null) seated2++;
+            return seated + active + active2 + seated2;
+        }
+        static int NewMainRefresh(Classroom room)
+        {
+            room.GetSeatUsage(out int active, out int seated, out _);
+            return seated + active;
+        }
+        static int OldStatsRefresh(Classroom room)
+        {
+            int seated = 0, occupied = 0;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    Seat seat = room.Seats[r, c];
+                    if (seat.Student != null)
+                    {
+                        seated++;
+                        if (seat.IsActive) occupied++;
+                    }
+                }
+            int active = room.GetActiveSeatCount();
+            return seated + occupied + active;
+        }
+        static int NewStatsRefresh(Classroom room)
+        {
+            room.GetSeatUsage(out int active, out int seated, out int occupied);
+            return seated + occupied + active;
+        }
+        static int OldClassroomSummary(Classroom room)
+        {
+            int seated = 0;
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                    if (room.Seats[r, c].Student != null) seated++;
+            return room.GetActiveSeatCount() + seated + room.GetActiveSeatCount();
+        }
+        static int NewClassroomSummary(Classroom room)
+        {
+            room.GetSeatUsage(out int active, out int seated, out _);
+            return active + seated;
+        }
+
+        var seatA = CreateFullRoom();
+        int seatSink = OldMainRefresh(seatA.Room) + NewMainRefresh(seatA.Room)
+            + OldStatsRefresh(seatA.Room) + NewStatsRefresh(seatA.Room)
+            + OldClassroomSummary(seatA.Room) + NewClassroomSummary(seatA.Room);
+        var oldMainMeasure = Measure(() => seatSink += OldMainRefresh(seatA.Room), 1500);
+        var newMainMeasure = Measure(() => seatSink += NewMainRefresh(seatA.Room), 1500);
+        Console.WriteLine("主窗口状态栏+导航栏刷新（旧 4 次扫描 → 新 1 次扫描）：旧="
+            + oldMainMeasure.Ms.ToString("0.0000") + " ms/次，新="
+            + newMainMeasure.Ms.ToString("0.0000") + " ms/次");
+        var oldStatsMeasure = Measure(() => seatSink += OldStatsRefresh(seatA.Room), 1500);
+        var newStatsMeasure = Measure(() => seatSink += NewStatsRefresh(seatA.Room), 1500);
+        Console.WriteLine("统计页计数刷新（旧 2 次扫描 → 新 1 次扫描）：旧="
+            + oldStatsMeasure.Ms.ToString("0.0000") + " ms/次，新="
+            + newStatsMeasure.Ms.ToString("0.0000") + " ms/次");
+        var oldClassMeasure = Measure(() => seatSink += OldClassroomSummary(seatA.Room), 1500);
+        var newClassMeasure = Measure(() => seatSink += NewClassroomSummary(seatA.Room), 1500);
+        Console.WriteLine("教室布局摘要刷新（旧 3 次扫描 → 新 1 次扫描）：旧="
+            + oldClassMeasure.Ms.ToString("0.0000") + " ms/次，新="
+            + newClassMeasure.Ms.ToString("0.0000") + " ms/次");
+        GC.KeepAlive(seatSink);
+        return 0;
+    }
+
     public static BenchmarkMetrics RunFixedScenario()
     {
         Classroom room = new(5, 6)

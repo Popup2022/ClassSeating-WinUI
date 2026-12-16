@@ -270,10 +270,7 @@ namespace ClassSeating.Services
             if (rule.StudentSelector == StudentSelectorType.Individual)
             {
                 if (rule.StudentIds == null || rule.StudentIds.Count == 0) return true;
-                foreach (string studentId in rule.StudentIds)
-                {
-                    if (string.IsNullOrWhiteSpace(studentId) || !ContainsStudent(studentId)) return true;
-                }
+                if (!AllStudentIdsExist(rule.StudentIds)) return true;
                 RuleTypeInfo info = RuleCatalog.Get(rule.GetEffectiveType());
                 if (info != null && info.Subject == RuleSubjectKind.StudentPair
                     && CountDistinctIds(rule.StudentIds) < 2) return true;
@@ -282,12 +279,30 @@ namespace ClassSeating.Services
             if (rule.StudentSelector == StudentSelectorType.All
                 && rule.StudentIds != null && rule.StudentIds.Count > 0)
             {
-                foreach (string studentId in rule.StudentIds)
-                {
-                    if (string.IsNullOrWhiteSpace(studentId) || !ContainsStudent(studentId)) return true;
-                }
+                if (!AllStudentIdsExist(rule.StudentIds)) return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// 名单里每个非空学号都必须存在于当前学生列表。大名单一次建哈希集合，
+        /// 避免逐个学号全表扫描造成 O(名单×学生) 比较。
+        /// </summary>
+        private bool AllStudentIdsExist(List<string> ids)
+        {
+            if (ids == null) return true;
+            if (ids.Count > 8)
+            {
+                HashSet<string> existing = new(_students.Count, StringComparer.Ordinal);
+                foreach (Student student in _students)
+                    if (student != null && student.Id != null) existing.Add(student.Id);
+                foreach (string studentId in ids)
+                    if (string.IsNullOrWhiteSpace(studentId) || !existing.Contains(studentId)) return false;
+                return true;
+            }
+            foreach (string studentId in ids)
+                if (string.IsNullOrWhiteSpace(studentId) || !ContainsStudent(studentId)) return false;
+            return true;
         }
 
         private bool ContainsStudent(string studentId)
@@ -3437,13 +3452,17 @@ namespace ClassSeating.Services
         /// </summary>
         private List<Student> GetMatchedStudents(SeatingRule rule)
         {
-            List<Student> list = [];
+            List<Student> list = rule.StudentSelector == StudentSelectorType.All
+                ? new List<Student>(_students.Count) : [];
             bool byArea = rule.StudentSelector == StudentSelectorType.ByArea;
+            HashSet<string> individualIds = null;
+            if (rule.StudentSelector == StudentSelectorType.Individual && rule.StudentIds != null)
+                individualIds = new HashSet<string>(rule.StudentIds, StringComparer.Ordinal);
             foreach (Student s in _students)
             {
                 if (rule.StudentSelector == StudentSelectorType.Individual)
                 {
-                    if (rule.StudentIds != null && rule.StudentIds.Contains(s.Id)) list.Add(s);
+                    if (individualIds != null && individualIds.Contains(s.Id)) list.Add(s);
                 }
                 else if (rule.IsStudentMatch(s))
                 {
@@ -3466,14 +3485,17 @@ namespace ClassSeating.Services
         {
             List<Student> list = [];
             if (ids == null) return list;
+            Dictionary<string, Student> byId = new(StringComparer.Ordinal);
+            foreach (Student s in _students)
+            {
+                if (s == null || string.IsNullOrEmpty(s.Id)) continue;
+                if (!byId.ContainsKey(s.Id)) byId[s.Id] = s;
+            }
             HashSet<string> seen = new(StringComparer.Ordinal);
             foreach (string id in ids)
             {
                 if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
-                foreach (Student s in _students)
-                {
-                    if (s != null && s.Id == id) { list.Add(s); break; }
-                }
+                if (byId.TryGetValue(id, out Student match)) list.Add(match);
             }
             return list;
         }
@@ -4107,37 +4129,37 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count == 0) { deviation = 0; return true; }
-            HashSet<string> matchedIds = [];
+            HashSet<string> matchedIds = new(matched.Count);
             foreach (Student s in matched) matchedIds.Add(s.Id);
 
             int desks = 0, mixed = 0;
+            List<List<int>> groups = GetDeskGroups();
             for (int r = 0; r < _classroom.Rows; r++)
             {
-                foreach (List<int> group in GetDeskGroups())
+                foreach (List<int> group in groups)
                 {
                     if (group.Count < 2) continue;
-                    List<Student> deskStudents = [];
+                    int count = 0;
                     bool relevant = false;
+                    bool hasUnknown = false;
+                    bool hasMixed = false;
+                    Gender? firstGender = null;
                     foreach (int c in group)
                     {
                         if (c < 0 || c >= _classroom.Columns) continue;
                         Seat seat = _classroom.Seats[r, c];
                         if (seat == null || !seat.IsActive || seat.Student == null) continue;
-                        deskStudents.Add(seat.Student);
-                        if (matchedIds.Contains(seat.Student.Id)) relevant = true;
+                        Student deskStudent = seat.Student;
+                        count++;
+                        if (matchedIds.Contains(deskStudent.Id)) relevant = true;
+                        // 同桌中有“其他”或未填写性别的同学时跳过该桌，不参与男女混合约束。
+                        if (!IsBinaryGender(deskStudent.Gender)) { hasUnknown = true; continue; }
+                        if (firstGender == null) firstGender = deskStudent.Gender;
+                        else if (firstGender.Value != deskStudent.Gender) hasMixed = true;
                     }
-                    if (deskStudents.Count < 2 || !relevant) continue;
-                    // 同桌中有“其他”或未填写性别的同学时跳过该桌，不参与男女混合约束。
-                    bool hasUnknown = false;
-                    foreach (Student ds in deskStudents)
-                        if (!IsBinaryGender(ds.Gender)) { hasUnknown = true; break; }
-                    if (hasUnknown) continue;
+                    if (count < 2 || !relevant || hasUnknown) continue;
                     desks++;
                     // 同桌内存在不同性别即视为“混合”（支持三人以上大桌）
-                    bool hasMixed = false;
-                    for (int i = 0; i < deskStudents.Count && !hasMixed; i++)
-                        for (int j = i + 1; j < deskStudents.Count; j++)
-                            if (deskStudents[i].Gender != deskStudents[j].Gender) { hasMixed = true; break; }
                     if (hasMixed) mixed++;
                 }
             }
@@ -4917,7 +4939,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count == 0) return true;
-            HashSet<string> matchedIds = [];
+            HashSet<string> matchedIds = new(matched.Count);
             foreach (Student s in matched) matchedIds.Add(s.Id);
 
             List<List<int>> groups = GetDeskGroups();
@@ -4927,28 +4949,27 @@ namespace ClassSeating.Services
                 foreach (List<int> group in groups)
                 {
                     if (group.Count < 2) continue;
-                    List<Student> deskStudents = [];
+                    int count = 0;
                     bool relevant = false;
+                    bool hasUnknown = false;
+                    bool hasMixed = false;
+                    Gender? firstGender = null;
                     foreach (int c in group)
                     {
                         if (c < 0 || c >= _classroom.Columns) continue;
                         Seat seat = _classroom.Seats[r, c];
                         if (seat == null || !seat.IsActive || seat.Student == null) continue;
-                        deskStudents.Add(seat.Student);
-                        if (matchedIds.Contains(seat.Student.Id)) relevant = true;
+                        Student deskStudent = seat.Student;
+                        count++;
+                        if (matchedIds.Contains(deskStudent.Id)) relevant = true;
+                        // 同桌中有“其他”或未填写性别的同学时跳过该桌，不参与同性优先约束。
+                        if (!IsBinaryGender(deskStudent.Gender)) { hasUnknown = true; continue; }
+                        if (firstGender == null) firstGender = deskStudent.Gender;
+                        else if (firstGender.Value != deskStudent.Gender) hasMixed = true;
                     }
-                    if (deskStudents.Count < 2 || !relevant) continue;
-                    // 同桌中有“其他”或未填写性别的同学时跳过该桌，不参与同性优先约束。
-                    bool hasUnknown = false;
-                    foreach (Student ds in deskStudents)
-                        if (!IsBinaryGender(ds.Gender)) { hasUnknown = true; break; }
-                    if (hasUnknown) continue;
+                    if (count < 2 || !relevant || hasUnknown) continue;
                     desks++;
-                    bool mixed = false;
-                    for (int i = 0; i < deskStudents.Count && !mixed; i++)
-                        for (int j = i + 1; j < deskStudents.Count; j++)
-                            if (deskStudents[i].Gender != deskStudents[j].Gender) { mixed = true; break; }
-                    if (!mixed) sameGender++;
+                    if (!hasMixed) sameGender++;
                 }
             }
             if (desks == 0) return true;
@@ -5039,7 +5060,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count < 2) return true;
-            HashSet<string> matchedIds = [];
+            HashSet<string> matchedIds = new(matched.Count);
             foreach (Student s in matched) matchedIds.Add(s.Id);
 
             List<List<int>> groups = GetDeskGroups();
@@ -5085,7 +5106,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count == 0) return true;
-            HashSet<string> matchedIds = [];
+            HashSet<string> matchedIds = new(matched.Count);
             foreach (Student s in matched) matchedIds.Add(s.Id);
 
             int checks = 0, bad = 0;
@@ -5134,7 +5155,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count < 2) return true;
-            HashSet<string> matchedIds = [];
+            HashSet<string> matchedIds = new(matched.Count);
             foreach (Student s in matched) matchedIds.Add(s.Id);
 
             List<List<int>> groups = GetDeskGroups();

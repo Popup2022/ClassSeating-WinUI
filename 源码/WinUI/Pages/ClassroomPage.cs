@@ -158,15 +158,12 @@ namespace ClassSeating.WinUI.Pages
         private void UpdateSummary()
         {
             Classroom room = _state.Class.Classroom;
-            int seated = 0;
-            for (int r = 0; r < room.Rows; r++)
-                for (int c = 0; c < room.Columns; c++)
-                    if (room.Seats[r, c].Student != null) seated++;
+            room.GetSeatUsage(out int activeSeats, out int seated, out _);
 
             LblSummary.Text = string.Format(
                 "共 {0} 排 × {1} 列，有效座位 {2}/{3}，已入座 {4} 人，空余 {5} 座。\n讲台在{6}。",
-                room.Rows, room.Columns, room.GetActiveSeatCount(), room.Rows * room.Columns,
-                seated, Math.Max(0, room.GetActiveSeatCount() - seated),
+                room.Rows, room.Columns, activeSeats, room.Rows * room.Columns,
+                seated, Math.Max(0, activeSeats - seated),
                 Visuals.DirectionName(room.Direction));
         }
 
