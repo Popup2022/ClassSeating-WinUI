@@ -384,12 +384,12 @@ namespace ClassSeating.WinUI.Pages
 
             void Add(string folder)
             {
-                if (string.IsNullOrWhiteSpace(folder)) return;
-                string key = NormalizePath(folder);
+                string key = PathIdentity.NormalizeDirectoryPath(folder);
+                if (string.IsNullOrEmpty(key)) return;
                 if (!seen.Add(key)) return;
                 try
                 {
-                    if (Directory.Exists(folder)) folders.Add(folder);
+                    if (Directory.Exists(key)) folders.Add(key);
                 }
                 catch (Exception ex)
                 {
@@ -510,7 +510,7 @@ namespace ClassSeating.WinUI.Pages
             foreach (object entry in _listFiles.Items)
             {
                 if (entry is ListViewItem row && row.Tag is LibraryItem item
-                    && string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase))
+                    && PathIdentity.FileEquals(item.Path, path))
                 {
                     _listFiles.SelectedItem = row;
                     return;
@@ -633,24 +633,25 @@ namespace ClassSeating.WinUI.Pages
                 string input = await DialogHelper.InputAsync(this.XamlRoot, "添加班级库目录",
                     "输入要扫描的文件夹完整路径（只扫描单层 *.seat）", "", "目录路径不能为空。");
                 if (string.IsNullOrEmpty(input)) return;
-                string folder = input.Trim().Trim('"');
-                if (folder.Length == 0)
+                string rawFolder = input.Trim().Trim('"');
+                if (rawFolder.Length == 0)
                 {
                     await DialogHelper.ShowMessageAsync(this.XamlRoot, "目录无效", "请输入有效的文件夹路径。");
                     return;
                 }
+                string folder = PathIdentity.NormalizeDirectoryPath(rawFolder);
                 bool exists;
-                try { exists = Directory.Exists(folder); }
+                try { exists = !string.IsNullOrEmpty(folder) && Directory.Exists(folder); }
                 catch { exists = false; }
                 if (!exists)
                 {
-                    await DialogHelper.ShowMessageAsync(this.XamlRoot, "目录不存在", "找不到：" + folder);
+                    await DialogHelper.ShowMessageAsync(this.XamlRoot, "目录不存在", "找不到：" + rawFolder);
                     return;
                 }
                 List<string> folders = _state.Settings.GetLibraryFolders();
                 foreach (string existing in folders)
                 {
-                    if (string.Equals(existing, folder, StringComparison.OrdinalIgnoreCase))
+                    if (PathIdentity.DirectoryEquals(existing, folder))
                     {
                         _state.RaiseStatus("该目录已在班级库中");
                         return;
@@ -660,9 +661,9 @@ namespace ClassSeating.WinUI.Pages
                 _state.Settings.SetLibraryFolders(folders);
                 if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string saveError))
                 {
-                    folders.Remove(folder);
+                    folders.RemoveAt(folders.Count - 1);
                     _state.Settings.SetLibraryFolders(folders);
-                    _state.RaiseStatus("添加目录失败：无法保存配置（" + saveError + "）");
+                    _state.RaiseStatus("添加目录失败：无法保存配置（" + (saveError ?? "无法写入配置文件") + "）");
                     return;
                 }
                 RefreshFolderList();
@@ -687,7 +688,10 @@ namespace ClassSeating.WinUI.Pages
                 try { dir = Path.GetDirectoryName(item.Path); }
                 catch { return; }
             }
-            int removed = folders.RemoveAll(f => string.Equals(f, dir, StringComparison.OrdinalIgnoreCase));
+            dir = PathIdentity.NormalizeDirectoryPath(dir);
+            if (string.IsNullOrEmpty(dir)) return;
+            List<string> previousFolders = [.. folders];
+            int removed = folders.RemoveAll(f => PathIdentity.DirectoryEquals(f, dir));
             if (removed == 0)
             {
                 _state.RaiseStatus("该目录不在自定义目录中；内置目录不能移除");
@@ -696,8 +700,7 @@ namespace ClassSeating.WinUI.Pages
             _state.Settings.SetLibraryFolders(folders);
             if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string saveError))
             {
-                folders.Add(dir);
-                _state.Settings.SetLibraryFolders(folders);
+                _state.Settings.SetLibraryFolders(previousFolders);
                 _state.RaiseStatus("移除目录失败：无法保存配置（" + (saveError ?? "无法写入配置文件") + "）");
                 return;
             }
@@ -779,8 +782,7 @@ namespace ClassSeating.WinUI.Pages
 
         private static string NormalizePath(string path)
         {
-            try { return Path.GetFullPath(path); }
-            catch { return path; }
+            return PathIdentity.NormalizePath(path);
         }
     }
 }

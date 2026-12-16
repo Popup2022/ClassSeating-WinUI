@@ -277,6 +277,7 @@ internal static class Program
             Test("学生座位映射与懒加载行文本一致", StudentSeatMapAndLazyRowConsistency),
             Test("用户可见错误提示友好化且隐藏内部异常细节", UserErrorTextHidesInternalDetails),
             Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents),
+            Test("班级库与最近文件路径归一化去重", LibraryPathsNormalizeAndDeduplicate),
             Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent),
             Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
             Test("按区域选择器诊断不误报静态冲突", ByAreaDiagnosisAvoidsStaticConflict),
@@ -6077,6 +6078,75 @@ internal static class Program
         Assert(focused.Count == 1 && focused[0].Path == favOther && focused[0].Favorite
             && focused[0].ListedFromDirectory,
             "按文件名定位收藏文件应仍可命中，实际命中：" + focused.Count);
+    }
+
+    private static void LibraryPathsNormalizeAndDeduplicate()
+    {
+        string syntheticRelative = Path.Combine(".", "library-path-probe.seat");
+        string syntheticFull = Path.GetFullPath(syntheticRelative);
+        Assert(PathIdentity.NormalizePath(syntheticRelative) == syntheticFull
+            && PathIdentity.FileEquals(syntheticRelative, syntheticFull)
+            && !PathIdentity.FileEquals("", syntheticFull),
+            "相对路径未规范为完整路径或空路径比较错误");
+
+        string dir = Path.Combine(TempRoot, "library-paths-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string canonical = Path.GetFullPath(Path.Combine(dir, "fav.seat"));
+        ClassFileService.Save(new ClassGroup { Name = "路径归一化班" }, canonical);
+        string dotted = Path.Combine(dir, ".", "fav.seat");
+        string dirSlash = dir + Path.DirectorySeparatorChar;
+        Assert(PathIdentity.FileEquals(canonical, canonical.ToUpperInvariant())
+            && PathIdentity.FileEquals(canonical, dotted)
+            && PathIdentity.FileEquals(dotted, canonical.ToUpperInvariant()),
+            "文件路径比较未识别大小写或点段路径");
+        Assert(PathIdentity.DirectoryEquals(dir, dirSlash)
+            && PathIdentity.DirectoryEquals(dirSlash, dir.ToUpperInvariant())
+            && !PathIdentity.DirectoryEquals(dir, Path.Combine(dir, "sub"))
+            && PathIdentity.NormalizeDirectoryPath(dirSlash) == Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar),
+            "目录路径比较未去尾部目录分隔符/忽略大小写");
+
+        var settings = new AppSettings();
+        settings.AddRecentFile(canonical);
+        settings.AddRecentFile(dotted);
+        settings.AddRecentFile(canonical.ToUpperInvariant());
+        List<string> recents = settings.GetRecentFiles();
+        Assert(recents.Count == 1 && PathIdentity.FileEquals(recents[0], canonical),
+            "最近打开列表未按归一化路径去重，数量：" + recents.Count);
+
+        settings.ToggleFavorite(dotted);
+        Assert(settings.IsFavorite(canonical) && settings.IsFavorite(canonical.ToUpperInvariant())
+            && settings.GetFavorites().Count == 1,
+            "收藏路径比较/去重未归一化");
+        settings.Favorites = canonical + "|" + dotted + "|" + canonical.ToUpperInvariant();
+        Assert(settings.GetFavorites().Count == 1 && settings.IsFavorite(canonical),
+            "读取旧配置中的重复收藏路径未去重");
+        settings.RecentFiles = dotted + "|" + canonical.ToUpperInvariant();
+        Assert(settings.GetRecentFiles().Count == 1,
+            "读取旧配置中的重复最近打开路径未去重");
+        settings.ToggleFavorite(canonical.ToUpperInvariant());
+        Assert(!settings.IsFavorite(dotted) && settings.GetFavorites().Count == 0,
+            "取消收藏未归一化匹配导致残留收藏项");
+
+        settings.SetLibraryFolders([dir, dirSlash, dir.ToUpperInvariant()]);
+        Assert(settings.GetLibraryFolders().Count == 1
+            && PathIdentity.DirectoryEquals(settings.GetLibraryFolders()[0], dir),
+            "自定义扫描目录未按归一化路径去重");
+
+        List<LibraryItem> items = ClassLibraryService.BuildItems(
+            [dotted], [canonical.ToUpperInvariant()], [dirSlash, dir, dir.ToUpperInvariant()], "");
+        Assert(items.Count == 1, "非规范收藏/最近路径与重复扫描目录不应产生重复条目，实际：" + items.Count);
+        LibraryItem item = items[0];
+        Assert(item.Favorite && item.ListedAsRecent && item.ListedFromDirectory
+            && PathIdentity.FileEquals(item.Path, canonical) && item.ClassName == "路径归一化班",
+            "同一文件以不同路径写法出现在收藏/最近/扫描目录时来源标记或收藏状态不一致");
+        Assert(ClassLibraryService.IsFavorite([dotted], canonical),
+            "按归一化路径判断收藏失败");
+
+        List<LibraryItem> focused = ClassLibraryService.BuildItems(
+            [dotted], null, [dirSlash], Path.GetFileNameWithoutExtension(canonical));
+        Assert(focused.Count == 1 && focused[0].Favorite
+            && PathIdentity.FileEquals(focused[0].Path, canonical),
+            "定位/搜索收藏文件时路径未归一化或收藏标记丢失");
     }
 
     private static void SolverEmptySeatScanAndActiveSeatCache()

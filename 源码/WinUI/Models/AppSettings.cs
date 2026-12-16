@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using ClassSeating.WinUI.Helpers;
 
 namespace ClassSeating.Models
 {
@@ -189,21 +190,16 @@ namespace ClassSeating.Models
 
         public List<string> GetRecentFiles()
         {
-            List<string> list = [];
-            if (!string.IsNullOrEmpty(RecentFiles))
-            {
-                string[] parts = RecentFiles.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
-                list.AddRange(parts);
-            }
-            return list;
+            return ParsePathList(RecentFiles, false);
         }
 
         public void AddRecentFile(string path)
         {
-            if (string.IsNullOrEmpty(path)) return;
+            string normalized = PathIdentity.NormalizePath(path);
+            if (string.IsNullOrEmpty(normalized)) return;
             List<string> list = GetRecentFiles();
-            list.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
-            list.Insert(0, path);
+            list.RemoveAll(p => PathIdentity.FileEquals(p, normalized));
+            list.Insert(0, normalized);
             int cap = MaxRecentFiles <= 0 ? 10 : MaxRecentFiles;
             while (list.Count > cap) list.RemoveAt(list.Count - 1);
             RecentFiles = string.Join("|", list);
@@ -211,46 +207,62 @@ namespace ClassSeating.Models
 
         public List<string> GetFavorites()
         {
-            List<string> list = [];
-            if (!string.IsNullOrEmpty(Favorites))
-            {
-                string[] parts = Favorites.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
-                list.AddRange(parts);
-            }
-            return list;
+            return ParsePathList(Favorites, false);
         }
 
         public void ToggleFavorite(string path)
         {
-            if (string.IsNullOrEmpty(path)) return;
+            string normalized = PathIdentity.NormalizePath(path);
+            if (string.IsNullOrEmpty(normalized)) return;
             List<string> list = GetFavorites();
-            int index = list.FindIndex(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+            int index = list.FindIndex(p => PathIdentity.FileEquals(p, normalized));
             if (index >= 0) list.RemoveAt(index);
-            else list.Insert(0, path);
+            else list.Insert(0, normalized);
             Favorites = string.Join("|", list);
         }
 
         public bool IsFavorite(string path)
         {
             foreach (string p in GetFavorites())
-                if (string.Equals(p, path, StringComparison.OrdinalIgnoreCase)) return true;
+                if (PathIdentity.FileEquals(p, path)) return true;
             return false;
         }
 
         public List<string> GetLibraryFolders()
         {
-            List<string> list = [];
-            if (!string.IsNullOrEmpty(LibraryFolders))
-            {
-                string[] parts = LibraryFolders.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
-                list.AddRange(parts);
-            }
-            return list;
+            return ParsePathList(LibraryFolders, true);
         }
 
         public void SetLibraryFolders(List<string> folders)
         {
-            LibraryFolders = folders == null ? "" : string.Join("|", folders);
+            List<string> normalized = [];
+            HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+            if (folders != null)
+            {
+                foreach (string folder in folders)
+                {
+                    string path = PathIdentity.NormalizeDirectoryPath(folder);
+                    if (string.IsNullOrEmpty(path)) continue;
+                    if (seen.Add(path)) normalized.Add(path);
+                }
+            }
+            LibraryFolders = string.Join("|", normalized);
+        }
+
+        private static List<string> ParsePathList(string raw, bool directory)
+        {
+            List<string> list = [];
+            if (string.IsNullOrEmpty(raw)) return list;
+            HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+            foreach (string part in raw.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string path = directory
+                    ? PathIdentity.NormalizeDirectoryPath(part)
+                    : PathIdentity.NormalizePath(part);
+                if (string.IsNullOrEmpty(path)) continue;
+                if (seen.Add(path)) list.Add(path);
+            }
+            return list;
         }
 
         private static string GetAppDataDir()

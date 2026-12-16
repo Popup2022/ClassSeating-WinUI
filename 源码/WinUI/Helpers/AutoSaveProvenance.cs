@@ -438,18 +438,7 @@ namespace ClassSeating.WinUI.Helpers
 
         public static bool PathsEqual(string left, string right)
         {
-            bool leftEmpty = string.IsNullOrEmpty(left);
-            bool rightEmpty = string.IsNullOrEmpty(right);
-            if (leftEmpty || rightEmpty) return leftEmpty && rightEmpty;
-            try
-            {
-                return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right),
-                    StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-            }
+            return PathIdentity.FileEquals(left, right);
         }
 
         private static string Get(Dictionary<string, string> map, string key)

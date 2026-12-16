@@ -159,7 +159,7 @@ namespace ClassSeating.WinUI.Services
         {
             if (favorites == null) return false;
             foreach (string p in favorites)
-                if (string.Equals(p, path, StringComparison.OrdinalIgnoreCase)) return true;
+                if (PathIdentity.FileEquals(p, path)) return true;
             return false;
         }
 
@@ -179,14 +179,15 @@ namespace ClassSeating.WinUI.Services
             foreach (string path in favoriteList)
             {
                 if (token.IsCancellationRequested) return items;
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                string key = NormalizePath(path);
+                string normalized = PathIdentity.NormalizePath(path);
+                if (string.IsNullOrEmpty(normalized)) continue;
+                string key = normalized;
                 if (seen.TryGetValue(key, out LibraryItem existing))
                 {
                     existing.Favorite = true;
                     continue;
                 }
-                LibraryItem item = ReadInfo(path, true, token);
+                LibraryItem item = ReadInfo(normalized, true, token);
                 if (!item.Exists) continue; // 收藏的文件已被删除则不显示（但不从持久化收藏列表移除）
                 if (!Matches(item, search)) continue; // 搜索词对收藏/最近打开同样生效，保证 _items 是完整匹配集
                 item.Source = "收藏";
@@ -197,8 +198,9 @@ namespace ClassSeating.WinUI.Services
             foreach (string path in recentList)
             {
                 if (token.IsCancellationRequested) return items;
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                string key = NormalizePath(path);
+                string normalized = PathIdentity.NormalizePath(path);
+                if (string.IsNullOrEmpty(normalized)) continue;
+                string key = normalized;
                 // 同一文件可能同时是收藏/最近打开/扫描目录文件；标记来源位而不是丢掉后续来源，
                 // 否则按“最近打开”或“扫描目录”过滤时会漏掉重叠文件。
                 if (seen.TryGetValue(key, out LibraryItem existing))
@@ -206,7 +208,7 @@ namespace ClassSeating.WinUI.Services
                     existing.ListedAsRecent = true;
                     continue;
                 }
-                LibraryItem item = ReadInfo(path, false, token);
+                LibraryItem item = ReadInfo(normalized, false, token);
                 if (!item.Exists) continue; // 最近打开的文件已被删除则不显示
                 if (!Matches(item, search)) continue; // 搜索词对收藏/最近打开同样生效
                 item.Source = "最近打开";
@@ -215,18 +217,22 @@ namespace ClassSeating.WinUI.Services
                 items.Add(item);
             }
 
+            HashSet<string> seenFolders = new(StringComparer.OrdinalIgnoreCase);
             foreach (string folder in folderList)
             {
                 if (token.IsCancellationRequested) return items;
+                string folderPath = PathIdentity.NormalizeDirectoryPath(folder);
+                if (string.IsNullOrEmpty(folderPath) || !seenFolders.Add(folderPath)) continue;
                 List<LibraryItem> scanned = ScanFolder(
-                    folder, favoriteList, search, "目录 · " + FolderLabel(folder), token);
+                    folderPath, favoriteList, search, "目录 · " + FolderLabel(folderPath), token);
                 foreach (LibraryItem item in scanned)
                 {
-                    string key = NormalizePath(item.Path);
+                    string key = PathIdentity.NormalizePath(item.Path) ?? item.Path;
                     if (seen.TryGetValue(key, out LibraryItem existing))
                     {
                         existing.ListedFromDirectory = true;
-                        if (existing.Favorite != item.Favorite) existing.Favorite = item.Favorite;
+                        // 收藏标记只增不减：扫描时收藏路径可能与扫描返回路径写法不同，不能把已有收藏降级。
+                        if (item.Favorite) existing.Favorite = true;
                         continue;
                     }
                     item.ListedFromDirectory = true;
@@ -242,12 +248,6 @@ namespace ClassSeating.WinUI.Services
                 return b.Modified.CompareTo(a.Modified);
             });
             return items;
-        }
-
-        private static string NormalizePath(string path)
-        {
-            try { return Path.GetFullPath(path); }
-            catch { return path; }
         }
 
         private static string FolderLabel(string folder)

@@ -1020,10 +1020,9 @@ namespace ClassSeating.WinUI
             }
             try
             {
-                string fullPath = Path.GetFullPath(path);
+                string fullPath = PathIdentity.NormalizePath(path) ?? Path.GetFullPath(path);
                 DocumentTab existing = _tabs.Find(t =>
-                    !string.IsNullOrEmpty(t.FilePath) &&
-                    string.Equals(Path.GetFullPath(t.FilePath), fullPath, StringComparison.OrdinalIgnoreCase));
+                    !string.IsNullOrEmpty(t.FilePath) && PathIdentity.FileEquals(t.FilePath, fullPath));
                 if (existing != null)
                 {
                     StartupInfo.IsOpen = false;
@@ -1149,7 +1148,7 @@ namespace ClassSeating.WinUI
         {
             string previous = _state.Settings.RecentFiles;
             List<string> remain = _state.Settings.GetRecentFiles();
-            remain.RemoveAll(x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
+            remain.RemoveAll(x => PathIdentity.FileEquals(x, path));
             _state.Settings.RecentFiles = string.Join("|", remain);
             if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
             {
@@ -1452,11 +1451,11 @@ namespace ClassSeating.WinUI
                         _state.RaiseStatus("文档已切换，已取消保存");
                         return false;
                     }
-                    path = Path.GetFullPath(picked.Path);
+                    path = PathIdentity.NormalizePath(picked.Path) ?? picked.Path;
                 }
                 DocumentTab conflict = _tabs.Find(t =>
                     !ReferenceEquals(t, _activeTab) && !string.IsNullOrEmpty(t.FilePath)
-                    && PathsEqual(t.FilePath, path));
+                    && PathIdentity.FileEquals(t.FilePath, path));
                 if (conflict != null)
                 {
                     ShowStartupInfo("该文件已在标签页“" + conflict.DisplayName
@@ -2039,8 +2038,10 @@ namespace ClassSeating.WinUI
             {
                 SessionTabInfo spec = session.Tabs[i];
                 if (spec == null) continue;
-                bool hasFile = !string.IsNullOrEmpty(spec.FilePath) && File.Exists(spec.FilePath);
-                bool hasRecovery = !string.IsNullOrEmpty(spec.RecoveryPath) && File.Exists(spec.RecoveryPath);
+                string normalizedFilePath = PathIdentity.NormalizePath(spec.FilePath);
+                string normalizedRecoveryPath = PathIdentity.NormalizePath(spec.RecoveryPath);
+                bool hasFile = !string.IsNullOrEmpty(normalizedFilePath) && File.Exists(normalizedFilePath);
+                bool hasRecovery = !string.IsNullOrEmpty(normalizedRecoveryPath) && File.Exists(normalizedRecoveryPath);
                 if (!hasFile && !hasRecovery && !string.IsNullOrEmpty(spec.FilePath))
                 {
                     skipped++;
@@ -2051,8 +2052,8 @@ namespace ClassSeating.WinUI
                 specs.Add(new SessionTabInfo
                 {
                     TabId = spec.TabId,
-                    FilePath = hasFile ? spec.FilePath : null,
-                    RecoveryPath = hasRecovery ? spec.RecoveryPath : null,
+                    FilePath = hasFile ? normalizedFilePath : null,
+                    RecoveryPath = hasRecovery ? normalizedRecoveryPath : null,
                     UntitledName = spec.UntitledName,
                     SpecialName = spec.SpecialName,
                     ClassId = spec.ClassId,
@@ -2067,6 +2068,49 @@ namespace ClassSeating.WinUI
                 : null;
             if (!string.IsNullOrEmpty(startupFile))
                 specs.RemoveAll(s => s.FilePath != null && PathsEqual(s.FilePath, startupFile));
+
+            // 会话清单里可能残留指向同一 .seat 的多个标签项（大小写/相对路径写法不同或重复记录）：
+            // 同一时间只允许一个标签占用正式文件路径，否则保存/另存/关闭会互相冲突或覆盖；
+            // 若重复项带有自己的恢复副本，则降级为未命名且未保存的独立恢复标签，保留未保存内容。
+            SessionTabInfo preferredActive = activeIndex >= 0 && activeIndex < specs.Count ? specs[activeIndex] : null;
+            List<SessionTabInfo> uniqueSpecs = [];
+            HashSet<string> seenFilePaths = new(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> seenTabIds = new(StringComparer.Ordinal);
+            foreach (SessionTabInfo spec in specs)
+            {
+                if (!string.IsNullOrEmpty(spec.FilePath))
+                {
+                    string pathKey = PathIdentity.NormalizePath(spec.FilePath) ?? spec.FilePath;
+                    spec.FilePath = pathKey;
+                    if (!seenFilePaths.Add(pathKey))
+                    {
+                        if (!string.IsNullOrEmpty(spec.RecoveryPath) && File.Exists(spec.RecoveryPath))
+                        {
+                            string baseName = Path.GetFileNameWithoutExtension(pathKey);
+                            spec.UntitledName = string.IsNullOrEmpty(spec.UntitledName)
+                                ? (string.IsNullOrEmpty(baseName) ? "恢复的班级" : baseName + "（重复恢复）")
+                                : spec.UntitledName;
+                            spec.FilePath = null;
+                            spec.IsDirty = true;
+                        }
+                        else
+                        {
+                            skipped++;
+                            continue;
+                        }
+                    }
+                }
+                if (!string.IsNullOrEmpty(spec.TabId) && !seenTabIds.Add(spec.TabId))
+                    spec.TabId = Guid.NewGuid().ToString("N");
+                uniqueSpecs.Add(spec);
+            }
+            specs = uniqueSpecs;
+            if (preferredActive != null)
+            {
+                int newActiveIndex = specs.IndexOf(preferredActive);
+                activeIndex = newActiveIndex >= 0 ? newActiveIndex
+                    : Math.Min(Math.Max(0, activeIndex), Math.Max(0, specs.Count - 1));
+            }
 
             if (specs.Count == 0 && string.IsNullOrEmpty(startupFile)) return false;
             if (specs.Count > 0 && (activeIndex < 0 || activeIndex >= specs.Count))
@@ -2169,7 +2213,7 @@ namespace ClassSeating.WinUI
             string message = specs.Count > 1
                 ? "已恢复上次打开的 " + specs.Count + " 个班级标签页"
                 : "已恢复上次打开的班级";
-            if (skipped > 0) message += "，跳过 " + skipped + " 个已失效的标签页";
+            if (skipped > 0) message += "，跳过 " + skipped + " 个已失效或重复的标签页";
             _state.RaiseStatus(message);
             return true;
         }
@@ -2257,17 +2301,7 @@ namespace ClassSeating.WinUI
 
         private static bool PathsEqual(string a, string b)
         {
-            bool aEmpty = string.IsNullOrEmpty(a);
-            bool bEmpty = string.IsNullOrEmpty(b);
-            if (aEmpty || bEmpty) return aEmpty && bEmpty;
-            try
-            {
-                return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-            }
+            return PathIdentity.FileEquals(a, b);
         }
 
         private static SessionState ReadSessionState()
@@ -2405,7 +2439,8 @@ namespace ClassSeating.WinUI
                 // 不仅要跳过磁盘已存在的文件，也要跳过其它标签已占用的路径，
                 // 避免外部删除文件后新标签复用旧标签路径并在后续保存时互相覆盖。
                 while (File.Exists(path) || _tabs.Exists(t =>
-                    !ReferenceEquals(t, tab) && !string.IsNullOrEmpty(t.FilePath) && PathsEqual(t.FilePath, path)))
+                    !ReferenceEquals(t, tab) && !string.IsNullOrEmpty(t.FilePath)
+                    && PathIdentity.FileEquals(t.FilePath, path)))
                     path = Path.Combine(dir, baseName + " (" + n++ + ").seat");
                 if (_state.SaveToFile(path))
                 {
