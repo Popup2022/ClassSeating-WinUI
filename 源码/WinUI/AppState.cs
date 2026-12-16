@@ -569,6 +569,16 @@ namespace ClassSeating.WinUI
             List<SeatingSnapshot> history = [];
             if (Class == null || Class.Snapshots == null) return history;
 
+            // 当前布局正好是某个已恢复/选中的快照时，历史只取比它更旧的快照，
+            // 与快照预览评价口径一致，不能把列表里更新的快照当成“上一次”。
+            int currentIndex = Class.CurrentSnapshotIndex;
+            if (currentIndex >= 0 && currentIndex < Class.Snapshots.Count)
+            {
+                SeatingSnapshot currentSnap = Class.Snapshots[currentIndex];
+                if (currentSnap != null && SnapshotMatchesCurrent(currentSnap))
+                    return SeatingSnapshotQuery.BuildHistoryBefore(Class.Snapshots, currentIndex);
+            }
+
             // 快照按“新→旧”排列。连续与当前布局相同的快照都不算“上一次”，
             // 直到遇到第一份不同内容为止，避免最近多次保存吞掉真正的历史。
             bool contentPrefix = true;

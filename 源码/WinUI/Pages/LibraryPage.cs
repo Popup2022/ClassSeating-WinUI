@@ -340,8 +340,16 @@ namespace ClassSeating.WinUI.Pages
                 List<LibraryItem> items = await Task.Run(
                     () => ClassLibraryService.BuildItems(favorites, recents, folders, search, cts.Token));
                 if (cts.IsCancellationRequested || generation != _refreshGeneration) return;
+                string currentSearch = _searchBox.Text ?? "";
+                if (!string.Equals(currentSearch, search, StringComparison.Ordinal))
+                {
+                    // 用户已输入新搜索词：丢弃旧词结果，等待 300ms 防抖后的刷新按新词重扫。
+                    _lblHint.Text = "正在刷新…";
+                    return;
+                }
                 _items = items;
-                _lblHint.Text = "共 " + _items.Count + " 个文件 · 已扫描 " + folders.Count
+                string countPrefix = string.IsNullOrWhiteSpace(search) ? "共 " : "匹配 ";
+                _lblHint.Text = countPrefix + _items.Count + " 个文件 · 已扫描 " + folders.Count
                     + " 个目录（单层 *.seat）；收藏、最近打开、当前文件/自动保存/自动备份目录均已纳入。";
                 if (!string.IsNullOrEmpty(_pendingFocusPath)) ApplyPendingFocus(true);
                 else ApplyFilter(selectedPath);
@@ -409,6 +417,7 @@ namespace ClassSeating.WinUI.Pages
             if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
             {
                 ApplyFilter(SelectedItem?.Path);
+                _lblHint.Text = "正在刷新…";
                 ScheduleSearchRefresh();
             }
         }

@@ -128,5 +128,72 @@ namespace ClassSeating.WinUI.Helpers
             int satisfied = Math.Max(0, Math.Min(snap.SoftTotal, snap.SoftSatisfied));
             return (int)Math.Round(10000.0 * satisfied / snap.SoftTotal);
         }
+
+        /// <summary>
+        /// 为预览某个快照构建历史列表：只保留比预览快照更旧（或同时间但位于快照列表更后）且排除自身的快照，
+        /// 并按预览布局对最近连续相同布局做前缀去重，避免把自身或更新快照当作“上一次”。
+        /// </summary>
+        public static List<SeatingSnapshot> BuildPreviewHistory(IList<SeatingSnapshot> snapshots, int previewIndex)
+        {
+            return BuildHistoryBefore(snapshots, previewIndex);
+        }
+
+        /// <summary>
+        /// 构建某个锚点快照之前（更旧）的历史列表：排除锚点自身与更新快照，
+        /// 以锚点布局为基准跳过最近连续相同布局的快照，保留输入列表的新→旧顺序。
+        /// </summary>
+        public static List<SeatingSnapshot> BuildHistoryBefore(IList<SeatingSnapshot> snapshots, int anchorIndex)
+        {
+            List<SeatingSnapshot> history = [];
+            if (snapshots == null || anchorIndex < 0 || anchorIndex >= snapshots.Count) return history;
+            SeatingSnapshot anchor = snapshots[anchorIndex];
+            if (anchor == null) return history;
+
+            DateTime anchorTime = anchor.CreateTime;
+            bool contentPrefix = true;
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                if (i == anchorIndex) continue;
+                SeatingSnapshot candidate = snapshots[i];
+                if (candidate == null || ReferenceEquals(candidate, anchor)) continue;
+                bool older = candidate.CreateTime < anchorTime
+                    || (candidate.CreateTime == anchorTime && i > anchorIndex);
+                if (!older) continue;
+                if (contentPrefix && SameLayout(candidate, anchor)) continue;
+                contentPrefix = false;
+                history.Add(candidate);
+            }
+            return history;
+        }
+
+        /// <summary>
+        /// 比较两个快照的座位布局是否相同（学生与位置逐项对应，忽略记录顺序）。
+        /// 用于历史快照前缀去重；含空记录或重复位置时保守返回 false。
+        /// </summary>
+        public static bool SameLayout(SeatingSnapshot left, SeatingSnapshot right)
+        {
+            if (ReferenceEquals(left, right)) return true;
+            if (left == null || right == null) return false;
+            List<StudentSeatPair> leftPairs = left.Assignments ?? [];
+            List<StudentSeatPair> rightPairs = right.Assignments ?? [];
+            if (leftPairs.Count != rightPairs.Count) return false;
+            Dictionary<long, string> positions = new(leftPairs.Count);
+            foreach (StudentSeatPair pair in leftPairs)
+            {
+                if (pair == null) return false;
+                long key = ((long)pair.Row << 32) | (uint)pair.Column;
+                if (!positions.TryAdd(key, pair.StudentId)) return false;
+            }
+            foreach (StudentSeatPair pair in rightPairs)
+            {
+                if (pair == null) return false;
+                long key = ((long)pair.Row << 32) | (uint)pair.Column;
+                if (!positions.TryGetValue(key, out string studentId)
+                    || !string.Equals(studentId, pair.StudentId, StringComparison.Ordinal))
+                    return false;
+                positions.Remove(key);
+            }
+            return positions.Count == 0;
+        }
     }
 }

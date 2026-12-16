@@ -468,8 +468,12 @@ namespace ClassSeating.WinUI.Pages
             if (previewRoom == null || _state.Class == null) return [];
             try
             {
+                SeatingSnapshot previewSnap = CurrentPreviewSnapshot();
+                if (previewSnap == null) return [];
+                List<SeatingSnapshot> history = SeatingSnapshotQuery.BuildPreviewHistory(
+                    _state.Class.Snapshots, _previewIndex);
                 RuleEngine engine = new(previewRoom, _state.Class.Students, _state.Class.Rules);
-                engine.SetHistorySnapshots(_state.GetHistorySnapshotsForCurrentState());
+                engine.SetHistorySnapshots(history);
                 return engine.CollectViolationsDetailed();
             }
             catch

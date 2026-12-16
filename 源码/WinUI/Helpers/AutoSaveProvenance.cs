@@ -297,46 +297,40 @@ namespace ClassSeating.WinUI.Helpers
             }
 
             AutoSaveSessionTab owner = null;
-            if (metadata != null && !string.IsNullOrEmpty(metadata.TabId))
+            bool metadataOwnerConflict = false;
+            if (metadata != null)
             {
-                owner = tabs.Find(t => string.Equals(t.TabId, metadata.TabId, StringComparison.Ordinal));
-            }
-            if (owner == null && !string.IsNullOrEmpty(sessionAutoSaveTabId))
-            {
-                owner = tabs.Find(t => string.Equals(t.TabId, sessionAutoSaveTabId, StringComparison.Ordinal));
-            }
-            if (owner == null)
-            {
-                // 元数据缺失或标签 Id 不一致时，仅在能按班级/来源路径唯一确定一个标签时兜底；
-                // 出现多个候选宁可新建恢复标签，也不把自动保存挂错标签。
-                AutoSaveSessionTab unique = null;
-                bool ambiguous = false;
-                foreach (AutoSaveSessionTab tab in tabs)
+                // 有元数据时标签 Id 必须以元数据为准；不能仅凭会话的 AutoSaveTabId 兜底，
+                // 否则元数据所属标签已不在会话时，会把自动保存挂到另一个标签并串写其恢复副本/正式路径。
+                if (!string.IsNullOrWhiteSpace(metadata.TabId))
                 {
-                    if (tab == null) continue;
-                    bool classMatch = string.IsNullOrWhiteSpace(tab.ClassId)
-                        || ClassIdsMatch(tab.ClassId, autoSaveClassId);
-                    if (!classMatch) continue;
-                    if (metadata != null && !string.IsNullOrWhiteSpace(metadata.SourcePath))
+                    AutoSaveSessionTab metadataTab = tabs.Find(t =>
+                        string.Equals(t.TabId, metadata.TabId, StringComparison.Ordinal));
+                    if (metadataTab != null)
                     {
-                        if (!PathsEqual(tab.FilePath, metadata.SourcePath)) continue;
+                        if (OwnerMatchesAutoSave(metadataTab.ClassId, metadataTab.FilePath,
+                                autoSaveClassId, metadata))
+                            owner = metadataTab;
+                        else
+                            metadataOwnerConflict = true;
                     }
-                    else if (metadata != null)
-                    {
-                        if (!string.IsNullOrWhiteSpace(tab.FilePath)) continue;
-                    }
-                    else if (string.IsNullOrWhiteSpace(tab.ClassId))
-                    {
-                        continue;
-                    }
-                    if (unique != null)
-                    {
-                        ambiguous = true;
-                        break;
-                    }
-                    unique = tab;
                 }
-                if (!ambiguous) owner = unique;
+                if (owner == null && !metadataOwnerConflict)
+                    owner = FindUniqueOwner(tabs, autoSaveClassId, metadata);
+            }
+            else
+            {
+                // 旧版无元数据兼容：可按会话活动标签定位，但标签记录了班级 Id 时必须与自动保存班级一致。
+                if (!string.IsNullOrEmpty(sessionAutoSaveTabId))
+                {
+                    AutoSaveSessionTab sessionTab = tabs.Find(t =>
+                        string.Equals(t.TabId, sessionAutoSaveTabId, StringComparison.Ordinal));
+                    if (sessionTab != null
+                        && OwnerMatchesAutoSave(sessionTab.ClassId, sessionTab.FilePath, autoSaveClassId, null))
+                        owner = sessionTab;
+                }
+                if (owner == null)
+                    owner = FindUniqueOwner(tabs, autoSaveClassId, null);
             }
 
             if (owner != null)
@@ -364,6 +358,57 @@ namespace ClassSeating.WinUI.Helpers
             decision.AddRecoveryTab = true;
             decision.Reason = "未找到原标签，添加承载自动保存的恢复标签";
             return decision;
+        }
+
+        /// <summary>
+        /// 校验会话标签是否确实对应该自动保存文档：
+        /// 有元数据时标签必须记录匹配的班级 Id（空也不放行）以及匹配的来源路径；
+        /// 旧版无元数据时，标签若记录了班级 Id 则必须与自动保存班级一致。
+        /// </summary>
+        public static bool OwnerMatchesAutoSave(string ownerClassId, string ownerFilePath,
+            string autoSaveClassId, AutoSaveMetadata metadata)
+        {
+            if (string.IsNullOrWhiteSpace(autoSaveClassId)) return false;
+            if (metadata != null)
+            {
+                if (!ClassIdsMatch(ownerClassId, autoSaveClassId)) return false;
+                if (!string.IsNullOrWhiteSpace(metadata.ClassId)
+                    && !ClassIdsMatch(metadata.ClassId, autoSaveClassId)) return false;
+                if (!string.IsNullOrWhiteSpace(metadata.SourcePath))
+                    return PathsEqual(ownerFilePath, metadata.SourcePath);
+                return string.IsNullOrWhiteSpace(ownerFilePath);
+            }
+            return string.IsNullOrWhiteSpace(ownerClassId) || ClassIdsMatch(ownerClassId, autoSaveClassId);
+        }
+
+        private static AutoSaveSessionTab FindUniqueOwner(List<AutoSaveSessionTab> tabs,
+            string autoSaveClassId, AutoSaveMetadata metadata)
+        {
+            // 元数据引用的标签缺失/冲突时，仅在能按班级/来源路径唯一确定一个标签时兜底；
+            // 出现多个候选宁可新建恢复标签，也不把自动保存挂错标签。
+            AutoSaveSessionTab unique = null;
+            bool ambiguous = false;
+            foreach (AutoSaveSessionTab tab in tabs)
+            {
+                if (tab == null) continue;
+                if (metadata != null)
+                {
+                    if (!OwnerMatchesAutoSave(tab.ClassId, tab.FilePath, autoSaveClassId, metadata)) continue;
+                }
+                else
+                {
+                    // 旧版无元数据兜底必须能按班级身份确认标签，不接受空 ClassId。
+                    if (string.IsNullOrWhiteSpace(tab.ClassId)
+                        || !ClassIdsMatch(tab.ClassId, autoSaveClassId)) continue;
+                }
+                if (unique != null)
+                {
+                    ambiguous = true;
+                    break;
+                }
+                unique = tab;
+            }
+            return ambiguous ? null : unique;
         }
 
         public static bool PathsEqual(string left, string right)

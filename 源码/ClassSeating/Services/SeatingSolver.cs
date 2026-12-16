@@ -360,8 +360,9 @@ namespace ClassSeating.Services
                 return FinalizeResult(result, sw, SaveAssignment(), 0, 0, 0, 0,
                     SolveStopReason.InfeasibleConstraints, matchingDiagnostic);
             }
-            _initiallyAllSeated = _students.Count == 0
-                || _students.All(student => _classroom.GetStudentSeat(student) != null);
+            // TryInitializeHardFeasible 成功即每名学生都已落在有效座位上（学生数超过有效座位数已提前返回失败），
+            // 不再做一次 O(N·R·C) 的全员座位扫描；直接反射调用私有重建入口时仍由 LNS 惰性计算兜底。
+            _initiallyAllSeated = true;
             ReportProgress("初始化", 0, 0, sw, false, "Hard允许域增广匹配完成");
             AddFeasibleSolutionEstimate(result);
             AddPairHardPreflightWarnings(result);

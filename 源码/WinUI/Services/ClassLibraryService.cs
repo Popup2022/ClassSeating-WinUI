@@ -188,6 +188,7 @@ namespace ClassSeating.WinUI.Services
                 }
                 LibraryItem item = ReadInfo(path, true, token);
                 if (!item.Exists) continue; // 收藏的文件已被删除则不显示（但不从持久化收藏列表移除）
+                if (!Matches(item, search)) continue; // 搜索词对收藏/最近打开同样生效，保证 _items 是完整匹配集
                 item.Source = "收藏";
                 seen[key] = item;
                 items.Add(item);
@@ -207,6 +208,7 @@ namespace ClassSeating.WinUI.Services
                 }
                 LibraryItem item = ReadInfo(path, false, token);
                 if (!item.Exists) continue; // 最近打开的文件已被删除则不显示
+                if (!Matches(item, search)) continue; // 搜索词对收藏/最近打开同样生效
                 item.Source = "最近打开";
                 item.ListedAsRecent = true;
                 seen[key] = item;

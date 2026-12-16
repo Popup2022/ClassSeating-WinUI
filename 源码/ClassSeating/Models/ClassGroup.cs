@@ -31,7 +31,9 @@ namespace ClassSeating.Models
         public string Description { get; set; }
 
         /// <summary>
-        /// 排座结果数据（学生ID -> 座位位置）
+        /// 排座结果数据（学生ID -> 座位位置）。
+        /// 约定：修改列表内容（尤其原地同数量替换元素）后需调用 InvalidateLazyIndexes()，
+        /// 或按现有写法替换为新列表/克隆副本，否则惰性索引可能读到旧内容。
         /// </summary>
         public List<StudentSeatPair> Assignments { get; set; }
 
@@ -85,7 +87,8 @@ namespace ClassSeating.Models
         public List<List<int>> DeskmateGroups { get; set; }
 
         // 惰性只读索引：历史规则、公平性统计和跨快照指标会按学生/座位高频查询同一快照，
-        // 避免每次 O(N) 线性扫描。缓存只在集合引用或数量变化时重建，不参与序列化。
+        // 避免每次 O(N) 线性扫描。缓存只在集合引用或数量变化时重建，不参与序列化；
+        // 原地同数量替换元素无法从引用/数量察觉，需显式调用 InvalidateLazyIndexes()。
         [NonSerialized] private Dictionary<string, StudentSeatPair> _assignmentByStudent;
         [NonSerialized] private StudentSeatPair _assignmentWithNullId;
         [NonSerialized] private Dictionary<long, StudentSeatPair> _assignmentByPosition;
@@ -222,6 +225,22 @@ namespace ClassSeating.Models
             EnsureAssignmentIndex();
             return _assignmentByPosition.TryGetValue(((long)row << 32) | (uint)column, out StudentSeatPair pair)
                 ? pair : null;
+        }
+
+        /// <summary>
+        /// 显式使学生/座位及停用座位的惰性索引失效；原地修改 Assignments/InactiveSeats 内容后调用。
+        /// 替换列表引用或增减元素数量仍会自动重建。
+        /// </summary>
+        public void InvalidateLazyIndexes()
+        {
+            _assignmentByStudent = null;
+            _assignmentWithNullId = null;
+            _assignmentByPosition = null;
+            _assignmentIndexSource = null;
+            _assignmentIndexCount = -1;
+            _inactiveSeatSet = null;
+            _inactiveIndexSource = null;
+            _inactiveIndexCount = -1;
         }
 
         public override string ToString()

@@ -259,7 +259,9 @@ internal static class Program
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
-            Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels)
+            Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
+            Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
+            Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -5867,6 +5869,60 @@ internal static class Program
                 "空搜索扫描结果未按修改时间倒序：第 " + (i - 1) + " 与 " + i + " 项");
     }
 
+    private static void LibrarySearchFiltersFavoritesAndRecents()
+    {
+        string dir = Path.Combine(TempRoot, "library-filter-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string favMatch = Path.Combine(dir, "fav-match.seat");
+        string favOther = Path.Combine(dir, "fav-other.seat");
+        string recentMatch = Path.Combine(dir, "recent-match.seat");
+        string recentOther = Path.Combine(dir, "recent-other.seat");
+        string dirMatch = Path.Combine(dir, "dir-match.seat");
+        string dirOther = Path.Combine(dir, "dir-other.seat");
+        ClassFileService.Save(new ClassGroup { Name = "目标收藏班" }, favMatch);
+        ClassFileService.Save(new ClassGroup { Name = "普通收藏班" }, favOther);
+        ClassFileService.Save(new ClassGroup { Name = "目标最近班" }, recentMatch);
+        ClassFileService.Save(new ClassGroup { Name = "普通最近班" }, recentOther);
+        ClassFileService.Save(new ClassGroup { Name = "目录目标班" }, dirMatch);
+        ClassFileService.Save(new ClassGroup { Name = "目录普通班" }, dirOther);
+        List<string> favorites = [favMatch, favOther];
+        List<string> recents = [favMatch, recentMatch, recentOther];
+        List<string> folders = [dir];
+
+        List<LibraryItem> matched = ClassLibraryService.BuildItems(favorites, recents, folders, "目标");
+        Assert(matched.Count == 3, "搜索应同时对收藏/最近打开/目录生效，命中数实际：" + matched.Count);
+        Assert(matched.All(item => item.ClassName != null && item.ClassName.Contains("目标")),
+            "搜索结果不应包含不匹配的收藏或最近打开");
+        LibraryItem matchedFavorite = matched.Find(item => item.Path == favMatch);
+        LibraryItem matchedRecent = matched.Find(item => item.Path == recentMatch);
+        LibraryItem matchedDirectory = matched.Find(item => item.Path == dirMatch);
+        Assert(matchedFavorite != null && matchedFavorite.Favorite
+            && matchedFavorite.ListedAsRecent && matchedFavorite.ListedFromDirectory,
+            "收藏命中项的来源标记应保留收藏/最近/目录重叠");
+        Assert(matchedRecent != null && !matchedRecent.Favorite
+            && matchedRecent.ListedAsRecent && matchedRecent.ListedFromDirectory,
+            "最近打开命中项的来源标记不正确");
+        Assert(matchedDirectory != null && !matchedDirectory.Favorite
+            && !matchedDirectory.ListedAsRecent && matchedDirectory.ListedFromDirectory,
+            "目录命中项的来源标记不正确");
+        Assert(matched.Find(item => item.Path == favOther) == null
+            && matched.Find(item => item.Path == recentOther) == null
+            && matched.Find(item => item.Path == dirOther) == null,
+            "不匹配的收藏/最近打开/目录文件不应进入 _items");
+
+        List<LibraryItem> all = ClassLibraryService.BuildItems(favorites, recents, folders, "");
+        Assert(all.Count == 6, "空搜索应包含收藏/最近/目录全部去重文件，实际：" + all.Count);
+        Assert(all.FindAll(item => item.Favorite).Count == 2,
+            "空搜索收藏数量不正确：" + all.FindAll(item => item.Favorite).Count);
+
+        // FocusFile 以文件名（无扩展名）作为搜索词：收藏项即使班级名不匹配关键词，也应按路径/文件名命中。
+        string focusSearch = Path.GetFileNameWithoutExtension(favOther);
+        List<LibraryItem> focused = ClassLibraryService.BuildItems(favorites, recents, folders, focusSearch);
+        Assert(focused.Count == 1 && focused[0].Path == favOther && focused[0].Favorite
+            && focused[0].ListedFromDirectory,
+            "按文件名定位收藏文件应仍可命中，实际命中：" + focused.Count);
+    }
+
     private static void SolverEmptySeatScanAndActiveSeatCache()
     {
         // 两遍行优先扫描与旧列表实现的空座顺序、随机数消耗保持一致。
@@ -5928,6 +5984,8 @@ internal static class Program
                 "60×60 稀疏实例未完整落座");
             Assert(GetSolverField(sparseSolver, "_activeSeats") == null,
                 "求解结束后仍残留活动座位缓存");
+            Assert(GetSolverField(sparseSolver, "_initiallyAllSeated") is bool initiallySeated && initiallySeated,
+                "Hard可行初始化成功后应直接标记全员已落座，避免重复 O(N·R·C) 扫描");
             return FlattenLayout(big);
         }
 
@@ -9103,6 +9161,125 @@ internal static class Program
         Assert(inactive.IsSeatInactive(0, 0, 4), "停用座位列表新增后索引应自动重建");
         inactive.InactiveSeats = null;
         Assert(!inactive.IsSeatInactive(0, 0, 4), "停用列表置空后应按未记录处理");
+
+        // 原地同数量替换元素：约定需显式失效索引；失效后应重建为新内容。
+        SeatingSnapshot inPlace = new()
+        {
+            Rows = 2,
+            Columns = 2,
+            Assignments =
+            [
+                new StudentSeatPair { StudentId = "a", Row = 0, Column = 0 },
+                new StudentSeatPair { StudentId = "b", Row = 0, Column = 1 }
+            ]
+        };
+        Assert(inPlace.GetStudentSeat("a") != null && inPlace.FindStudentSeatAt(1, 1) == null,
+            "原地替换前索引初始化失败");
+        inPlace.Assignments[0] = new StudentSeatPair { StudentId = "c", Row = 1, Column = 1 };
+        inPlace.InvalidateLazyIndexes();
+        Assert(inPlace.GetStudentSeat("a") == null
+            && inPlace.GetStudentSeat("c")?.Row == 1
+            && inPlace.FindStudentSeatAt(0, 0) == null
+            && inPlace.FindStudentSeatAt(1, 1)?.StudentId == "c",
+            "原地同数量替换 Assignments 后显式失效索引应重建");
+        SeatingSnapshot inPlaceInactive = new() { Rows = 2, Columns = 2, InactiveSeats = [0, 1] };
+        Assert(inPlaceInactive.IsSeatInactive(0, 0, 2) && inPlaceInactive.IsSeatInactive(0, 1, 2)
+            && !inPlaceInactive.IsSeatInactive(1, 1, 2), "停用座位初始索引失败");
+        inPlaceInactive.InactiveSeats[0] = 3;
+        inPlaceInactive.InvalidateLazyIndexes();
+        Assert(!inPlaceInactive.IsSeatInactive(0, 0, 2) && inPlaceInactive.IsSeatInactive(0, 1, 2)
+            && inPlaceInactive.IsSeatInactive(1, 1, 2),
+            "原地同数量替换 InactiveSeats 后显式失效索引应重建");
+    }
+
+    private static void SnapshotPreviewHistoryExcludesSelfAndNewer()
+    {
+        DateTime baseTime = new(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc);
+        SeatingSnapshot Make(string name, int minute, int column)
+        {
+            var snap = new SeatingSnapshot
+            {
+                Name = name,
+                CreateTime = baseTime.AddMinutes(minute),
+                Rows = 1,
+                Columns = 3
+            };
+            snap.Assignments.Add(Pair("a", 0, column));
+            return snap;
+        }
+
+        // 快照列表新→旧：S3 与 S2 当前座位相同（col=1），S1 在 col=2。
+        SeatingSnapshot s3 = Make("S3", 30, 1);
+        SeatingSnapshot s2 = Make("S2", 20, 1);
+        SeatingSnapshot s1 = Make("S1", 10, 2);
+        List<SeatingSnapshot> snapshots = [s3, s2, s1];
+
+        Assert(SeatingSnapshotQuery.SameLayout(s3, s2) && !SeatingSnapshotQuery.SameLayout(s2, s1),
+            "快照布局相同判断不符合预期");
+        List<SeatingSnapshot> previewS1 = SeatingSnapshotQuery.BuildPreviewHistory(snapshots, 2);
+        Assert(previewS1.Count == 0, "预览最早快照 S1 时历史不应包含自身或更新快照，实际：" + previewS1.Count);
+        List<SeatingSnapshot> previewS2 = SeatingSnapshotQuery.BuildPreviewHistory(snapshots, 1);
+        Assert(previewS2.Count == 1 && ReferenceEquals(previewS2[0], s1),
+            "预览 S2 时历史只能包含更旧的 S1（不含自身 S2 与更新的 S3）");
+        List<SeatingSnapshot> previewS3 = SeatingSnapshotQuery.BuildPreviewHistory(snapshots, 0);
+        Assert(previewS3.Count == 1 && ReferenceEquals(previewS3[0], s1),
+            "预览 S3 时与预览同布局的较旧 S2 应按前缀去重，只保留 S1");
+        Assert(SeatingSnapshotQuery.BuildPreviewHistory(null, 0).Count == 0
+            && SeatingSnapshotQuery.BuildPreviewHistory(snapshots, -1).Count == 0
+            && SeatingSnapshotQuery.BuildPreviewHistory(snapshots, 99).Count == 0,
+            "非法快照列表或索引应返回空历史");
+        Assert(snapshots.Count == 3 && snapshots[0] == s3 && snapshots[1] == s2 && snapshots[2] == s1,
+            "构建预览历史不应修改原快照列表");
+
+        // 比预览更旧但布局与预览相同的连续副本按前缀去重，不吞掉真正的上一轮 S1。
+        SeatingSnapshot s2Dup = Make("S2 副本", 15, 1);
+        List<SeatingSnapshot> withDuplicate = [s3, s2, s2Dup, s1];
+        List<SeatingSnapshot> deduped = SeatingSnapshotQuery.BuildPreviewHistory(withDuplicate, 1);
+        Assert(deduped.Count == 1 && ReferenceEquals(deduped[0], s1),
+            "与预览布局相同的较旧快照应做前缀去重");
+        List<SeatingSnapshot> currentBefore = SeatingSnapshotQuery.BuildHistoryBefore(snapshots, 1);
+        Assert(currentBefore.Count == 1 && ReferenceEquals(currentBefore[0], s1),
+            "当前状态历史锚点口径应与预览一致");
+
+        var sameSeatRule = new SeatingRule(RuleType.SameSeatAsPrev, "与上一轮同座")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            HistoryCompareCount = 1
+        };
+        var student = Student("a", "甲");
+
+        Classroom MakeRoom(int column)
+        {
+            var room = new Classroom(1, 3);
+            room.Seats[0, column].Student = student;
+            return room;
+        }
+
+        // 预览 S2：若误含更新且同座的 S3，会被当成上一轮而误判满足；正确历史只有 S1（不同座）→ 不满足。
+        var previewEngineS2 = new RuleEngine(MakeRoom(1), [student], [sameSeatRule]);
+        previewEngineS2.SetHistorySnapshots(previewS2);
+        bool previewS2Satisfied = previewEngineS2.EvaluateRule(sameSeatRule);
+        Assert(!previewS2Satisfied,
+            "预览 S2 历史只应含更旧 S1，不应把更新且同座的 S3 当作上一轮");
+
+        // 模拟恢复 S2 后的真实评价：使用相同锚点历史，结果应与预览一致。
+        var realEngineS2 = new RuleEngine(MakeRoom(1), [student], [sameSeatRule]);
+        realEngineS2.SetHistorySnapshots(currentBefore);
+        Assert(realEngineS2.EvaluateRule(sameSeatRule) == previewS2Satisfied,
+            "恢复 S2 后的真实历史评价应与预览评价一致");
+
+        // 预览 S1：历史为空，SameSeatAsPrev 无依据满足；恢复 S1 后也应一致。
+        var previewEngineS1 = new RuleEngine(MakeRoom(2), [student], [sameSeatRule]);
+        previewEngineS1.SetHistorySnapshots(previewS1);
+        bool previewS1Satisfied = previewEngineS1.EvaluateRule(sameSeatRule);
+        Assert(!previewS1Satisfied, "预览 S1 历史为空时 SameSeatAsPrev 不应满足");
+        List<SeatingSnapshot> restoredS1History = SeatingSnapshotQuery.BuildHistoryBefore(snapshots, 2);
+        var realEngineS1 = new RuleEngine(MakeRoom(2), [student], [sameSeatRule]);
+        realEngineS1.SetHistorySnapshots(restoredS1History);
+        Assert(restoredS1History.Count == 0
+            && realEngineS1.EvaluateRule(sameSeatRule) == previewS1Satisfied,
+            "恢复 S1 后的真实历史评价应与预览评价一致（历史为空）");
     }
 
     private static void StartupAutoSavePreservationDecision()
@@ -9188,8 +9365,110 @@ internal static class Program
         };
         StartupAutoSaveDecision sameClassOtherPath = AutoSaveProvenance.DecideStartupFileAutoSave(
             startup, "class-A", "class-A", metaDifferentPath, [tabB], "tab-B", autoWrite);
-        Assert(sameClassOtherPath.Preserve && sameClassOtherPath.OwnerTabId == "tab-B",
-            "同班级但来源路径不同的自动保存属于其他文档，不应被启动文件覆盖");
+        Assert(sameClassOtherPath.Preserve && sameClassOtherPath.AddRecoveryTab
+            && sameClassOtherPath.NeedsCopy && string.IsNullOrEmpty(sameClassOtherPath.OwnerTabId),
+            "元数据指向标签班级身份冲突时不得挂该标签，应新增恢复标签");
+
+        string otherA = Path.Combine(TempRoot, "other-A.seat");
+        AutoSaveSessionTab tabOtherA = new()
+        {
+            TabId = "tab-other-A",
+            FilePath = other,
+            ClassId = "class-A",
+            IsDirty = true
+        };
+        AutoSaveMetadata metaSameClassOther = new()
+        {
+            ClassId = "class-A",
+            SourcePath = other,
+            TabId = "tab-other-A",
+            SavedUtc = autoWrite
+        };
+        StartupAutoSaveDecision sameClassOtherPathOk = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-A", "class-A", metaSameClassOther, [tabOtherA], "tab-other-A", autoWrite);
+        Assert(sameClassOtherPathOk.Preserve && sameClassOtherPathOk.OwnerTabId == "tab-other-A"
+            && sameClassOtherPathOk.NeedsCopy,
+            "同班级但来源路径不同的自动保存属于其他文档，身份一致时应保留到原标签");
+
+        // 元数据 TabId=tab-A 已不在会话，sessionAutoSaveTabId 指向另一班标签 tab-B：
+        // 不得仅凭会话活动标签把 A 的自动保存挂到 B（避免覆盖 B 的 RecoveryPath/正式 FilePath）。
+        AutoSaveMetadata metaMissingTab = new()
+        {
+            ClassId = "class-A",
+            SourcePath = otherA,
+            TabId = "tab-A",
+            SavedUtc = autoWrite
+        };
+        StartupAutoSaveDecision staleSessionOwner = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-S", "class-A", metaMissingTab, [tabB], "tab-B", autoWrite);
+        Assert(staleSessionOwner.Preserve && staleSessionOwner.AddRecoveryTab
+            && staleSessionOwner.NeedsCopy && string.IsNullOrEmpty(staleSessionOwner.OwnerTabId),
+            "元数据标签缺失时不应无条件按 sessionAutoSaveTabId 挂到班级不一致的标签");
+
+        AutoSaveSessionTab tabAOtherPath = new()
+        {
+            TabId = "tab-A",
+            FilePath = Path.Combine(TempRoot, "wrong-A.seat"),
+            ClassId = "class-A",
+            IsDirty = true
+        };
+        StartupAutoSaveDecision pathConflict = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-S", "class-A", metaMissingTab, [tabAOtherPath], "tab-A", autoWrite);
+        Assert(pathConflict.Preserve && pathConflict.AddRecoveryTab
+            && string.IsNullOrEmpty(pathConflict.OwnerTabId),
+            "元数据 TabId 对应标签来源路径不一致时不得挂该标签");
+
+        AutoSaveSessionTab tabAWrongClass = new()
+        {
+            TabId = "tab-A",
+            FilePath = otherA,
+            ClassId = "class-B",
+            IsDirty = true
+        };
+        StartupAutoSaveDecision classConflict = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-S", "class-A", metaMissingTab, [tabAWrongClass], "tab-A", autoWrite);
+        Assert(classConflict.Preserve && classConflict.AddRecoveryTab
+            && string.IsNullOrEmpty(classConflict.OwnerTabId),
+            "元数据 TabId 对应标签班级身份冲突时不得挂该标签");
+
+        // 旧版无元数据兼容：可保留 sessionAutoSaveTabId，但标签记录班级 Id 时必须一致。
+        AutoSaveSessionTab legacyWrongClass = new()
+        {
+            TabId = "tab-B",
+            FilePath = other,
+            ClassId = "class-B"
+        };
+        StartupAutoSaveDecision legacyMismatch = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-S", "class-A", null, [legacyWrongClass], "tab-B", autoWrite);
+        Assert(legacyMismatch.Preserve && legacyMismatch.AddRecoveryTab
+            && string.IsNullOrEmpty(legacyMismatch.OwnerTabId),
+            "旧版无元数据时 sessionAutoSaveTabId 对应标签班级不一致不应选中");
+        AutoSaveSessionTab legacyEmptyClass = new()
+        {
+            TabId = "tab-C",
+            FilePath = other,
+            ClassId = ""
+        };
+        StartupAutoSaveDecision legacyNoClassId = AutoSaveProvenance.DecideStartupFileAutoSave(
+            startup, "class-S", "class-A", null, [legacyEmptyClass], "tab-C", autoWrite);
+        Assert(legacyNoClassId.Preserve && legacyNoClassId.NeedsCopy
+            && legacyNoClassId.OwnerTabId == "tab-C",
+            "旧版无元数据且标签未记录 ClassId 时应保留会话活动标签兼容路径");
+
+        // PreserveOtherSessionAutoSave 写入前复用的身份校验边界：元数据存在时班级/路径必须一致（空班级不放行）。
+        Assert(AutoSaveProvenance.OwnerMatchesAutoSave("class-A", otherA, "class-A", metaMissingTab),
+            "标签班级/路径与元数据一致时应允许绑定");
+        Assert(!AutoSaveProvenance.OwnerMatchesAutoSave("", otherA, "class-A", metaMissingTab)
+            && !AutoSaveProvenance.OwnerMatchesAutoSave("class-B", otherA, "class-A", metaMissingTab)
+            && !AutoSaveProvenance.OwnerMatchesAutoSave("class-A", other, "class-A", metaMissingTab),
+            "元数据存在时标签班级为空/班级不一致/路径不一致均不得绑定");
+        Assert(!AutoSaveProvenance.OwnerMatchesAutoSave("class-A", otherA, "class-A",
+                new AutoSaveMetadata { ClassId = "class-B", SourcePath = otherA, TabId = "tab-A" }),
+            "元数据班级与自动保存实际班级冲突时不得绑定");
+        Assert(AutoSaveProvenance.OwnerMatchesAutoSave("class-A", other, "class-A", null)
+            && AutoSaveProvenance.OwnerMatchesAutoSave("", other, "class-A", null)
+            && !AutoSaveProvenance.OwnerMatchesAutoSave("class-B", other, "class-A", null),
+            "旧版无元数据时标签有班级 Id 须匹配，无班级 Id 允许兼容");
 
         StartupAutoSaveDecision legacyOwner = AutoSaveProvenance.DecideStartupFileAutoSave(
             startup, "class-A", "class-B", null, [tabB], "tab-B", autoWrite);

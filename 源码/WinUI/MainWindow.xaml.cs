@@ -700,6 +700,15 @@ namespace ClassSeating.WinUI
                     owner = session.Tabs.Find(t => t != null
                         && string.Equals(t.TabId, decision.OwnerTabId, StringComparison.Ordinal));
                     if (owner == null) return false;
+                    // 写入恢复副本/ClassId 前再次核对标签身份：元数据存在时班级与来源路径都必须一致，
+                    // 旧版无元数据时标签记录的班级 Id 也必须与自动保存班级一致，避免挂错标签后串写正式文件。
+                    if (!AutoSaveProvenance.OwnerMatchesAutoSave(owner.ClassId, owner.FilePath,
+                            autoClassId, metadata))
+                    {
+                        CrashLog.Note("PreserveOtherSessionAutoSave",
+                            "标签身份与自动保存不一致，放弃绑定：" + owner.TabId);
+                        return false;
+                    }
                     // 同一路径但班级身份不同（文件内容已被替换）时，不能继续绑定启动文件路径；
                     // 转为无路径恢复标签，避免随后被启动文件路径的标签去重逻辑误删。
                     if (!string.IsNullOrEmpty(owner.FilePath)
