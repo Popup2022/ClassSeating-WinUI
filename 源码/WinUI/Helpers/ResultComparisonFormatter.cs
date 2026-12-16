@@ -12,11 +12,34 @@ namespace ClassSeating.WinUI.Helpers
         {
             if (previous == null || current == null) return "";
             int scoreDelta = current.TotalScore - previous.TotalScore;
-            string scoreTrend = scoreDelta < 0
-                ? "降低 " + (-scoreDelta) + "，改善"
-                : scoreDelta > 0
+            // 求解器按硬约束优先的字典序优化；硬约束总数相同的两次结果中，
+            // 硬约束满足数变化优先于总罚分决定整体改善/变差，避免“罚分降但硬约束变少”被标为改善。
+            int hardDelta = previous.HardConstraintsTotal == current.HardConstraintsTotal
+                ? current.HardConstraintsSatisfied - previous.HardConstraintsSatisfied
+                : 0;
+            string scoreTrend;
+            if (hardDelta < 0)
+            {
+                scoreTrend = scoreDelta > 0
                     ? "增加 " + scoreDelta + "，变差"
-                    : "持平";
+                    : (scoreDelta < 0 ? "降低 " + (-scoreDelta) : "持平")
+                        + "，但硬约束满足减少，整体变差";
+            }
+            else if (hardDelta > 0)
+            {
+                scoreTrend = scoreDelta < 0
+                    ? "降低 " + (-scoreDelta) + "，改善"
+                    : (scoreDelta > 0 ? "增加 " + scoreDelta : "持平")
+                        + "，但硬约束满足增加，整体改善";
+            }
+            else
+            {
+                scoreTrend = scoreDelta < 0
+                    ? "降低 " + (-scoreDelta) + "，改善"
+                    : scoreDelta > 0
+                        ? "增加 " + scoreDelta + "，变差"
+                        : "持平";
+            }
             string hardChange = previous.HardConstraintsSatisfied + "/" + previous.HardConstraintsTotal
                 + " → " + current.HardConstraintsSatisfied + "/" + current.HardConstraintsTotal;
             string softChange = previous.SoftConstraintsSatisfied + "/" + previous.SoftConstraintsTotal

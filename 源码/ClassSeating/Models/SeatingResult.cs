@@ -252,9 +252,10 @@ namespace ClassSeating.Models
         public string GetSummary()
         {
             string summary = string.Format(
-                "排座{0} | 满意度：{1:F1}% | 硬约束：{2}/{3} | 软约束：{4}/{5} | 耗时：{6}ms | 强度：{7} | 上限：{8} | 评估次数：{9}",
+                "排座{0} | 满意度：{1:F1}% | 总罚分：{2} | 硬约束：{3}/{4} | 软约束：{5}/{6} | 耗时：{7}ms | 强度：{8} | 上限：{9} | 评估次数：{10}",
                 IsSuccess ? "成功" : "未完全成功",
                 GetSatisfactionPercentage(),
+                TotalScore,
                 HardConstraintsSatisfied,
                 HardConstraintsTotal,
                 SoftConstraintsSatisfied,

@@ -107,7 +107,9 @@ namespace ClassSeating.WinUI.Services
                     diff.CurrentSeated++;
 
                     StudentSeatPair before = prev.GetStudentSeat(student.Id);
-                    if (before == null)
+                    // 历史快照中停在停用座位上的记录视为当时未入座，不能算作未变/调整，
+                    // 也不能把停用座位排号计入平均排号变化。
+                    if (before == null || prev.IsSeatInactive(before.Row, before.Column, room.Columns))
                     {
                         diff.Added++;
                         continue;

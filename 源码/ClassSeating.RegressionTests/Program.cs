@@ -9005,6 +9005,24 @@ internal static class Program
             "停用座位占用不应计入快照对比：seated=" + diff.CurrentSeated
             + " unchanged=" + diff.Unchanged + " removed=" + diff.Removed);
 
+        var allActiveRoom = new Classroom(1, 2);
+        allActiveRoom.Seats[0, 0].Student = a;
+        allActiveRoom.Seats[0, 1].Student = b;
+        var prevWithInactive = new SeatingSnapshot
+        {
+            Name = "历史停用座位", Rows = 1, Columns = 2, InactiveSeats = [0]
+        };
+        prevWithInactive.Assignments.Add(Pair("a", 0, 0));
+        prevWithInactive.Assignments.Add(Pair("b", 0, 1));
+        SnapshotDiff reactivated = FairnessAnalyzer.Diff(allActiveRoom, [a, b], prevWithInactive);
+        Assert(reactivated.CurrentSeated == 2 && reactivated.Added == 1 && reactivated.Unchanged == 1
+            && reactivated.Moved == 0 && reactivated.Removed == 0 && reactivated.Moves.Count == 0,
+            "历史快照中停用座位的记录应按未入座计入新增，不能算作未变/调整：seated="
+            + reactivated.CurrentSeated + " added=" + reactivated.Added + " unchanged=" + reactivated.Unchanged
+            + " moved=" + reactivated.Moved + " removed=" + reactivated.Removed);
+        Assert(Math.Abs(reactivated.AvgRowDelta) < 1e-9,
+            "历史停用座位记录不应参与平均排号变化计算");
+
         var cls = new ClassGroup { Name = "停用报告", Classroom = room };
         cls.Students.Add(a);
         cls.Students.Add(b);
@@ -9218,6 +9236,40 @@ internal static class Program
         string changed = ResultComparisonFormatter.Describe(previous, worseAndRulesChanged);
         Assert(changed.Contains("增加 10，变差"), "罚分增加应说明变差：" + changed);
         Assert(changed.Contains("两次排座的规则数量不同"), "规则数量变化时应提示对比仅供参考：" + changed);
+
+        SeatingResult hardWorseButScoreLower = new()
+        {
+            Seed = 302,
+            TotalScore = 65,
+            HardConstraintsSatisfied = 2,
+            HardConstraintsTotal = 3,
+            SoftConstraintsSatisfied = 5,
+            SoftConstraintsTotal = 8,
+            ElapsedMilliseconds = 800
+        };
+        string hardPriority = ResultComparisonFormatter.Describe(previous, hardWorseButScoreLower);
+        Assert(hardPriority.Contains("总罚分 80 → 65（降低 15，但硬约束满足减少，整体变差）")
+            && !hardPriority.Contains("改善"),
+            "罚分下降但硬约束满足减少时不应标为改善：" + hardPriority);
+
+        SeatingResult hardBetterButScoreHigher = new()
+        {
+            Seed = 303,
+            TotalScore = 80,
+            HardConstraintsSatisfied = 3,
+            HardConstraintsTotal = 3,
+            SoftConstraintsSatisfied = 4,
+            SoftConstraintsTotal = 8,
+            ElapsedMilliseconds = 900
+        };
+        string hardBetter = ResultComparisonFormatter.Describe(hardWorseButScoreLower, hardBetterButScoreHigher);
+        Assert(hardBetter.Contains("总罚分 65 → 80（增加 15，但硬约束满足增加，整体改善）")
+            && !hardBetter.Contains("变差"),
+            "罚分增加但硬约束满足增加时应按硬约束标为改善：" + hardBetter);
+
+        SeatingResult summarySample = new() { IsSuccess = true, TotalScore = 42 };
+        Assert(summarySample.GetSummary().Contains("总罚分：42"),
+            "结果摘要应显式列出总罚分：" + summarySample.GetSummary());
 
         SeatingResult timed = new() { StopReason = SolveStopReason.TimeLimit };
         timed.Strength = SolveStrength.Low;
