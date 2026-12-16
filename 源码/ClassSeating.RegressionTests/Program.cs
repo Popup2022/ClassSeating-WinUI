@@ -271,6 +271,7 @@ internal static class Program
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
+            Test("快照当前状态匹配与索引一致性", SnapshotCurrentStateAndIndexConsistency),
             Test("快照共享布局索引与序列化边界", SnapshotLayoutIndexAndEscapeBoundaries),
             Test("内联班级改名会话合并与提交判定", InlineRenameSessionMergesTyping),
             Test("学生座位映射与懒加载行文本一致", StudentSeatMapAndLazyRowConsistency),
@@ -10338,6 +10339,157 @@ internal static class Program
         Assert(restoredS1History.Count == 0
             && realEngineS1.EvaluateRule(sameSeatRule) == previewS1Satisfied,
             "恢复 S1 后的真实历史评价应与预览评价一致（历史为空）");
+    }
+
+    private static void SnapshotCurrentStateAndIndexConsistency()
+    {
+        Student a = Student("a", "甲");
+        Student b = Student("b", "乙");
+        Classroom room = new(2, 3);
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].IsActive = false;
+        room.DeskmateGroups = [[0, 1], [2]];
+        SeatingSnapshot exact = SeatingSnapshot.FromClassroom(room, "当前", SnapshotType.Manual);
+
+        Assert(SeatingSnapshotQuery.MatchesClassroom(exact, room),
+            "与当前教室完全一致的快照应匹配当前状态");
+        Assert(SeatingSnapshotQuery.SnapshotRestoreUnchanged(exact, room, 0, 0),
+            "恢复当前且内容一致快照应判定为无变化");
+        Assert(!SeatingSnapshotQuery.SnapshotRestoreUnchanged(exact, room, 1, 0)
+            && !SeatingSnapshotQuery.SnapshotRestoreUnchanged(exact, room, -1, 0)
+            && !SeatingSnapshotQuery.SnapshotRestoreUnchanged(exact, room, 0, -1)
+            && !SeatingSnapshotQuery.SnapshotRestoreUnchanged(exact, room, 0, 1),
+            "非当前快照或非法索引恢复不应判定为无变化");
+        Assert(!SeatingSnapshotQuery.SnapshotRestoreUnchanged(null, room, 0, 0),
+            "空快照对象恢复不应判定为无变化");
+
+        ClassroomDirection savedDirection = room.Direction;
+        room.Direction = ClassroomDirection.East;
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(exact, room), "方向不同不应匹配当前快照");
+        room.Direction = savedDirection;
+
+        room.PodiumWidth += 1;
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(exact, room), "讲台宽度不同不应匹配当前快照");
+        room.PodiumWidth -= 1;
+
+        room.HasDeskmates = !room.HasDeskmates;
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(exact, room), "同桌开关不同不应匹配当前快照");
+        room.HasDeskmates = !room.HasDeskmates;
+
+        int savedPerDesk = room.StudentsPerDesk;
+        room.StudentsPerDesk = savedPerDesk == 2 ? 3 : 2;
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(exact, room), "每桌人数不同不应匹配当前快照");
+        room.StudentsPerDesk = savedPerDesk;
+
+        room.Seats[0, 1].IsActive = true;
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(exact, room), "座位启停不同不应匹配当前快照");
+        room.Seats[0, 1].IsActive = false;
+
+        List<List<int>> savedGroups = room.DeskmateGroups;
+        room.DeskmateGroups = [[0], [1], [2]];
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(exact, room), "同桌分组不同不应匹配当前快照");
+        room.DeskmateGroups = savedGroups;
+
+        room.Seats[1, 0].Student = b;
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(exact, room), "当前多出学生不应匹配快照");
+        room.Seats[1, 0].Student = null;
+
+        room.Seats[0, 0].Student = b;
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(exact, room), "同一座位学生不同不应匹配快照");
+        room.Seats[0, 0].Student = a;
+
+        var legacy = new SeatingSnapshot { Rows = 0, Columns = 0, InactiveSeats = null, DeskmateGroups = null };
+        legacy.Assignments.Add(Pair("a", 0, 0));
+        Assert(SeatingSnapshotQuery.MatchesClassroom(legacy, room),
+            "旧快照未记录的布局字段不应导致匹配失败");
+        legacy.Assignments.Clear();
+        Assert(!SeatingSnapshotQuery.MatchesClassroom(legacy, room),
+            "空旧快照不应匹配仍有人就座的教室");
+
+        Classroom emptyRoom = new(1, 2);
+        SeatingSnapshot emptySnap = SeatingSnapshot.FromClassroom(emptyRoom, "空教室", SnapshotType.Manual);
+        Assert(SeatingSnapshotQuery.MatchesClassroom(emptySnap, emptyRoom),
+            "空快照应匹配无人就座的同布局教室");
+        Assert(SeatingSnapshotQuery.SnapshotRestoreUnchanged(emptySnap, emptyRoom, 0, 0),
+            "恢复当前空快照应判定为无变化");
+        var legacyEmpty = new SeatingSnapshot { Rows = 0, Columns = 0, InactiveSeats = null, DeskmateGroups = null };
+        Assert(SeatingSnapshotQuery.MatchesClassroom(legacyEmpty, emptyRoom),
+            "空旧快照应匹配无人就座的教室");
+
+        DateTime baseTime = new(2026, 12, 17, 1, 0, 0, DateTimeKind.Utc);
+        Classroom newerRoom = new(1, 2);
+        newerRoom.Seats[0, 1].Student = a;
+        SeatingSnapshot newerNonEmpty = SeatingSnapshot.FromClassroom(newerRoom, "更新", SnapshotType.Manual);
+        newerNonEmpty.CreateTime = baseTime.AddMinutes(20);
+        emptySnap.CreateTime = baseTime.AddMinutes(10);
+        Classroom olderRoom = new(1, 2);
+        olderRoom.Seats[0, 0].Student = b;
+        SeatingSnapshot olderNonEmpty = SeatingSnapshot.FromClassroom(olderRoom, "更旧", SnapshotType.Manual);
+        olderNonEmpty.CreateTime = baseTime;
+        List<SeatingSnapshot> emptyAnchored = [newerNonEmpty, emptySnap, olderNonEmpty];
+        List<SeatingSnapshot> anchoredHistory =
+            SeatingSnapshotQuery.BuildHistoryForCurrentState(emptyAnchored, 1, emptyRoom);
+        Assert(anchoredHistory.Count == 1 && ReferenceEquals(anchoredHistory[0], olderNonEmpty),
+            "恢复空快照后的历史只能取锚点之前快照，不能把更新快照当成上一次");
+        List<SeatingSnapshot> anchoredPreview = SeatingSnapshotQuery.BuildPreviewHistory(emptyAnchored, 1);
+        Assert(anchoredPreview.Count == anchoredHistory.Count
+            && ReferenceEquals(anchoredPreview[0], anchoredHistory[0]),
+            "空快照预览与恢复后的历史口径应一致");
+
+        SeatingSnapshot emptyNewer = SeatingSnapshot.FromClassroom(emptyRoom, "空1", SnapshotType.Manual);
+        SeatingSnapshot emptyDup = SeatingSnapshot.FromClassroom(emptyRoom, "空2", SnapshotType.Manual);
+        List<SeatingSnapshot> prefixList = [emptyNewer, emptyDup, olderNonEmpty];
+        List<SeatingSnapshot> prefixHistory =
+            SeatingSnapshotQuery.BuildHistoryForCurrentState(prefixList, -1, emptyRoom);
+        Assert(prefixHistory.Count == 1 && ReferenceEquals(prefixHistory[0], olderNonEmpty),
+            "无当前索引时开头连续空快照应视为与当前相同并去重，不能吞掉真实历史");
+
+        Classroom curRoom = new(1, 2);
+        curRoom.Seats[0, 0].Student = a;
+        Classroom otherRoom = new(1, 2);
+        otherRoom.Seats[0, 1].Student = a;
+        SeatingSnapshot sNewer = SeatingSnapshot.FromClassroom(otherRoom, "新", SnapshotType.Manual);
+        SeatingSnapshot sMismatchCurrent = SeatingSnapshot.FromClassroom(otherRoom, "失配当前", SnapshotType.Manual);
+        SeatingSnapshot sOld = SeatingSnapshot.FromClassroom(otherRoom, "旧", SnapshotType.Manual);
+        List<SeatingSnapshot> mismatchList = [sNewer, sMismatchCurrent, sOld];
+        List<SeatingSnapshot> mismatchHistory =
+            SeatingSnapshotQuery.BuildHistoryForCurrentState(mismatchList, 1, curRoom);
+        Assert(mismatchHistory.Count == 3
+            && ReferenceEquals(mismatchHistory[0], sNewer)
+            && ReferenceEquals(mismatchHistory[1], sMismatchCurrent)
+            && ReferenceEquals(mismatchHistory[2], sOld),
+            "CurrentSnapshotIndex 指向内容失配快照时，它也应是有效历史，不能无条件跳过");
+        Assert(SeatingSnapshotQuery.BuildHistoryForCurrentState(null, -1, curRoom).Count == 0
+            && SeatingSnapshotQuery.BuildHistoryForCurrentState(mismatchList, -1, null).Count == 0,
+            "空列表或空教室应返回空历史");
+
+        var cls = new ClassGroup();
+        var snap0 = new SeatingSnapshot { Id = "0", Name = "0" };
+        var snap1 = new SeatingSnapshot { Id = "1", Name = "1" };
+        var snap2 = new SeatingSnapshot { Id = "2", Name = "2" };
+        cls.Snapshots.Add(snap0);
+        cls.Snapshots.Add(snap1);
+        cls.Snapshots.Add(snap2);
+        cls.CurrentSnapshotIndex = 1;
+        cls.RemoveSnapshot(0);
+        Assert(cls.Snapshots.Count == 2 && cls.CurrentSnapshotIndex == 0
+            && ReferenceEquals(cls.Snapshots[0], snap1),
+            "删除当前快照之前的快照后当前索引应随之前移");
+        cls.RemoveSnapshot(0);
+        Assert(cls.Snapshots.Count == 1 && cls.CurrentSnapshotIndex == -1
+            && ReferenceEquals(cls.Snapshots[0], snap2),
+            "删除当前快照后当前索引应清空");
+        cls.RemoveSnapshot(0);
+        Assert(cls.Snapshots.Count == 0 && cls.CurrentSnapshotIndex == -1,
+            "删除最后一份快照后当前索引应保持 -1");
+        cls.RemoveSnapshot(0);
+        Assert(cls.Snapshots.Count == 0 && cls.CurrentSnapshotIndex == -1,
+            "对空快照列表删除不应破坏索引");
+        cls.AddSnapshot(snap0, 2);
+        cls.AddSnapshot(snap1, 2);
+        Assert(cls.Snapshots.Count == 2 && cls.CurrentSnapshotIndex == 0
+            && ReferenceEquals(cls.Snapshots[0], snap1) && ReferenceEquals(cls.Snapshots[1], snap0),
+            "添加快照应按上限保留最新项并标记为当前");
     }
 
     private static void SnapshotLayoutIndexAndEscapeBoundaries()

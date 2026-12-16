@@ -139,6 +139,137 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>
+        /// 判断快照记录的状态是否与当前教室完全一致：已记录的布局参数、座位启停、同桌分组，
+        /// 以及全部学生座位逐项对应。旧快照未记录的字段（布局为 0、InactiveSeats/DeskmateGroups 为 null）不参与比较；
+        /// 空快照也可以匹配当前无人就座的教室，不能因人数为 0 就判定不匹配。
+        /// </summary>
+        public static bool MatchesClassroom(SeatingSnapshot snap, Classroom room)
+        {
+            if (snap == null || snap.Assignments == null || room == null || room.Seats == null) return false;
+            if (room.Rows <= 0 || room.Columns <= 0
+                || room.Seats.GetLength(0) != room.Rows || room.Seats.GetLength(1) != room.Columns)
+                return false;
+            if (snap.Rows > 0 && snap.Columns > 0)
+            {
+                if (snap.Rows != room.Rows || snap.Columns != room.Columns
+                    || snap.Direction != room.Direction || snap.PodiumWidth != room.PodiumWidth
+                    || snap.HasDeskmates != room.HasDeskmates
+                    || (snap.StudentsPerDesk > 0 && snap.StudentsPerDesk != room.StudentsPerDesk))
+                    return false;
+            }
+
+            int snapshotColumns = snap.Columns > 0 ? snap.Columns : room.Columns;
+            HashSet<int> inactivePositions = null;
+            if (snap.InactiveSeats != null)
+            {
+                inactivePositions = new HashSet<int>(snap.InactiveSeats);
+                for (int r = 0; r < room.Rows; r++)
+                {
+                    for (int c = 0; c < room.Columns; c++)
+                    {
+                        Seat seat = room.Seats[r, c];
+                        if (seat == null) return false;
+                        bool expectedActive = !inactivePositions.Contains(r * snapshotColumns + c);
+                        if (seat.IsActive != expectedActive) return false;
+                    }
+                }
+            }
+            if (snap.DeskmateGroups != null && snap.Columns == room.Columns
+                && !SameGroupLists(room.DeskmateGroups, snap.DeskmateGroups))
+                return false;
+
+            HashSet<long> occupiedPositions = new();
+            HashSet<string> assignedStudents = new(StringComparer.Ordinal);
+            foreach (StudentSeatPair pair in snap.Assignments)
+            {
+                if (pair == null) return false;
+                if (pair.Row < 0 || pair.Row >= room.Rows || pair.Column < 0 || pair.Column >= room.Columns)
+                    return false;
+                if (inactivePositions != null
+                    && inactivePositions.Contains(pair.Row * snapshotColumns + pair.Column))
+                    return false;
+                long key = ((long)pair.Row << 32) | (uint)pair.Column;
+                if (!occupiedPositions.Add(key)) return false;
+                if (pair.StudentId == null || !assignedStudents.Add(pair.StudentId)) return false;
+                Seat seat = room.Seats[pair.Row, pair.Column];
+                if (seat == null || seat.Student == null
+                    || !string.Equals(seat.Student.Id, pair.StudentId, StringComparison.Ordinal))
+                    return false;
+            }
+            for (int r = 0; r < room.Rows; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    Seat seat = room.Seats[r, c];
+                    if (seat == null) return false;
+                    if (seat.Student == null) continue;
+                    long key = ((long)r << 32) | (uint)c;
+                    if (!occupiedPositions.Contains(key)) return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool SameGroupLists(List<List<int>> left, List<List<int>> right)
+        {
+            if (ReferenceEquals(left, right)) return true;
+            if (left == null || right == null || left.Count != right.Count) return false;
+            for (int i = 0; i < left.Count; i++)
+            {
+                List<int> a = left[i];
+                List<int> b = right[i];
+                if (ReferenceEquals(a, b)) continue;
+                if (a == null || b == null || a.Count != b.Count) return false;
+                for (int j = 0; j < a.Count; j++)
+                    if (a[j] != b[j]) return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// 恢复快照是否不会改变任何状态：必须是当前标记的快照且内容与当前教室完全一致。
+        /// 用于避免重复恢复当前快照产生空撤销步骤、清空重做栈或误标已修改。
+        /// </summary>
+        public static bool SnapshotRestoreUnchanged(SeatingSnapshot snapshot, Classroom room,
+            int currentIndex, int restoreIndex)
+        {
+            return snapshot != null && restoreIndex >= 0 && currentIndex == restoreIndex
+                && MatchesClassroom(snapshot, room);
+        }
+
+        /// <summary>
+        /// 构建当前编辑状态的历史快照列表：若 CurrentSnapshotIndex 指向的快照与当前教室一致，
+        /// 使用与预览一致的“锚点之前”历史；否则按新→旧顺序排除开头连续与当前相同的快照。
+        /// 注意非匹配的 CurrentSnapshotIndex 指向快照仍可能是一份有效历史，不能无条件跳过。
+        /// </summary>
+        public static List<SeatingSnapshot> BuildHistoryForCurrentState(IList<SeatingSnapshot> snapshots,
+            int currentIndex, Classroom room)
+        {
+            List<SeatingSnapshot> history = [];
+            if (snapshots == null || room == null) return history;
+            if (currentIndex >= 0 && currentIndex < snapshots.Count)
+            {
+                SeatingSnapshot currentSnap = snapshots[currentIndex];
+                if (currentSnap != null && MatchesClassroom(currentSnap, room))
+                    return BuildHistoryBefore(snapshots, currentIndex);
+            }
+
+            bool contentPrefix = true;
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                SeatingSnapshot snap = snapshots[i];
+                if (snap == null) continue;
+                if (contentPrefix)
+                {
+                    if (MatchesClassroom(snap, room)) continue;
+                    contentPrefix = false;
+                }
+                history.Add(snap);
+            }
+            return history;
+        }
+
+        /// <summary>
         /// 构建某个锚点快照之前（更旧）的历史列表：排除锚点自身与更新快照，
         /// 以锚点布局为基准跳过最近连续相同布局的快照，保留输入列表的新→旧顺序。
         /// </summary>

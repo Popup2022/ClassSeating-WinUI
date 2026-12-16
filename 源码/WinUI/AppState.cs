@@ -669,68 +669,11 @@ namespace ClassSeating.WinUI
 
         public List<SeatingSnapshot> GetHistorySnapshotsForCurrentState()
         {
-            List<SeatingSnapshot> history = [];
-            if (Class == null || Class.Snapshots == null) return history;
-
+            if (Class == null || Class.Snapshots == null) return [];
             // 当前布局正好是某个已恢复/选中的快照时，历史只取比它更旧的快照，
             // 与快照预览评价口径一致，不能把列表里更新的快照当成“上一次”。
-            int currentIndex = Class.CurrentSnapshotIndex;
-            if (currentIndex >= 0 && currentIndex < Class.Snapshots.Count)
-            {
-                SeatingSnapshot currentSnap = Class.Snapshots[currentIndex];
-                if (currentSnap != null && SnapshotMatchesCurrent(currentSnap))
-                    return SeatingSnapshotQuery.BuildHistoryBefore(Class.Snapshots, currentIndex);
-            }
-
-            // 快照按“新→旧”排列。连续与当前布局相同的快照都不算“上一次”，
-            // 直到遇到第一份不同内容为止，避免最近多次保存吞掉真正的历史。
-            bool contentPrefix = true;
-            for (int i = 0; i < Class.Snapshots.Count; i++)
-            {
-                SeatingSnapshot snap = Class.Snapshots[i];
-                if (snap == null) continue;
-                if (i == Class.CurrentSnapshotIndex) continue;
-                if (contentPrefix)
-                {
-                    if (SnapshotMatchesCurrent(snap)) continue;
-                    contentPrefix = false;
-                }
-                history.Add(snap);
-            }
-            return history;
-        }
-
-        /// <summary>
-        /// 快照内容是否就是当前座位布局。刚保存的快照不是“上一次”，
-        /// 必须排除，否则历史规则会拿当前布局和自己比较而永远不满足。
-        /// </summary>
-        private bool SnapshotMatchesCurrent(SeatingSnapshot snap)
-        {
-            if (snap == null || snap.Assignments == null || Class == null || Class.Classroom == null)
-                return false;
-            Classroom room = Class.Classroom;
-            if (snap.Assignments.Count == 0) return false;
-
-            foreach (StudentSeatPair pair in snap.Assignments)
-            {
-                if (pair == null) return false;
-                if (pair.Row < 0 || pair.Row >= room.Rows
-                    || pair.Column < 0 || pair.Column >= room.Columns) return false;
-                Seat seat = room.Seats[pair.Row, pair.Column];
-                if (seat == null || seat.Student == null) return false;
-                if (seat.Student.Id != pair.StudentId) return false;
-            }
-
-            int currentSeated = 0;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Seat seat = room.Seats[r, c];
-                    if (seat != null && seat.IsActive && seat.Student != null) currentSeated++;
-                }
-            }
-            return currentSeated == snap.Assignments.Count;
+            return SeatingSnapshotQuery.BuildHistoryForCurrentState(Class.Snapshots,
+                Class.CurrentSnapshotIndex, Class.Classroom);
         }
 
         #endregion
@@ -1842,6 +1785,12 @@ namespace ClassSeating.WinUI
             SeatingSnapshot snap = Class.GetSnapshot(index);
             if (snap == null) return false;
             if (RejectInPresentation()) return false;
+            if (SeatingSnapshotQuery.SnapshotRestoreUnchanged(snap, Class.Classroom,
+                Class.CurrentSnapshotIndex, index))
+            {
+                RaiseStatus("当前座位已经是该快照的内容");
+                return false;
+            }
             if (!PushUndo("恢复快照")) return false;
             Classroom room = Class.Classroom;
             string layoutNote = "";
@@ -1889,7 +1838,9 @@ namespace ClassSeating.WinUI
             ApplySnapshot(room, Class.Students, snap, out int dropped);
             ApplySnapshotSeatStates(room, snap);
             bool totalFailure = snappedCount(snap) > 0 && dropped >= snappedCount(snap);
-            Class.CurrentSnapshotIndex = totalFailure ? -1 : index;
+            // 只要有座位未能还原，当前教室就不再与快照内容一致，不能继续把它标成“当前快照”；
+            // 只有完整还原（dropped == 0，包括空快照）才把当前快照索引指向它。
+            Class.CurrentSnapshotIndex = dropped == 0 ? index : -1;
             LastArrangeResult = null;
             SetDirty(true);
             string dropNote = "";

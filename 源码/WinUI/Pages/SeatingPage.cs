@@ -47,6 +47,9 @@ namespace ClassSeating.WinUI.Pages
         private bool _suppressPreview;
         private readonly bool _suppressSnapshotRefresh;
         private bool _snapshotSortDescending = true;
+        // 列表项构建时的快照 Id：刷新前 State.Snapshots 已被增删/重排，
+        // 旧索引不能再用来回查新列表，否则会选中另一份快照。
+        private readonly Dictionary<ListViewItem, string> _snapshotItemIds = [];
 
         public SeatingPage(AppState state, IntPtr hwnd, Action<string> navigate = null)
         {
@@ -1158,6 +1161,7 @@ namespace ClassSeating.WinUI.Pages
             if (!HasClass)
             {
                 _suppressPreview = true;
+                _snapshotItemIds.Clear();
                 ListSnapshots.Items.Clear();
                 _suppressPreview = false;
                 UpdateSnapshotUi(false);
@@ -1165,15 +1169,20 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             bool hadFocus = ListSnapshots.FocusState != FocusState.Unfocused;
-            int selected = SelectedSnapshotIndex;
+            string selectedId = null;
+            if (ListSnapshots.SelectedItem is ListViewItem selectedItem)
+                _snapshotItemIds.TryGetValue(selectedItem, out selectedId);
             List<SeatingSnapshot> snapshots = _state.Class.Snapshots;
-            string selectedId = selected >= 0 && selected < snapshots.Count && snapshots[selected] != null
-                ? snapshots[selected].Id : null;
 
             _suppressPreview = true;
+            _snapshotItemIds.Clear();
             ListSnapshots.Items.Clear();
             foreach (int i in GetSnapshotDisplayIndices())
-                ListSnapshots.Items.Add(BuildSnapshotItem(i, snapshots[i]));
+            {
+                ListViewItem item = BuildSnapshotItem(i, snapshots[i]);
+                _snapshotItemIds[item] = snapshots[i] == null ? null : snapshots[i].Id;
+                ListSnapshots.Items.Add(item);
+            }
 
             // 新增/删除/排序会使索引变化，优先按快照 Id 找回原来选中的项。
             ListViewItem target = FindSnapshotItemById(selectedId);
