@@ -58,6 +58,7 @@ namespace ClassSeating.Services
         private readonly HashSet<string> _lnsTargetedRuleIds = new(StringComparer.Ordinal);
         private long _temperatureProbeDeadlineMs = long.MaxValue;
         private List<Seat> _activeSeats;
+        private Dictionary<string, int> _studentTokenIndex;
         private bool? _initiallyAllSeated;
 
         // 分层精确目标缓存：0=硬约束，1=高，2=中，3=低。
@@ -250,6 +251,7 @@ namespace ClassSeating.Services
         public SeatingResult Solve(CancellationToken token = default)
         {
             _activeSeats = null;
+            _studentTokenIndex = null;
             try
             {
                 return SolveCore(token);
@@ -257,6 +259,7 @@ namespace ClassSeating.Services
             finally
             {
                 _activeSeats = null;
+                _studentTokenIndex = null;
             }
         }
 
@@ -1821,8 +1824,13 @@ namespace ClassSeating.Services
 
         private int[] CreateGenome(IReadOnlyList<Seat> seats)
         {
-            Dictionary<string, int> studentTokens = [];
-            for (int i = 0; i < _students.Count; i++) studentTokens[_students[i].Id] = i;
+            Dictionary<string, int> studentTokens = _studentTokenIndex;
+            if (studentTokens == null)
+            {
+                studentTokens = new Dictionary<string, int>(_students.Count);
+                for (int i = 0; i < _students.Count; i++) studentTokens[_students[i].Id] = i;
+                _studentTokenIndex = studentTokens;
+            }
             int[] genome = new int[seats.Count];
             int dummy = _students.Count;
             for (int i = 0; i < seats.Count; i++)

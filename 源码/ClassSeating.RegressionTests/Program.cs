@@ -26,6 +26,8 @@ internal static class Program
             return SeatingBenchmark.RunSortRuleProfileCli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-ui-3600", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunUiScaleProfileCli();
+        if (args.Length > 0 && string.Equals(args[0], "--profile-student-list", StringComparison.OrdinalIgnoreCase))
+            return ProfileStudentList();
         Directory.CreateDirectory(TempRoot);
         string filter = args.Length > 0 ? args[0] : null;
         var tests = new List<KeyValuePair<string, Action>>
@@ -256,7 +258,8 @@ internal static class Program
             Test("可打印座位表停用学生与文件名清洗", PrintableHtmlKeepsInactiveOccupants),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
-            Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine)
+            Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
+            Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -6025,6 +6028,78 @@ internal static class Program
             "扫描完成仍未找到应提示并结束定位");
         Assert(LibraryFocusPolicy.Resolve(true, false, true, true, true) == LibraryFocusAction.HintAndClear,
             "扫描完成仍未找到（即使刷新标记仍在）应提示并结束定位");
+    }
+
+    private static void StudentRowProjectionBuildsVirtualizedModels()
+    {
+        List<Student> students = [];
+        for (int i = 0; i < 5; i++) students.Add(Student("s" + i, "学生" + i));
+        Dictionary<string, string> seats = new()
+        {
+            ["s0"] = "1排1列",
+            ["s3"] = "2排2列"
+        };
+        object context = new();
+        List<StudentRowData> rows = StudentRowProjection.Build(students, seats, context);
+        Assert(rows.Count == 5 && rows[0].Index == 1 && rows[4].Index == 5,
+            "学生列表行模型序号或数量错误");
+        Assert(ReferenceEquals(rows[2].Student, students[2]) && ReferenceEquals(rows[0].Context, context),
+            "学生列表行模型未保留学生或渲染上下文引用");
+        Assert(rows[0].HasSeat && rows[0].SeatText == "1排1列"
+            && rows[3].HasSeat && rows[3].SeatText == "2排2列",
+            "已入座行的座位文本错误");
+        Assert(!rows[1].HasSeat && rows[1].SeatText == "未入座" && !rows[2].HasSeat,
+            "未入座行的座位文本错误");
+        List<StudentRowData> empty = StudentRowProjection.Build(null, seats);
+        Assert(empty != null && empty.Count == 0, "空学生列表投影应返回空列表");
+
+        List<Student> big = [];
+        for (int i = 0; i < 3600; i++) big.Add(Student("b" + i, "学生" + i));
+        Dictionary<string, string> bigSeats = new() { ["b3599"] = "60排60列" };
+        List<StudentRowData> bigRows = StudentRowProjection.Build(big, bigSeats);
+        Assert(bigRows.Count == 3600 && bigRows[3599].Index == 3600
+            && bigRows[3599].HasSeat && bigRows[3599].SeatText == "60排60列"
+            && !bigRows[3598].HasSeat && bigRows[3598].SeatText == "未入座",
+            "3600 人规模下行模型投影顺序或座位映射错误");
+    }
+
+    private static int ProfileStudentList()
+    {
+        foreach (int count in new[] { 300, 3600 })
+        {
+            List<Student> students = new(count);
+            for (int i = 0; i < count; i++)
+            {
+                Student student = Student("s" + i, "学生" + i.ToString("0000"));
+                student.StudentNumber = (i + 1).ToString();
+                student.Group = "第" + (i % 8 + 1) + "组";
+                students.Add(student);
+            }
+            Dictionary<string, string> seats = [];
+            for (int i = 0; i < Math.Min(count, 48); i++)
+                seats[students[i].Id] = (i / 12 + 1) + "排" + (i % 12 + 1) + "列";
+
+            StudentRowProjection.Build(students, seats, new object());
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            const int runs = 10;
+            Stopwatch sw = Stopwatch.StartNew();
+            List<StudentRowData> rows = null;
+            for (int r = 0; r < runs; r++)
+                rows = StudentRowProjection.Build(students, seats, null);
+            sw.Stop();
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            Console.WriteLine("学生列表行模型投影 count=" + count
+                + " runs=" + runs
+                + " avg=" + (sw.Elapsed.TotalMilliseconds / runs).ToString("0.000",
+                    System.Globalization.CultureInfo.InvariantCulture) + " ms"
+                + " allocated/run≈" + ((allocated / runs) / 1024.0).ToString("0.0",
+                    System.Globalization.CultureInfo.InvariantCulture) + " KiB"
+                + " rows=" + (rows?.Count ?? 0));
+        }
+        return 0;
     }
 
     private static void DiagnosisIgnoresDisabledCompositeChildren()

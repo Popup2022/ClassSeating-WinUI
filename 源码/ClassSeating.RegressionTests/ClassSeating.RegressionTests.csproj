@@ -44,6 +44,7 @@
     <Compile Include="..\WinUI\Helpers\DefaultUserDialogDirectory.cs" Link="Helpers\DefaultUserDialogDirectory.cs" />
     <Compile Include="..\WinUI\Helpers\SeatingPrintableHtml.cs" Link="Helpers\SeatingPrintableHtml.cs" />
     <Compile Include="..\WinUI\Helpers\LibraryFocusPolicy.cs" Link="Helpers\LibraryFocusPolicy.cs" />
+    <Compile Include="..\WinUI\Helpers\StudentRowProjection.cs" Link="Helpers\StudentRowProjection.cs" />
     <Compile Include="..\WinUI\Helpers\RulePresetApplicator.cs" Link="Helpers\RulePresetApplicator.cs" />
     <Compile Include="..\WinUI\Helpers\DataDirectoryPolicy.cs" Link="Helpers\DataDirectoryPolicy.cs" />
     <Compile Include="..\WinUI\Helpers\DataDirectoryMigrator.cs" Link="Helpers\DataDirectoryMigrator.cs" />

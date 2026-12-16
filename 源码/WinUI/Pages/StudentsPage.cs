@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using ClassSeating.Models;
+using ClassSeating.WinUI.Controls;
 using ClassSeating.WinUI.Helpers;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
@@ -28,6 +29,8 @@ namespace ClassSeating.WinUI.Pages
         private readonly IntPtr _hwnd;
         private readonly bool _ready;
         private List<Student> _filtered = [];
+        private List<StudentRowData> _rows = [];
+        private StudentRowRenderContext _renderContext;
         private readonly Dictionary<int, TextBlock> _sortArrows = [];
         private bool _suppressSelection;
         private bool _suppressSortRefresh;
@@ -497,8 +500,7 @@ namespace ClassSeating.WinUI.Pages
             _tableWidth = rowWidth;
             if (double.IsNaN(HeaderGrid.Width) || Math.Abs(HeaderGrid.Width - headerWidth) > 0.5)
                 HeaderGrid.Width = headerWidth;
-            foreach (object entry in ListStudents.Items)
-                if (entry is ListViewItem item) item.MinWidth = rowWidth;
+            if (_renderContext != null) _renderContext.RowWidth = rowWidth;
         }
 
         private ScrollViewer GetListScrollViewer()
@@ -615,27 +617,35 @@ namespace ClassSeating.WinUI.Pages
             List<string> selectedIds = [];
             foreach (object obj in ListStudents.SelectedItems)
             {
-                ListViewItem selectedItem = obj as ListViewItem;
-                Student selectedStudent = selectedItem == null ? null : selectedItem.Tag as Student;
+                Student selectedStudent = StudentOf(obj);
                 if (selectedStudent != null) selectedIds.Add(selectedStudent.Id);
             }
 
-            _suppressSelection = true;
-            ListStudents.Items.Clear();
-            List<ListViewItem> items = [];
-            for (int i = 0; i < list.Count; i++)
+            List<StudentRowColumn> rowColumns = [];
+            foreach (ListColumn column in _columns)
             {
-                ListViewItem item = BuildItem(i + 1, list[i], seats);
-                ListStudents.Items.Add(item);
-                items.Add(item);
+                rowColumns.Add(new StudentRowColumn
+                {
+                    Key = column.Key,
+                    Width = column.Width,
+                    MinWidth = column.MinWidth
+                });
             }
+            StudentRowRenderContext context = new(
+                rowColumns, Visuals.Palette(this), _tableWidth > 0 ? _tableWidth : 600);
+            _renderContext = context;
+            _rows = StudentRowProjection.Build(list, seats, context);
+
+            _suppressSelection = true;
+            ListStudents.SelectedItems.Clear();
+            ListStudents.ItemsSource = _rows;
             if (selectedIds.Count > 0)
             {
                 HashSet<string> keep = [.. selectedIds];
-                foreach (ListViewItem item in items)
+                foreach (StudentRowData row in _rows)
                 {
-                    Student student = item.Tag as Student;
-                    if (student != null && keep.Contains(student.Id)) item.IsSelected = true;
+                    if (row.Student != null && keep.Contains(row.Student.Id))
+                        ListStudents.SelectedItems.Add(row);
                 }
             }
             _suppressSelection = false;
@@ -693,121 +703,25 @@ namespace ClassSeating.WinUI.Pages
                 selected > 0 ? " · 已选 " + selected + " 名" : "");
         }
 
+        private static Student StudentOf(object item)
+        {
+            return (item as StudentRowData)?.Student;
+        }
+
         private List<Student> GetSelectedStudents()
         {
             List<Student> list = [];
             foreach (object obj in ListStudents.SelectedItems)
             {
-                ListViewItem item = obj as ListViewItem;
-                Student student = item == null ? null : item.Tag as Student;
+                Student student = StudentOf(obj);
                 if (student != null) list.Add(student);
             }
             return list;
         }
 
-        private ListViewItem BuildItem(int index, Student s, Dictionary<string, string> seats)
-        {
-            SeatPalette palette = Visuals.Palette(this);
-            Grid grid = new() { Padding = new Thickness(10, 6, 10, 6) };
-            for (int i = 0; i < _columns.Count; i++)
-                grid.ColumnDefinitions.Add(new ColumnDefinition
-                {
-                    Width = _columns[i].Width,
-                    MinWidth = _columns[i].MinWidth
-                });
-
-            for (int i = 0; i < _columns.Count; i++)
-            {
-                ListColumn column = _columns[i];
-                switch (column.Key)
-                {
-                    case "#":
-                        AddCell(grid, i, index.ToString(), false);
-                        break;
-                    case "name":
-                        AddCell(grid, i, s.Name, true);
-                        break;
-                    case "number":
-                        AddCell(grid, i, s.StudentNumber, false);
-                        break;
-                    case "gender":
-                        AddCell(grid, i, s.HasGender ? Visuals.GenderText(s.Gender) : "", false);
-                        break;
-                    case "height":
-                        AddCell(grid, i, s.HeightText, false);
-                        break;
-                    case "vision":
-                        {
-                            TextBlock vision = AddCell(grid, i, s.VisionText, false);
-                            if (s.NeedsFrontRow)
-                                vision.Foreground = Visuals.Brush(palette.VisionAlert);
-                        }
-                        break;
-                    case "group":
-                        AddCell(grid, i, s.Group, false);
-                        break;
-                    case "leader":
-                        AddCell(grid, i, s.IsLeader ? "是" : "", false);
-                        break;
-                    case "grade":
-                        AddCell(grid, i, s.GradeText, false);
-                        break;
-                    case "notes":
-                        {
-                            TextBlock notes = AddCell(grid, i, s.Notes, false);
-                            notes.TextTrimming = TextTrimming.CharacterEllipsis;
-                        }
-                        break;
-                    case "seat":
-                        {
-                            if (!seats.TryGetValue(s.Id, out string seat)) seat = "未入座";
-                            TextBlock seatText = AddCell(grid, i, seat, false);
-                            if (!seats.ContainsKey(s.Id))
-                                seatText.Foreground = Visuals.Brush(palette.SeatSubText);
-                        }
-                        break;
-                    default:
-                        {
-                            if (!column.Key.StartsWith("custom:", StringComparison.Ordinal)) break;
-                            string propertyKey = column.Key[7..];
-                            AddCell(grid, i, GetCustomPropertyValue(s, propertyKey), false);
-                        }
-                        break;
-                }
-            }
-
-            ListViewItem item = new()
-            {
-                Content = grid,
-                Tag = s,
-                MinWidth = _tableWidth > 0 ? _tableWidth : 600,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch
-            };
-            item.RightTapped += StudentItem_RightTapped;
-            AutomationProperties.SetName(item, s.Name ?? "");
-            AutomationProperties.SetHelpText(item, "双击编辑，右键查看更多操作");
-            return item;
-        }
-
-        private static TextBlock AddCell(Grid grid, int column, string text, bool bold)
-        {
-            TextBlock block = new()
-            {
-                Text = text ?? "",
-                FontSize = 13,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            if (bold) block.FontWeight = FontWeights.SemiBold;
-            Grid.SetColumn(block, column);
-            grid.Children.Add(block);
-            return block;
-        }
-
         private Student GetSelected()
         {
-            ListViewItem item = ListStudents.SelectedItem as ListViewItem;
-            return item == null ? null : item.Tag as Student;
+            return StudentOf(ListStudents.SelectedItem);
         }
 
         #endregion
@@ -879,11 +793,23 @@ namespace ClassSeating.WinUI.Pages
                 // 双击列表空白处时 e.OriginalSource 不是行，不能沿用上一次选中的学生。
                 ListViewItem item = Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
                 if (item == null) return;
-                Student student = item.Tag as Student;
-                if (student == null) return;
-                ListStudents.SelectedItem = item;
+                StudentRowData row = ListStudents.ItemFromContainer(item) as StudentRowData
+                    ?? item.DataContext as StudentRowData;
+                if (row?.Student == null) return;
+                ListStudents.SelectedItem = row;
                 await EditSelectedAsync();
             });
+        }
+
+        private void ListStudents_ContainerContentChanging(ListViewBase sender,
+            ContainerContentChangingEventArgs args)
+        {
+            if (args.InRecycleQueue) return;
+            if (args.ItemContainer is ListViewItem container && args.Item is StudentRowData row)
+            {
+                AutomationProperties.SetName(container, row.Student?.Name ?? "");
+                AutomationProperties.SetHelpText(container, "双击编辑，右键查看更多操作");
+            }
         }
 
         private async Task EditSelectedAsync()
@@ -1710,21 +1636,24 @@ namespace ClassSeating.WinUI.Pages
 
         private void ListStudents_RightTapped(object sender, RightTappedRoutedEventArgs e)
         {
-            if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;
-            e.Handled = true;
-            ShowEmptyAreaMenu(e.GetPosition(ListStudents));
-        }
-
-        private void StudentItem_RightTapped(object sender, RightTappedRoutedEventArgs e)
-        {
-            ListViewItem item = sender as ListViewItem;
-            if (item == null) return;
+            if (!_ready) return;
+            ListViewItem item = Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
+            if (item == null)
+            {
+                e.Handled = true;
+                ShowEmptyAreaMenu(e.GetPosition(ListStudents));
+                return;
+            }
+            StudentRowData row = ListStudents.ItemFromContainer(item) as StudentRowData
+                ?? item.DataContext as StudentRowData;
+            if (row?.Student == null) return;
             e.Handled = true;
             if (!item.IsSelected)
             {
                 ListStudents.SelectedItems.Clear();
-                item.IsSelected = true;
+                ListStudents.SelectedItem = row;
             }
+            UpdateSelectionUi();
             ShowStudentMenu(item, e.GetPosition(item));
         }
 
@@ -1876,17 +1805,15 @@ namespace ClassSeating.WinUI.Pages
 
         private void InvertSelection()
         {
-            List<ListViewItem> current = [];
+            HashSet<StudentRowData> current = [];
             foreach (object obj in ListStudents.SelectedItems)
             {
-                ListViewItem item = obj as ListViewItem;
-                if (item != null) current.Add(item);
+                if (obj is StudentRowData row) current.Add(row);
             }
-            foreach (ListViewItem item in current) item.IsSelected = false;
-            foreach (object obj in ListStudents.Items)
+            ListStudents.SelectedItems.Clear();
+            foreach (StudentRowData row in _rows)
             {
-                ListViewItem item = obj as ListViewItem;
-                if (item != null && !current.Contains(item)) item.IsSelected = true;
+                if (!current.Contains(row)) ListStudents.SelectedItems.Add(row);
             }
             UpdateSelectionUi();
         }

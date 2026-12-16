@@ -125,12 +125,18 @@
                     <ListView x:Name="ListStudents" SelectionMode="Extended"
                               IsMultiSelectCheckBoxEnabled="True"
                               SelectionChanged="ListStudents_SelectionChanged"
+                              ContainerContentChanging="ListStudents_ContainerContentChanging"
                               DoubleTapped="ListStudents_DoubleTapped" BorderThickness="0"
                               Background="Transparent"
                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
                               ScrollViewer.HorizontalScrollMode="Auto"
                               ScrollViewer.VerticalScrollBarVisibility="Auto"
                               ScrollViewer.VerticalScrollMode="Auto">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <controls:StudentRowView RightTapped="ListStudents_RightTapped" />
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem">
                                 <Setter Property="Padding" Value="0" />
