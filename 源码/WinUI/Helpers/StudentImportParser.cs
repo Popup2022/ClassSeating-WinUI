@@ -94,8 +94,13 @@ namespace ClassSeating.WinUI.Helpers
             for (int i = 0; i < records.Count; i++)
             {
                 string raw = records[i];
-                string line = (raw ?? "").Trim();
-                if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
+                // 行首空列会表现为行首分隔符：Tab 分隔时不能把行首/行尾 Tab 当成可裁剪空白，
+                // 否则“序号\t姓名\t性别”下首列为空的记录会整体左移，姓名错读成性别。
+                string line = separator == '\t'
+                    ? (raw ?? "").Trim(' ', '\u3000', '\r', '\n')
+                    : (raw ?? "").Trim();
+                if (line.Length == 0 || (separator == '\t' && line.Trim('\t').Length == 0)
+                    || line.StartsWith("#") || line.StartsWith(";")) continue;
                 bool unbalanced = HasUnbalancedQuotes(line, separator);
                 // 引号数量不成对时按普通文本解析：不能让一个孤立引号吞掉后续分隔符与列。
                 List<string> parts = SplitLine(line, separator, unbalanced);
@@ -568,7 +573,7 @@ namespace ClassSeating.WinUI.Helpers
                 {
                     string key = NormalizeHeaderKey(parts[i]);
                     if (key.Length == 0 || IsKnownHeaderKey(key) || key == "序号" || key == "座位") continue;
-                    string propertyName = (parts[i] ?? "").Trim().TrimStart('\uFEFF');
+                    string propertyName = Strip((parts[i] ?? "").Trim().TrimStart('\uFEFF'));
                     if (string.IsNullOrWhiteSpace(propertyName)) continue;
                     string unique = propertyName;
                     int suffix = 2;

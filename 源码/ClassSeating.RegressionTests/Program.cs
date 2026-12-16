@@ -908,6 +908,15 @@ internal static class Program
         Assert(rows[0].Provided.HasFlag(StudentImportFields.CustomProperties)
             && rows[1].Student.CustomProperties["特长"] == "绘画",
             "自定义属性覆盖标记或第二行数据丢失");
+
+        string guardedCsv = "姓名," + ClipboardText.CsvField("=观察") + "," + ClipboardText.CsvField("'已有") + "\r\n"
+            + "张三," + ClipboardText.CsvField("=主动") + "," + ClipboardText.CsvField("'原文") + "\r\n";
+        List<StudentImportRow> guarded = StudentImportParser.ParseText(guardedCsv);
+        Assert(guarded.Count == 1 && guarded[0].Error == null
+            && guarded[0].Student.CustomProperties.TryGetValue("=观察", out string observant) && observant == "=主动"
+            && guarded[0].Student.CustomProperties.TryGetValue("'已有", out string existingQuote) && existingQuote == "'原文"
+            && !guarded[0].Student.CustomProperties.ContainsKey("'=观察"),
+            "自定义属性表头的公式防护前缀未还原或误改属性名");
     }
 
     private static ClassGroup HistoryLayoutClass()
@@ -5848,6 +5857,18 @@ internal static class Program
             "引号内多行逗号内容解析错误：" + (rows[0].Student == null ? "" : rows[0].Student.Notes));
         Assert(rows[1].Student.Name == "李四" && rows[1].Student.Notes == "普通",
             "第二条 TSV 记录解析错误");
+
+        string leadingEmpty = "序号\t姓名\t性别\t备注\r\n"
+            + "\t张三\t男\t第一组\r\n"
+            + "\t\t\t\r\n"
+            + "\t李四\t女\t第二组\r\n";
+        List<StudentImportRow> tsvRows = StudentImportParser.ParseText(leadingEmpty);
+        Assert(tsvRows.Count == 2, "TSV 首列为空或空行处理错误，记录数：" + tsvRows.Count);
+        Assert(tsvRows[0].Error == null && tsvRows[0].Student.Name == "张三"
+            && tsvRows[0].Student.Gender == Gender.Male && tsvRows[0].Student.Notes == "第一组",
+            "TSV 行首空列被裁剪导致姓名/性别列左移：" + (tsvRows[0].Student == null ? "" : tsvRows[0].Student.Name));
+        Assert(tsvRows[1].Error == null && tsvRows[1].Student.Name == "李四"
+            && tsvRows[1].Student.Gender == Gender.Female, "TSV 空行后的记录解析错位");
     }
 
     private static void FairnessDeskmateChangedWhileUnchanged()
@@ -8424,7 +8445,15 @@ internal static class Program
         File.WriteAllText(exportPath, "old", new System.Text.UTF8Encoding(true));
         AtomicFile.WriteAllText(exportPath, "new", new System.Text.UTF8Encoding(true), createBackup: false);
         Assert(File.ReadAllText(exportPath).TrimStart('\uFEFF') == "new", "原子导出内容未更新");
+        byte[] bomBytes = File.ReadAllBytes(exportPath);
+        Assert(bomBytes.Length == 6 && bomBytes[0] == 0xEF && bomBytes[1] == 0xBB && bomBytes[2] == 0xBF,
+            "指定带 BOM 编码时原子导出未写入 UTF-8 BOM（常见表格软件会因此乱码）");
         Assert(!File.Exists(exportPath + ".bak"), "用户导出文件不应生成 .bak 备份副本");
+        string plainPath = TempFile("export-nobom.csv");
+        AtomicFile.WriteAllText(plainPath, "new", new System.Text.UTF8Encoding(false), createBackup: false);
+        byte[] plainBytes = File.ReadAllBytes(plainPath);
+        Assert(plainBytes.Length == 3 && plainBytes[0] == (byte)'n' && plainBytes[1] == (byte)'e'
+            && plainBytes[2] == (byte)'w', "指定不带 BOM 编码时不应额外写入 BOM");
     }
 
     private static void AutoSaveProvenancePrefersNewerTabRecovery()

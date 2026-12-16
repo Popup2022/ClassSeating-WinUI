@@ -21,7 +21,20 @@ namespace ClassSeating.WinUI.Helpers
         /// <summary>写入文本并原子替换；createBackup=false 时不生成 .bak（用于面向用户的导出文件）。</summary>
         public static void WriteAllText(string filePath, string text, Encoding encoding, bool createBackup)
         {
-            byte[] bytes = (encoding ?? new UTF8Encoding(false)).GetBytes(text ?? "");
+            Encoding effective = encoding ?? new UTF8Encoding(false);
+            byte[] body = effective.GetBytes(text ?? "");
+            byte[] preamble = effective.GetPreamble();
+            byte[] bytes;
+            if (preamble != null && preamble.Length > 0)
+            {
+                bytes = new byte[preamble.Length + body.Length];
+                Buffer.BlockCopy(preamble, 0, bytes, 0, preamble.Length);
+                Buffer.BlockCopy(body, 0, bytes, preamble.Length, body.Length);
+            }
+            else
+            {
+                bytes = body;
+            }
             WriteAllBytes(filePath, bytes, createBackup);
         }
 
