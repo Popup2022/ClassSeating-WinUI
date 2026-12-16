@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using ClassSeating.Models;
 using ClassSeating.WinUI.Helpers;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -284,6 +285,10 @@ namespace ClassSeating.WinUI.Pages
                     ToolTipService.SetToolTip(button, string.Format(
                         "第 {0} 排第 {1} 列\n{2}\n点击可切换启用状态",
                         r + 1, c + 1, seatState));
+                    AutomationProperties.SetName(button,
+                        string.Format("第 {0} 排第 {1} 列，{2}", r + 1, c + 1, seatState));
+                    AutomationProperties.SetHelpText(button,
+                        seatState + "\n点击可切换启用状态；右键可按排或按列批量启用/停用");
 
                     button.Click += SeatButton_Click;
                     button.RightTapped += SeatButton_RightTapped;

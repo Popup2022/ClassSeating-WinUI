@@ -1787,7 +1787,8 @@ namespace ClassSeating.WinUI.Pages
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "新建小组", async () =>
                 {
                     ClassGroup group = _state.Class;
-                    string input = await DialogHelper.InputAsync(this.XamlRoot, "新建小组", "小组名称", "");
+                    string input = await DialogHelper.InputAsync(this.XamlRoot, "新建小组", "小组名称", "",
+                        "小组名称不能为空。");
                     if (input == null || input.Trim().Length == 0) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {

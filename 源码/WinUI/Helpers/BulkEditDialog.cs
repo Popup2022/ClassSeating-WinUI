@@ -143,6 +143,15 @@ namespace ClassSeating.WinUI.Helpers
                 DefaultButton = ContentDialogButton.Primary
             };
 
+            void ShowError(string message, Control focusTarget)
+            {
+                error.Text = message;
+                error.Visibility = Visibility.Visible;
+                panel.UpdateLayout();
+                focusTarget?.Focus(FocusState.Programmatic);
+                error.StartBringIntoView();
+            }
+
             BulkEditValues values = null;
             dialog.PrimaryButtonClick += (ContentDialog sender, ContentDialogButtonClickEventArgs args) =>
             {
@@ -171,8 +180,7 @@ namespace ClassSeating.WinUI.Helpers
                     {
                         if (!string.IsNullOrWhiteSpace(height.Text))
                         {
-                            error.Text = "身高请填写 80–250cm 之间的数字，或留空清空。";
-                            error.Visibility = Visibility.Visible;
+                            ShowError("身高请填写 80–250cm 之间的数字，或留空清空。", height);
                             args.Cancel = true;
                             return;
                         }
@@ -184,8 +192,7 @@ namespace ClassSeating.WinUI.Helpers
                         result.Height = (int)Math.Round(height.Value);
                         if (result.Height < 80 || result.Height > 250)
                         {
-                            error.Text = "身高请填写 80–250cm 之间的数值，或留空清空。";
-                            error.Visibility = Visibility.Visible;
+                            ShowError("身高请填写 80–250cm 之间的数值，或留空清空。", height);
                             args.Cancel = true;
                             return;
                         }
@@ -197,8 +204,7 @@ namespace ClassSeating.WinUI.Helpers
                     {
                         if (!string.IsNullOrWhiteSpace(grade.Text))
                         {
-                            error.Text = "成绩请填写 0–100 之间的数字，或留空清空。";
-                            error.Visibility = Visibility.Visible;
+                            ShowError("成绩请填写 0–100 之间的数字，或留空清空。", grade);
                             args.Cancel = true;
                             return;
                         }
@@ -209,8 +215,7 @@ namespace ClassSeating.WinUI.Helpers
                         result.Grade = (int)Math.Round(grade.Value);
                         if (result.Grade < 0 || result.Grade > 100)
                         {
-                            error.Text = "成绩请填写 0–100 之间的数值，或留空清空。";
-                            error.Visibility = Visibility.Visible;
+                            ShowError("成绩请填写 0–100 之间的数值，或留空清空。", grade);
                             args.Cancel = true;
                             return;
                         }
@@ -219,8 +224,7 @@ namespace ClassSeating.WinUI.Helpers
                 if (result.SetVision && (vision.Text ?? "").Trim().Length > 0
                     && !VisionHelper.TryParse(vision.Text, out result.Vision))
                 {
-                    error.Text = "视力请填写 3.0–5.3（或 0.1–2.0）之间的数值，例如 5.0；留空表示清空。";
-                    error.Visibility = Visibility.Visible;
+                    ShowError("视力请填写 3.0–5.3（或 0.1–2.0）之间的数值，例如 5.0；留空表示清空。", vision);
                     args.Cancel = true;
                     return;
                 }
@@ -229,8 +233,7 @@ namespace ClassSeating.WinUI.Helpers
                 if (!result.SetGender && !result.SetHeight && !result.SetVision && !result.SetGrade
                     && !result.SetGroup && !result.SetLeader)
                 {
-                    error.Text = "请至少勾选一个要修改的字段。";
-                    error.Visibility = Visibility.Visible;
+                    ShowError("请至少勾选一个要修改的字段。", genderCheck);
                     args.Cancel = true;
                     return;
                 }

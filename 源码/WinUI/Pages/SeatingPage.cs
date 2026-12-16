@@ -1453,7 +1453,8 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("请先在右侧选择一个快照");
                 return;
             }
-            string name = await DialogHelper.InputAsync(this.XamlRoot, "重命名快照", "快照名称", snap.Name);
+            string name = await DialogHelper.InputAsync(this.XamlRoot, "重命名快照", "快照名称", snap.Name,
+                "快照名称不能为空。");
             if (name == null) return;
             if (string.IsNullOrWhiteSpace(name))
             {

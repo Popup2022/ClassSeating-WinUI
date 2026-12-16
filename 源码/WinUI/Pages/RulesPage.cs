@@ -219,7 +219,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (!_editorDirty) return true;
             return await DialogHelper.ConfirmAsync(DialogRoot, "放弃修改",
-                "当前规则还有未应用的修改，确定放弃吗？");
+                "当前规则还有未应用的修改，确定放弃吗？", "放弃修改", true);
         }
 
         /// <summary>规则编辑器是否存在尚未点击“应用”的草稿（含新增规则表单）。</summary>
@@ -2799,7 +2799,8 @@ namespace ClassSeating.WinUI.Pages
             string label = parent == null
                 ? "规则架名称（可再嵌套子规则架）"
                 : "在“" + parent.Name + "”中新建子规则架";
-            string name = await DialogHelper.InputAsync(DialogRoot, "新建规则架", label, "新规则架");
+            string name = await DialogHelper.InputAsync(DialogRoot, "新建规则架", label, "新规则架",
+                "规则架名称不能为空。");
             if (string.IsNullOrWhiteSpace(name)) return;
             if (!EnsureCurrentClass(group, "新建规则架")) return;
             if (parent != null && (group.RuleFolders == null
@@ -2831,7 +2832,8 @@ namespace ClassSeating.WinUI.Pages
             {
                 ClassGroup group = _state.Class;
                 if (folder == null || group == null) return;
-                string name = await DialogHelper.InputAsync(DialogRoot, "重命名规则架", "规则架名称", folder.Name);
+                string name = await DialogHelper.InputAsync(DialogRoot, "重命名规则架", "规则架名称", folder.Name,
+                    "规则架名称不能为空。");
                 if (string.IsNullOrWhiteSpace(name)) return;
                 name = name.Trim();
                 if (!EnsureCurrentClass(group, "重命名规则架")) return;

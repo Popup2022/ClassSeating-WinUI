@@ -627,9 +627,14 @@ namespace ClassSeating.WinUI.Pages
             await DialogHelper.RunGuardedAsync(this.XamlRoot, "添加班级库目录", async () =>
             {
                 string input = await DialogHelper.InputAsync(this.XamlRoot, "添加班级库目录",
-                    "输入要扫描的文件夹完整路径（只扫描单层 *.seat）", "");
+                    "输入要扫描的文件夹完整路径（只扫描单层 *.seat）", "", "目录路径不能为空。");
                 if (string.IsNullOrEmpty(input)) return;
                 string folder = input.Trim().Trim('"');
+                if (folder.Length == 0)
+                {
+                    await DialogHelper.ShowMessageAsync(this.XamlRoot, "目录无效", "请输入有效的文件夹路径。");
+                    return;
+                }
                 bool exists;
                 try { exists = Directory.Exists(folder); }
                 catch { exists = false; }

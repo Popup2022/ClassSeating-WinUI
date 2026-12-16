@@ -187,7 +187,13 @@ namespace ClassSeating.WinUI.Helpers
             }
         }
 
-        public static async Task<string> InputAsync(XamlRoot root, string title, string label, string initial)
+        /// <summary>
+        /// 文本输入对话框。传入 <paramref name="requiredError"/> 时要求内容非空白：
+        /// 校验失败不关闭对话框，在输入框下方就地提示并重新聚焦输入框。
+        /// 留空用于“恢复默认名称/目录”的场景时省略该参数。
+        /// </summary>
+        public static async Task<string> InputAsync(XamlRoot root, string title, string label, string initial,
+            string requiredError = null)
         {
             TextBox box = new()
             {
@@ -195,15 +201,41 @@ namespace ClassSeating.WinUI.Helpers
                 Header = label,
                 MinWidth = 320
             };
+            TextBlock error = new()
+            {
+                Foreground = Visuals.Brush(Visuals.Palette(root?.Content as FrameworkElement).VisionAlert),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Visibility = Visibility.Collapsed
+            };
+            StackPanel content = new() { Spacing = 6 };
+            content.Children.Add(box);
+            content.Children.Add(error);
 
             ContentDialog dialog = new()
             {
                 XamlRoot = root,
                 Title = title,
-                Content = box,
+                Content = content,
                 PrimaryButtonText = "确定",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary
+            };
+            box.TextChanged += (_, _) =>
+            {
+                if (error.Visibility == Visibility.Visible)
+                    error.Visibility = Visibility.Collapsed;
+            };
+            dialog.PrimaryButtonClick += (_, args) =>
+            {
+                if (requiredError == null || !string.IsNullOrWhiteSpace(box.Text)) return;
+                error.Text = requiredError;
+                error.Visibility = Visibility.Visible;
+                content.UpdateLayout();
+                box.Focus(FocusState.Programmatic);
+                box.SelectAll();
+                error.StartBringIntoView();
+                args.Cancel = true;
             };
             dialog.Opened += (_, _) =>
             {

@@ -192,6 +192,7 @@
                                 FontSize="11" Style="{StaticResource QuietButtonStyle}"
                                 HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0"
                                 Visibility="Collapsed" ToolTipService.ToolTip="清空搜索"
+                                AutomationProperties.Name="清空搜索"
                                 Click="BtnClearSnapshotSearch_Click" />
                     </Grid>
                     <ComboBox x:Name="CboSnapshotSort" Grid.Column="1" Width="132" VerticalAlignment="Center"
