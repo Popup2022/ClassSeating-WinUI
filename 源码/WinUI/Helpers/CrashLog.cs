@@ -9,7 +9,7 @@ namespace ClassSeating.WinUI.Helpers
     {
         /// <summary>从程序集读取的单一版本来源，避免散落的硬编码回退。</summary>
         public static string Version =>
-            typeof(CrashLog).Assembly.GetName().Version?.ToString(3) ?? "0.3.0";
+            typeof(CrashLog).Assembly.GetName().Version?.ToString(3) ?? "0.4.0";
 
         public static string DirectoryPath
         {
