@@ -133,7 +133,7 @@
             </ul>
 
             <h3>自动保存与恢复</h3>
-            <p>编辑班级后系统会按设置的时间间隔自动保存到数据目录下的自动保存文件，状态栏会显示自动保存状态。数据目录默认为程序所在目录；若程序目录不可写（例如安装在 Program Files），则自动改用 <code>%LOCALAPPDATA%\ClassSeating</code>，也可在「设置 → 自动保存」中修改。当前实际路径可在「设置 → 关于」中查看。意外退出后重新启动，系统会检测并提示恢复上次会话。</p>
+            <p>编辑班级后系统会按设置的时间间隔自动保存到数据目录下的自动保存文件，状态栏会显示自动保存状态。数据目录默认固定为用户数据目录 <code>%LOCALAPPDATA%\ClassSeating\Data</code>（不再写入程序安装目录）；若该目录不可写，会依次回退到 <code>%LOCALAPPDATA%\ClassSeating</code> 与程序目录。也可在「设置 → 自动保存」中显式指定自定义目录，当前实际路径可在「设置 → 关于」中查看。若从旧版本升级且新数据目录尚无自动保存，启动时会自动发现程序目录中遗留的旧自动保存/备份，按 SHA-256 校验一致后迁移到新目录并保留旧文件以外的随包示例。意外退出后重新启动，系统会检测并提示恢复上次会话。</p>
             <div class="success">
                 <strong>✅ 数据安全机制：</strong>
                 <ul style="margin-bottom:0;">
@@ -560,7 +560,7 @@
             <p>A：这是单实例设计，程序会把已运行的窗口切到前台。若想同时编辑两个班级，请在同一个窗口中新建标签页。</p>
 
             <h4>Q9：程序异常退出后怎么办？</h4>
-            <p>A：重新启动会提示恢复上次会话；若未能恢复，可先查看「设置 → 关于」中的数据目录，自动保存文件位于该目录；崩溃日志 <code>crash-*.log</code> 与非致命日志 <code>notes.log</code> 位于 <code>%LOCALAPPDATA%\ClassSeating\</code>。反馈问题时请附上日志。</p>
+            <p>A：重新启动会提示恢复上次会话；若未能恢复，可先查看「设置 → 关于」中的数据目录（默认 <code>%LOCALAPPDATA%\ClassSeating\Data</code>），自动保存文件位于该目录；崩溃日志 <code>crash-*.log</code> 与非致命日志 <code>notes.log</code> 位于 <code>%LOCALAPPDATA%\ClassSeating\</code>。反馈问题时请附上日志。</p>
         </section>
 
         <footer>

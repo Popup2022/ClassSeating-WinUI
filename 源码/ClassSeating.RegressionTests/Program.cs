@@ -35,6 +35,7 @@ internal static class Program
             Test("保存备份轮换与占用失败保护", SaveBackupRotationAndLockedFileFailure),
             Test("原子写入失败保留原文件并清理临时文件", AtomicWriteFailureKeepsOriginal),
             Test("文件访问异常中文提示与占用不可写保护", FileAccessErrorsAreChineseAndSafe),
+            Test("默认数据目录策略与旧数据迁移哈希校验", DataDirectoryPolicyAndMigrationVerifyHashes),
             Test("旧文件缺字段未知字段与不完整文件处理", FileCompatibilityAndCorruptionHandling),
             Test("班级设置随文件保存", ClassSettingsRoundTrip),
             Test("重复学生ID与重复座位清理", DuplicateStudentIds),
@@ -487,6 +488,116 @@ internal static class Program
             new UnauthorizedAccessException("Access is denied."), "保存", "a.seat");
         Assert(denied.Contains("没有权限") && denied.Contains("只读"),
             "无写入权限未转换为中文可理解提示：" + denied);
+    }
+
+    private static void DataDirectoryPolicyAndMigrationVerifyHashes()
+    {
+        string root = Path.Combine(TempRoot, "data-dir-" + Guid.NewGuid().ToString("N"));
+        string legacy = Path.Combine(root, "legacy");
+        string target = Path.Combine(root, "data");
+        Directory.CreateDirectory(legacy);
+        Directory.CreateDirectory(Path.Combine(legacy, "自动备份"));
+        var sources = new Dictionary<string, string>
+        {
+            ["自动保存.seat"] = "auto-body-v1",
+            ["自动保存.seat.meta"] = "meta-body-v1",
+            ["自动保存.seat.bak"] = "auto-bak-v1",
+            ["示例班级.seat.bak"] = "sample-bak-v1",
+            [Path.Combine("自动备份", "备份A.seat")] = "backup-a",
+            [Path.Combine("自动备份", "备份B.seat")] = "backup-b"
+        };
+        foreach (var item in sources)
+            File.WriteAllText(Path.Combine(legacy, item.Key), item.Value);
+        var expectedHashes = sources.ToDictionary(item => item.Key,
+            item => AutoSaveProvenance.ComputeContentHash(Path.Combine(legacy, item.Key)));
+        Assert(expectedHashes.Values.All(hash => !string.IsNullOrEmpty(hash)),
+            "迁移前 SHA-256 计算失败");
+        string sample = Path.Combine(legacy, "示例班级.seat");
+        File.WriteAllText(sample, "sample-keep");
+
+        DataMigrationReport first = DataDirectoryMigrator.MigrateLegacyData(legacy, target);
+        Assert(first.MigratedCount == 6 && first.ConflictCount == 0 && first.FailureCount == 0
+            && first.DuplicatesCleanedCount == 0, "旧数据迁移统计异常：" + first.Summary);
+        foreach (var item in sources)
+        {
+            string destination = Path.Combine(target, item.Key);
+            string sourcePath = Path.Combine(legacy, item.Key);
+            Assert(File.Exists(destination), "迁移后目标文件缺失：" + item.Key);
+            Assert(!File.Exists(sourcePath), "迁移哈希校验通过后旧文件未删除：" + item.Key);
+            Assert(File.ReadAllText(destination) == item.Value, "迁移后目标内容不一致：" + item.Key);
+            Assert(AutoSaveProvenance.ComputeContentHash(destination) == expectedHashes[item.Key],
+                "迁移后目标 SHA-256 与迁移前不一致：" + item.Key);
+        }
+
+        Assert(Directory.GetFiles(target, "*", SearchOption.AllDirectories)
+            .All(path => !path.Contains(".migrating-") && !path.EndsWith(".tmp")),
+            "迁移后残留临时文件");
+        Assert(File.Exists(sample) && File.ReadAllText(sample) == "sample-keep",
+            "随包示例文件不应被迁移删除");
+        Assert(!Directory.Exists(Path.Combine(legacy, "自动备份")), "旧备份目录迁空后未清理");
+
+        DataMigrationReport second = DataDirectoryMigrator.MigrateLegacyData(legacy, target);
+        Assert(second.MigratedCount == 0 && second.DuplicatesCleanedCount == 0
+            && second.ConflictCount == 0 && second.FailureCount == 0, "重复执行迁移应为空操作：" + second.Summary);
+
+        // 目标已有不同内容时绝不覆盖，旧文件保留原处。
+        string conflictSource = Path.Combine(legacy, "自动保存.seat");
+        string conflictTarget = Path.Combine(target, "自动保存.seat");
+        File.WriteAllText(conflictSource, "legacy-different");
+        string existingTargetHash = AutoSaveProvenance.ComputeContentHash(conflictTarget);
+        DataMigrationReport conflict = DataDirectoryMigrator.MigrateLegacyData(legacy, target);
+        Assert(conflict.ConflictCount == 1 && conflict.MigratedCount == 0 && conflict.FailureCount == 0,
+            "目标冲突迁移统计异常：" + conflict.Summary);
+        Assert(File.ReadAllText(conflictTarget) == "auto-body-v1"
+            && AutoSaveProvenance.ComputeContentHash(conflictTarget) == existingTargetHash,
+            "迁移覆盖了目标目录已有内容");
+        Assert(File.Exists(conflictSource) && File.ReadAllText(conflictSource) == "legacy-different",
+            "冲突时旧文件应保留不删除");
+
+        // 目标与旧文件哈希一致时只清理旧副本，不改变目标内容。
+        File.WriteAllText(conflictSource, File.ReadAllText(conflictTarget));
+        DataMigrationReport duplicate = DataDirectoryMigrator.MigrateLegacyData(legacy, target);
+        Assert(duplicate.DuplicatesCleanedCount == 1 && duplicate.MigratedCount == 0
+            && duplicate.ConflictCount == 0 && duplicate.FailureCount == 0,
+            "同内容旧文件清理统计异常：" + duplicate.Summary);
+        Assert(!File.Exists(conflictSource), "目标已有相同内容时旧副本未清理");
+
+        // 源文件不可读（被独占占用）时迁移失败但保留源文件、不产生目标文件。
+        string lockedLegacy = Path.Combine(root, "locked-legacy");
+        string lockedTarget = Path.Combine(root, "locked-data");
+        Directory.CreateDirectory(lockedLegacy);
+        string lockedSource = Path.Combine(lockedLegacy, "自动保存.seat");
+        File.WriteAllText(lockedSource, "locked-auto-save");
+        DataMigrationReport lockedReport;
+        using (FileStream held = new(lockedSource, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            lockedReport = DataDirectoryMigrator.MigrateLegacyData(lockedLegacy, lockedTarget);
+        }
+        Assert(lockedReport.FailureCount == 1 && lockedReport.MigratedCount == 0,
+            "锁定源文件迁移应失败并记录：" + lockedReport.Summary);
+        Assert(File.Exists(lockedSource) && !File.Exists(Path.Combine(lockedTarget, "自动保存.seat")),
+            "迁移失败时不得删除源文件或留下目标文件");
+
+        string userRoot = Path.Combine(root, "user-root");
+        string exeDir = Path.Combine(root, "exe-dir");
+        string preferred = Path.Combine(userRoot, "Data");
+        Assert(DataDirectoryPolicy.GetDefaultDataDirectory(userRoot, exeDir,
+                path => string.Equals(path, preferred, StringComparison.OrdinalIgnoreCase)) == preferred,
+            "可写时默认数据目录应为用户数据目录下的 Data");
+        Assert(DataDirectoryPolicy.GetDefaultDataDirectory(userRoot, exeDir,
+                path => string.Equals(path, userRoot, StringComparison.OrdinalIgnoreCase)) == userRoot,
+            "Data 目录不可写时应回退用户数据根目录");
+        Assert(DataDirectoryPolicy.GetDefaultDataDirectory(userRoot, exeDir,
+                path => string.Equals(path, exeDir, StringComparison.OrdinalIgnoreCase)) == exeDir,
+            "用户数据目录均不可写时应回退程序目录");
+        Assert(DataDirectoryPolicy.GetDefaultDataDirectory(userRoot, exeDir, _ => false) == preferred,
+            "全部不可写时仍应返回首选用户 Data 路径");
+        Assert(DataDirectoryPolicy.ResolveAutoSaveDirectory("", preferred) == preferred
+            && DataDirectoryPolicy.ResolveAutoSaveDirectory("   ", preferred) == preferred,
+            "未显式配置 DataDirectory 时应使用默认数据目录");
+        string customDir = Path.Combine(root, "custom-dir");
+        Assert(DataDirectoryPolicy.ResolveAutoSaveDirectory("  " + customDir + "  ", preferred)
+            == Path.GetFullPath(customDir), "显式配置 DataDirectory 时未优先使用自定义目录");
     }
 
     private static void FileCompatibilityAndCorruptionHandling()

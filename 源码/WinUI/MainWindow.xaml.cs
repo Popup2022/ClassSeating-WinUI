@@ -124,6 +124,7 @@ namespace ClassSeating.WinUI
                 ShowStartupInfo("配置文件读取失败（" + (settings.LoadError ?? "未知原因")
                     + "），本次使用默认设置；下次保存配置前会自动备份原文件。");
             }
+            string dataMigrationNotice = MigrateLegacyDataIfNeeded(settings);
             ApplyThemeMode(settings);
             RootGrid.ActualThemeChanged += (_, _) => { ApplyTitleBarTheme(); };
             RootGrid.SizeChanged += RootGrid_SizeChanged;
@@ -147,6 +148,7 @@ namespace ClassSeating.WinUI
             CleanupStaleTabRecovery();
             AddInitialTab();
             ShowLoadWarningsForCurrent();
+            ShowDataMigrationNotice(dataMigrationNotice);
 
             AddKeyboardAccelerators();
             this.Closed += MainWindow_Closed;
@@ -660,6 +662,66 @@ namespace ClassSeating.WinUI
                 if (!string.IsNullOrEmpty(path)) return path;
             }
             return null;
+        }
+
+        /// <summary>
+        /// 老版本默认把自动保存/备份写在程序目录；新版本默认目录改到用户数据目录后，
+        /// 启动时只在未显式设置 DataDirectory 时自动把程序目录里遗留的数据按哈希校验迁移过去。
+        /// </summary>
+        private static string MigrateLegacyDataIfNeeded(AppSettings settings)
+        {
+            if (settings == null || !string.IsNullOrWhiteSpace(settings.DataDirectory)) return null;
+            try
+            {
+                string legacyDirectory = AppContext.BaseDirectory;
+                string targetDirectory = AppSettings.GetDefaultDataDirectory();
+                DataMigrationReport report = DataDirectoryMigrator.MigrateLegacyData(
+                    legacyDirectory, targetDirectory, DataDirectoryMigrator.DefaultLegacyRootFiles,
+                    AppSettings.BackupFolderName, message => CrashLog.Note("DataDirectoryMigration", message));
+                if (report.MigratedCount == 0 && report.DuplicatesCleanedCount == 0
+                    && report.ConflictCount == 0 && report.FailureCount == 0)
+                    return null;
+                CrashLog.Note("DataDirectoryMigration", "旧位置=" + legacyDirectory + "；新位置=" + targetDirectory
+                    + "；" + report.Summary);
+                StringBuilder sb = new();
+                if (report.MigratedCount > 0)
+                {
+                    sb.Append("已将旧版自动保存/备份数据（").Append(report.MigratedCount)
+                        .Append(" 个文件）校验并迁移到默认数据目录：\n").Append(targetDirectory);
+                }
+                if (report.ConflictCount > 0)
+                {
+                    if (sb.Length > 0) sb.Append("\n\n");
+                    sb.Append("旧位置仍有 ").Append(report.ConflictCount)
+                        .Append(" 个同名但内容不同的文件，已保留原处未覆盖。");
+                }
+                if (report.FailureCount > 0)
+                {
+                    if (sb.Length > 0) sb.Append("\n\n");
+                    sb.Append("旧数据迁移有 ").Append(report.FailureCount)
+                        .Append(" 项未完成，旧文件已保留，可查看日志。");
+                }
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("DataDirectoryMigration", ex.ToString());
+                return null;
+            }
+        }
+
+        private void ShowDataMigrationNotice(string notice)
+        {
+            if (string.IsNullOrEmpty(notice)) return;
+            if (StartupInfo.IsOpen && !string.IsNullOrEmpty(StartupInfo.Message))
+                StartupInfo.Message = notice + "\n\n" + StartupInfo.Message;
+            else
+            {
+                StartupInfo.Title = "提示";
+                StartupInfo.Severity = InfoBarSeverity.Informational;
+                StartupInfo.Message = notice;
+                StartupInfo.IsOpen = true;
+            }
         }
 
         private void ShowLoadWarningsForCurrent()

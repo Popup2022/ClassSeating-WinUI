@@ -40,6 +40,8 @@
     <Compile Include="..\WinUI\Helpers\LaunchArgumentHelper.cs" Link="Helpers\LaunchArgumentHelper.cs" />
     <Compile Include="..\WinUI\Helpers\ClipboardText.cs" Link="Helpers\ClipboardText.cs" />
     <Compile Include="..\WinUI\Helpers\RulePresetApplicator.cs" Link="Helpers\RulePresetApplicator.cs" />
+    <Compile Include="..\WinUI\Helpers\DataDirectoryPolicy.cs" Link="Helpers\DataDirectoryPolicy.cs" />
+    <Compile Include="..\WinUI\Helpers\DataDirectoryMigrator.cs" Link="Helpers\DataDirectoryMigrator.cs" />
     <Compile Include="..\WinUI\Services\ClassLibraryService.cs" Link="Services\ClassLibraryService.cs" />
     <Compile Include="..\WinUI\Services\FairnessAnalyzer.cs" Link="Services\FairnessAnalyzer.cs" />
     <Compile Include="..\WinUI\Services\FairnessModels.cs" Link="Services\FairnessModels.cs" />

@@ -11,8 +11,12 @@ obj/
 Thumbs.db
 Desktop.ini
 
-# 调试遗留的班级数据文件（不属于源码）
-源码/_debug-class.seat
+# 用户运行期数据与日志（不纳入版本控制）
+*.seat
+*.seat.bak
+自动备份/
+crash-*.log
+notes.log
 
 # 历史版本与旧备份（体积大，不纳入版本控制）
 其它与备份/

@@ -91,7 +91,7 @@ namespace ClassSeating.Models
         public int WindowDpi { get; set; }
         public string WindowState { get; set; }
 
-        /// <summary>自动保存目录。空字符串表示使用软件目录（不可写时退回用户数据目录）。</summary>
+        /// <summary>自动保存目录。空字符串表示使用默认用户数据目录（不可写时依次回退，不会优先写发布目录）。</summary>
         public string DataDirectory { get; set; }
 
         /// <summary>新建班级标签页时，是否立即在自动保存目录下创建对应的 .seat 文件。</summary>
@@ -257,7 +257,7 @@ namespace ClassSeating.Models
         {
             // 程序可能安装在 Program Files（只读），配置与恢复文件放到用户数据目录。
             string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(root, "ClassSeating");
+            return ClassSeating.WinUI.Helpers.DataDirectoryPolicy.GetAppDataDirectory(root);
         }
 
         public static string GetDefaultConfigPath()
@@ -274,7 +274,8 @@ namespace ClassSeating.Models
         private static readonly object DefaultDirLock = new();
 
         /// <summary>
-        /// 软件目录（可写时）作为默认自动保存目录；安装在只读位置时退回用户数据目录。
+        /// 默认自动保存/备份目录固定在 %LOCALAPPDATA%\ClassSeating\Data；
+        /// 目录不可写时回退用户数据根目录，再回退程序目录（便携/受限环境兜底）。
         /// </summary>
         public static string GetDefaultDataDirectory()
         {
@@ -282,28 +283,18 @@ namespace ClassSeating.Models
             {
                 if (_defaultDataDir == null)
                 {
-                    string exeDir = AppContext.BaseDirectory;
-                    _defaultDataDir = CanWriteDirectory(exeDir) ? exeDir : GetAppDataDir();
+                    _defaultDataDir = ClassSeating.WinUI.Helpers.DataDirectoryPolicy.GetDefaultDataDirectory(
+                        GetAppDataDir(), AppContext.BaseDirectory, CanWriteDirectory);
                 }
                 return _defaultDataDir;
             }
         }
 
-        /// <summary>当前生效的自动保存目录（配置为空时使用软件目录）。</summary>
+        /// <summary>当前生效的自动保存目录：显式配置 DataDirectory 时优先，否则使用默认用户数据目录。</summary>
         public string GetAutoSaveDirectory()
         {
-            if (!string.IsNullOrWhiteSpace(DataDirectory))
-            {
-                try
-                {
-                    string expanded = Environment.ExpandEnvironmentVariables(DataDirectory.Trim().Trim('"'));
-                    if (expanded.Length > 0) return Path.GetFullPath(expanded);
-                }
-                catch
-                {
-                }
-            }
-            return GetDefaultDataDirectory();
+            return ClassSeating.WinUI.Helpers.DataDirectoryPolicy.ResolveAutoSaveDirectory(
+                DataDirectory, GetDefaultDataDirectory());
         }
 
         public string GetAutoSavePath()

@@ -900,7 +900,7 @@ namespace ClassSeating.WinUI.Pages
 
             _lblDataDirInfo?.Text = (custom
                         ? "当前使用自定义目录。"
-                        : "当前使用默认目录（软件目录，不可写时自动改用用户数据目录）。")
+                        : "当前使用默认目录（用户数据目录 Data，不可写时自动回退）。")
                     + "\n自动保存文件：" + _state.Settings.GetAutoSavePath()
                     + "\n修改前备份目录：" + _state.Settings.GetBackupDirectory();
 
