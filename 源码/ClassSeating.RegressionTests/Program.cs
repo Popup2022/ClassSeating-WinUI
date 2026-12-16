@@ -6087,6 +6087,14 @@ internal static class Program
             "扫描完成仍未找到应提示并结束定位");
         Assert(LibraryFocusPolicy.Resolve(true, false, true, true, true) == LibraryFocusAction.HintAndClear,
             "扫描完成仍未找到（即使刷新标记仍在）应提示并结束定位");
+        Assert(LibraryFocusPolicy.ShouldRescheduleStaleSearch(true, "旧词", "新词"),
+            "程序化改词导致旧扫描结果过期时应调度当前搜索词刷新");
+        Assert(LibraryFocusPolicy.ShouldRescheduleStaleSearch(true, "", "新词"),
+            "空搜索词变为新词时也应补发刷新");
+        Assert(!LibraryFocusPolicy.ShouldRescheduleStaleSearch(true, "同一词", "同一词")
+            && !LibraryFocusPolicy.ShouldRescheduleStaleSearch(true, "", "")
+            && !LibraryFocusPolicy.ShouldRescheduleStaleSearch(false, "旧词", "新词"),
+            "搜索词一致或扫描已取消/被取代时不应重复调度刷新");
     }
 
     private static void StudentRowProjectionBuildsVirtualizedModels()
@@ -9438,6 +9446,10 @@ internal static class Program
         Assert(sameClassOtherPath.Preserve && sameClassOtherPath.AddRecoveryTab
             && sameClassOtherPath.NeedsCopy && string.IsNullOrEmpty(sameClassOtherPath.OwnerTabId),
             "元数据指向标签班级身份冲突时不得挂该标签，应新增恢复标签");
+        string recoveryPathOnConflict = AutoSaveProvenance.ResolveRecoveryTabPath(
+            other, "class-A", [tabB], "class-A");
+        Assert(sameClassOtherPath.AddRecoveryTab && recoveryPathOnConflict == null,
+            "新增恢复标签时若另一标签以不同班级占用该路径，不得复用其正式 FilePath");
 
         string otherA = Path.Combine(TempRoot, "other-A.seat");
         AutoSaveSessionTab tabOtherA = new()
@@ -9553,6 +9565,18 @@ internal static class Program
         StartupAutoSaveDecision explicitEmpty = AutoSaveProvenance.DecideStartupFileAutoSave(
             startup, "class-A", "class-B", metaB, [], null, autoWrite, true);
         Assert(!explicitEmpty.Preserve, "用户已显式关闭全部标签时不应复活旧自动保存");
+        Assert(AutoSaveProvenance.ResolveRecoveryTabPath(other, "class-A", [tabOtherA], "class-A") == other
+            && AutoSaveProvenance.ResolveRecoveryTabPath(other, "class-A", [tabOtherA], null) == other
+            && AutoSaveProvenance.ResolveRecoveryTabPath(other, "class-A", [], "class-A") == other,
+            "无标签冲突且磁盘班级一致/不可读时应保留恢复标签 FilePath");
+        Assert(AutoSaveProvenance.ResolveRecoveryTabPath(other, "class-A", [tabB], "class-A") == null
+            && AutoSaveProvenance.ResolveRecoveryTabPath(other, "class-A", [legacyEmptyClass], "class-A") == null,
+            "其他标签以不同班级或空班级占用路径时恢复标签应转为未命名标签");
+        Assert(AutoSaveProvenance.ResolveRecoveryTabPath(other, "class-A", [], "class-B") == null,
+            "磁盘文件班级与自动保存班级不一致时不得绑定正式路径");
+        Assert(AutoSaveProvenance.ResolveRecoveryTabPath("", "class-A", [], "class-A") == null
+            && AutoSaveProvenance.ResolveRecoveryTabPath(other, "", [], "class-A") == null,
+            "缺少来源路径或自动保存班级时应返回 null");
         Assert(!AutoSaveProvenance.DecideStartupFileAutoSave(
                 "", "class-A", "class-B", metaB, [tabB], "tab-B", autoWrite).Preserve
             && !AutoSaveProvenance.DecideStartupFileAutoSave(

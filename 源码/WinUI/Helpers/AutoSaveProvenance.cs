@@ -232,6 +232,31 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>
+        /// 为承载自动保存的恢复标签解析可绑定的正式文件路径：仅当来源路径未被其他会话标签以
+        /// 不同班级身份占用，且磁盘文件可读时其班级 Id 与自动保存班级一致，才保留原路径；
+        /// 否则返回 null，让恢复标签成为未命名脏标签由用户另存，避免与错班标签共用正式文件。
+        /// </summary>
+        public static string ResolveRecoveryTabPath(string sourcePath, string autoClassId,
+            IReadOnlyList<AutoSaveSessionTab> tabs, string diskClassId)
+        {
+            if (string.IsNullOrWhiteSpace(sourcePath) || string.IsNullOrWhiteSpace(autoClassId))
+                return null;
+            if (!string.IsNullOrWhiteSpace(diskClassId)
+                && !ClassIdsMatch(diskClassId, autoClassId))
+                return null;
+            if (tabs != null)
+            {
+                foreach (AutoSaveSessionTab tab in tabs)
+                {
+                    if (tab == null || string.IsNullOrWhiteSpace(tab.FilePath)) continue;
+                    if (!PathsEqual(tab.FilePath, sourcePath)) continue;
+                    if (!ClassIdsMatch(tab.ClassId, autoClassId)) return null;
+                }
+            }
+            return sourcePath;
+        }
+
+        /// <summary>
         /// 全局自动保存归当前活动标签所有时，若该标签自己的恢复副本存在、标记为未保存且写入时间
         /// 晚于自动保存，应优先恢复恢复副本，避免旧自动保存覆盖关闭自动保存期间的新修改。
         /// </summary>

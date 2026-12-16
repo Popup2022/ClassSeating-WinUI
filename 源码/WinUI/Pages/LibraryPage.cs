@@ -341,10 +341,12 @@ namespace ClassSeating.WinUI.Pages
                     () => ClassLibraryService.BuildItems(favorites, recents, folders, search, cts.Token));
                 if (cts.IsCancellationRequested || generation != _refreshGeneration) return;
                 string currentSearch = _searchBox.Text ?? "";
-                if (!string.Equals(currentSearch, search, StringComparison.Ordinal))
+                if (LibraryFocusPolicy.ShouldRescheduleStaleSearch(true, search, currentSearch))
                 {
-                    // 用户已输入新搜索词：丢弃旧词结果，等待 300ms 防抖后的刷新按新词重扫。
+                    // 用户输入新词或程序化定位改词：丢弃旧词结果，并确保当前词仍会触发一次刷新
+                    // （程序化改词不会走 UserInput 防抖，旧扫描是唯一可能结束的扫描时不能只设提示）。
                     _lblHint.Text = "正在刷新…";
+                    ScheduleSearchRefresh();
                     return;
                 }
                 _items = items;

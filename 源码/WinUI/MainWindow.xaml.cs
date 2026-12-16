@@ -732,12 +732,32 @@ namespace ClassSeating.WinUI
                         ? metadata.TabId : Guid.NewGuid().ToString("N");
                     string sourcePath = metadata != null && !string.IsNullOrWhiteSpace(metadata.SourcePath)
                         ? metadata.SourcePath : null;
+                    string candidateSourcePath = sourcePath != null && PathsEqual(sourcePath, startupFile)
+                        ? null : sourcePath;
+                    string diskClassId = null;
+                    if (!string.IsNullOrEmpty(candidateSourcePath))
+                    {
+                        try
+                        {
+                            if (File.Exists(candidateSourcePath))
+                            {
+                                ClassGroup targetClass = ClassFileService.Load(candidateSourcePath);
+                                diskClassId = targetClass?.Id;
+                            }
+                        }
+                        catch
+                        {
+                            diskClassId = null;
+                        }
+                    }
+                    string recoveryFilePath = AutoSaveProvenance.ResolveRecoveryTabPath(
+                        candidateSourcePath, autoClassId, tabs, diskClassId);
                     owner = new SessionTabInfo
                     {
                         TabId = recoveryTabId,
-                        FilePath = sourcePath != null && PathsEqual(sourcePath, startupFile) ? null : sourcePath,
+                        FilePath = recoveryFilePath,
                         UntitledName = string.IsNullOrWhiteSpace(autoClass.Name) ? "恢复的班级" : autoClass.Name,
-                        ClassId = autoClass.Id,
+                        ClassId = autoClassId,
                         RecoveryPath = null,
                         IsDirty = true,
                         PageTag = "seating"
@@ -759,7 +779,7 @@ namespace ClassSeating.WinUI
                     owner.RecoveryPath = recoveryPath;
                 }
                 owner.IsDirty = true;
-                if (!string.IsNullOrWhiteSpace(autoClass.Id)) owner.ClassId = autoClass.Id;
+                if (!string.IsNullOrWhiteSpace(autoClassId)) owner.ClassId = autoClassId;
                 if (!TryWriteSessionState(session, "PreserveOtherSessionAutoSave"))
                 {
                     CrashLog.Note("PreserveOtherSessionAutoSave",
