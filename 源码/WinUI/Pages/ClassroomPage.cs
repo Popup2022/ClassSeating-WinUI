@@ -188,12 +188,16 @@ namespace ClassSeating.WinUI.Pages
             // 预览所见即所得：方向、排数、列数、讲台宽度、同桌开关直接取控件当前值；
             // 座位数据来自 model，超出当前 model 的新座位按启用空座位预览。
             ClassroomDirection dir = (ClassroomDirection)Math.Max(0, Math.Min(3, CboDirection.SelectedIndex));
-            int podiumWidth = ToInt(NumPodium.Value, 0);
+            // 数值框被清空时同样回退到当前已应用布局的值，与应用布局保持同一口径。
+            int podiumWidth = LayoutInputResolver.Resolve(NumPodium.Value, room.PodiumWidth);
             bool previewDeskmates = TglDeskmates.IsOn;
-            int previewPerDesk = Math.Max(1, Math.Min(6, ToInt(NumPerDesk.Value, room.StudentsPerDesk)));
+            int previewPerDesk = Math.Max(1, Math.Min(6,
+                LayoutInputResolver.Resolve(NumPerDesk.Value, room.StudentsPerDesk)));
             // 排数/列数也直接取控件值，改完立即看到预览；超出当前模型的新座位按启用空座位绘制。
-            int previewRows = Math.Max(1, Math.Min(60, ToInt(NumRows.Value, room.Rows)));
-            int previewCols = Math.Max(1, Math.Min(60, ToInt(NumCols.Value, room.Columns)));
+            int previewRows = Math.Max(1, Math.Min(60,
+                LayoutInputResolver.Resolve(NumRows.Value, room.Rows)));
+            int previewCols = Math.Max(1, Math.Min(60,
+                LayoutInputResolver.Resolve(NumCols.Value, room.Columns)));
             bool useSavedDeskmateGroups = previewCols == room.Columns && previewPerDesk == room.StudentsPerDesk;
             bool transposed = dir == ClassroomDirection.East || dir == ClassroomDirection.West;
             int gridCols = transposed ? previewRows : previewCols;
@@ -690,11 +694,15 @@ namespace ClassSeating.WinUI.Pages
         {
             if (_suppress || _state.Class == null || _state.Class.Classroom == null) return;
             Classroom room = _state.Class.Classroom;
-            int rows = Math.Max(1, Math.Min(60, ToInt(NumRows.Value, room.Rows)));
-            int cols = Math.Max(1, Math.Min(60, ToInt(NumCols.Value, room.Columns)));
+            int rows = Math.Max(1, Math.Min(60,
+                LayoutInputResolver.Resolve(NumRows.Value, room.Rows)));
+            int cols = Math.Max(1, Math.Min(60,
+                LayoutInputResolver.Resolve(NumCols.Value, room.Columns)));
             ClassroomDirection dir = (ClassroomDirection)Math.Max(0, Math.Min(3, CboDirection.SelectedIndex));
-            int podium = Math.Max(0, Math.Min(cols, ToInt(NumPodium.Value, 0)));
-            int perDesk = Math.Max(1, Math.Min(6, ToInt(NumPerDesk.Value, room.StudentsPerDesk)));
+            int podium = Math.Max(0, Math.Min(cols,
+                LayoutInputResolver.Resolve(NumPodium.Value, room.PodiumWidth)));
+            int perDesk = Math.Max(1, Math.Min(6,
+                LayoutInputResolver.Resolve(NumPerDesk.Value, room.StudentsPerDesk)));
             // 这里直接修改已应用的班级模型：预览参数若尚未应用，应先让用户点击“应用布局”，
             // 避免把未确认的“每桌人数/布局”顺带写入模型。
             if (rows != room.Rows || cols != room.Columns || dir != room.Direction
@@ -809,18 +817,17 @@ namespace ClassSeating.WinUI.Pages
             if (_suppress) return;
             ClassGroup group = _state.Class;
             if (group == null || group.Classroom == null) return;
-            int rows = ToInt(NumRows.Value, 6);
-            int cols = ToInt(NumCols.Value, 8);
-            int podium = ToInt(NumPodium.Value, 0);
-            int perDesk = ToInt(NumPerDesk.Value, 2);
-            rows = Math.Max(1, Math.Min(60, rows));
-            cols = Math.Max(1, Math.Min(60, cols));
-            ClassroomDirection pickedDir = (ClassroomDirection)Math.Max(0, Math.Min(3, CboDirection.SelectedIndex));
-            // 讲台长度沿列轴铺开：北/南向是水平宽度，东/西向旋转后是侧边长度，上限都是列数。
-            podium = Math.Max(0, Math.Min(cols, podium));
-            perDesk = Math.Max(1, Math.Min(6, perDesk));
-
             Classroom room = group.Classroom;
+            // 数值框被清空时保持当前已应用布局的值，与预览的“所见即所得”口径一致。
+            int rows = Math.Max(1, Math.Min(60,
+                LayoutInputResolver.Resolve(NumRows.Value, room.Rows)));
+            int cols = Math.Max(1, Math.Min(60,
+                LayoutInputResolver.Resolve(NumCols.Value, room.Columns)));
+            int podium = Math.Max(0, Math.Min(cols,
+                LayoutInputResolver.Resolve(NumPodium.Value, room.PodiumWidth)));
+            int perDesk = Math.Max(1, Math.Min(6,
+                LayoutInputResolver.Resolve(NumPerDesk.Value, room.StudentsPerDesk)));
+            ClassroomDirection pickedDir = (ClassroomDirection)Math.Max(0, Math.Min(3, CboDirection.SelectedIndex));
             int lost = 0;
             for (int r = 0; r < room.Rows; r++)
                 for (int c = 0; c < room.Columns; c++)
@@ -843,12 +850,6 @@ namespace ClassSeating.WinUI.Pages
             if (_state.ApplyClassroomLayout(rows, cols, pickedDir, podium, hasDeskmates, perDesk))
                 _state.RaiseStatus(string.Format("布局已应用：{0} 排 × {1} 列，讲台在{2}", rows, cols, Visuals.DirectionName(pickedDir)));
             });
-        }
-
-        private static int ToInt(double value, int fallback)
-        {
-            if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;
-            return (int)Math.Round(value);
         }
 
         private void BtnAllActive_Click(object sender, RoutedEventArgs e)

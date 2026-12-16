@@ -255,26 +255,44 @@ namespace ClassSeating.WinUI.Helpers
                 foreach (SeatRef seat in v.Seats) red.Add((long)seat.Row * 1000 + seat.Column);
             }
 
-            // 讲台方向必须与教室设置一致，不能四种方向都画在顶部。
+            // 讲台方向必须与教室设置一致，不能四种方向都画在顶部；
+            // 东/西向与座位图、可打印网页一样转置整张座位表（第 1 排仍紧邻讲台侧）。
             bool podiumTop = room.Direction == ClassroomDirection.North;
             bool podiumBottom = room.Direction == ClassroomDirection.South;
             bool podiumLeft = room.Direction == ClassroomDirection.West;
             bool podiumRight = room.Direction == ClassroomDirection.East;
+            bool transposed = podiumLeft || podiumRight;
             int columns = Math.Max(1, room.Columns);
             int rows = Math.Max(1, room.Rows);
-            int span = columns + (podiumLeft || podiumRight ? 1 : 0);
+            int visualRows = transposed ? columns : rows;
+            int visualCols = transposed ? rows : columns;
+            int span = visualCols + (transposed ? 1 : 0);
 
             sb.AppendLine("<h2>座位图（红框为违规座位）</h2>");
             sb.AppendLine("<table class=\"map\">");
             if (podiumTop) AppendPodiumRow(sb, span);
-            for (int r = 0; r < rows; r++)
+            for (int vr = 0; vr < visualRows; vr++)
             {
                 sb.AppendLine("<tr>");
-                if (podiumLeft && r == 0)
-                    sb.AppendLine("<td rowspan=\"" + rows + "\"><div class=\"podium side\">讲 台</div></td>");
-                for (int c = 0; c < columns; c++)
+                if (podiumLeft && vr == 0)
+                    sb.AppendLine("<td rowspan=\"" + visualRows + "\"><div class=\"podium side\">讲 台</div></td>");
+                for (int vc = 0; vc < visualCols; vc++)
                 {
-                    Seat seat = room.Seats[r, c];
+                    int r;
+                    int c;
+                    switch (room.Direction)
+                    {
+                        case ClassroomDirection.South:
+                            r = rows - 1 - vr; c = vc; break;
+                        case ClassroomDirection.East:
+                            r = rows - 1 - vc; c = vr; break;
+                        case ClassroomDirection.West:
+                            r = vc; c = vr; break;
+                        default:
+                            r = vr; c = vc; break;
+                    }
+                    Seat seat = room.Seats != null && r >= 0 && r < room.Seats.GetLength(0)
+                        && c >= 0 && c < room.Seats.GetLength(1) ? room.Seats[r, c] : null;
                     string css = "seat";
                     if (seat == null || !seat.IsActive) css += " inactive";
                     else if (seat.Student == null) css += " empty";
@@ -289,8 +307,8 @@ namespace ClassSeating.WinUI.Helpers
                     sb.AppendLine("<td><div class=\"" + css + "\">"
                         + (r + 1) + "排" + (c + 1) + "列<br>" + Enc(text) + "</div></td>");
                 }
-                if (podiumRight && r == 0)
-                    sb.AppendLine("<td rowspan=\"" + rows + "\"><div class=\"podium side\">讲 台</div></td>");
+                if (podiumRight && vr == 0)
+                    sb.AppendLine("<td rowspan=\"" + visualRows + "\"><div class=\"podium side\">讲 台</div></td>");
                 sb.AppendLine("</tr>");
             }
             if (podiumBottom) AppendPodiumRow(sb, span);

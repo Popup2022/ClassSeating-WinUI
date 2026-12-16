@@ -262,7 +262,8 @@ internal static class Program
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
-            Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents)
+            Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents),
+            Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -2028,25 +2029,35 @@ internal static class Program
         }
 
         string north = Render(ClassroomDirection.North);
-        Assert(north.IndexOf("讲 台", StringComparison.Ordinal)
-                < north.IndexOf("1排1列", StringComparison.Ordinal), "North 讲台未在座位图上方");
+        AssertOrder("North", north, "讲 台", "1排1列", "1排2列", "2排1列", "2排2列");
 
         string south = Render(ClassroomDirection.South);
-        Assert(south.IndexOf("讲 台", StringComparison.Ordinal)
-                > south.LastIndexOf("2排2列", StringComparison.Ordinal), "South 讲台未在座位图下方");
+        AssertOrder("South", south, "2排1列", "2排2列", "1排1列", "1排2列", "讲 台");
 
         string east = Render(ClassroomDirection.East);
-        int eastPodium = east.IndexOf("讲 台", StringComparison.Ordinal);
-        Assert(eastPodium > east.IndexOf("1排2列", StringComparison.Ordinal)
-            && eastPodium < east.IndexOf("2排1列", StringComparison.Ordinal), "East 讲台未在座位图右侧");
+        // 讲台在右时第 1 排应在最右侧：2排1列 | 1排1列 | 讲台，下一视觉行 2排2列 | 1排2列。
+        AssertOrder("East", east, "2排1列", "1排1列", "讲 台", "2排2列", "1排2列");
 
         string west = Render(ClassroomDirection.West);
-        int westPodium = west.IndexOf("讲 台", StringComparison.Ordinal);
-        Assert(westPodium >= 0 && westPodium < west.IndexOf("1排1列", StringComparison.Ordinal),
-            "West 讲台未在座位图左侧");
+        // 讲台在左时第 1 排应在最左侧：讲台 | 1排1列 | 2排1列，下一视觉行 1排2列 | 2排2列。
+        AssertOrder("West", west, "讲 台", "1排1列", "2排1列", "1排2列", "2排2列");
 
         Assert(east.Contains("seat inactive") && east.Contains("2排2列"),
             "停用座位未在报告中标记为 inactive");
+
+        static void AssertOrder(string label, string html, params string[] cells)
+        {
+            int map = html.IndexOf("<table class=\"map\">", StringComparison.Ordinal);
+            Assert(map >= 0, label + " 报告缺少座位图");
+            int position = map;
+            foreach (string cell in cells)
+            {
+                int found = html.IndexOf(cell, position + 1, StringComparison.Ordinal);
+                Assert(found > position, label + " 座位图顺序错误：期望依次出现 " + string.Join(" / ", cells)
+                    + "，在“" + cell + "”处中断");
+                position = found;
+            }
+        }
     }
 
     private static void HtmlEscaping()
@@ -6128,6 +6139,18 @@ internal static class Program
             && bigRows[3599].HasSeat && bigRows[3599].SeatText == "60排60列"
             && !bigRows[3598].HasSeat && bigRows[3598].SeatText == "未入座",
             "3600 人规模下行模型投影顺序或座位映射错误");
+    }
+
+    private static void LayoutInputFallbackMatchesCurrent()
+    {
+        Assert(LayoutInputResolver.Resolve(double.NaN, 4) == 4
+            && LayoutInputResolver.Resolve(double.PositiveInfinity, 8) == 8
+            && LayoutInputResolver.Resolve(double.NegativeInfinity, 2) == 2,
+            "清空或非法数值框输入必须回退到当前已应用布局的值");
+        Assert(LayoutInputResolver.Resolve(7.0, 4) == 7
+            && LayoutInputResolver.Resolve(3.5, 4) == 4
+            && LayoutInputResolver.Resolve(0.0, 4) == 0,
+            "有效数值应按既有四舍五入口径解析，不能被回退值覆盖");
     }
 
     private static int ProfileStudentList()

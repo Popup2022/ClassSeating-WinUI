@@ -28,6 +28,7 @@ namespace ClassSeating.WinUI.Pages
         private string _category = "全部";
 
         private TextBox _txtDataDir;
+        private TextBlock _lblAboutDataDir;
         private TextBlock _lblDataDirInfo;
         private TextBlock _lblPath;
         private TextBlock _lblAutoSavePath;
@@ -123,6 +124,7 @@ namespace ClassSeating.WinUI.Pages
             SettingsHost.Children.Clear();
             _editors.Clear();
             _txtDataDir = null;
+            _lblAboutDataDir = null;
             _lblDataDirInfo = null;
             _lblPath = null;
             _lblAutoSavePath = null;
@@ -255,7 +257,8 @@ namespace ClassSeating.WinUI.Pages
                 HorizontalAlignment = HorizontalAlignment.Left
             };
             panel.Children.Add(bilibili);
-            panel.Children.Add(AboutLine("数据目录", _state.Settings.GetAutoSaveDirectory()));
+            _lblAboutDataDir = AboutLine("数据目录", _state.Settings.GetAutoSaveDirectory());
+            panel.Children.Add(_lblAboutDataDir);
             panel.Children.Add(AboutLine("配置文件", AppSettings.GetDefaultConfigPath()));
             panel.Children.Add(AboutLine("日志目录", CrashLog.DirectoryPath));
             panel.Children.Add(AboutLine("上次退出", CrashGuard.PreviousExitAbnormal
@@ -426,8 +429,11 @@ namespace ClassSeating.WinUI.Pages
                 {
                     if (!_state.PushUndo("修改班级设置")) return;
                     _state.Class.SetSetting(desc.Key, null);
+                    _classSettingChanged = true;
                     _state.MarkDirty();
+                    SaveConfig();
                     _state.RaiseSeatingChanged();
+                    _state.Settings.NotifyChanged();
                     Rebuild();
                 };
                 text.Children.Add(follow);
@@ -891,6 +897,7 @@ namespace ClassSeating.WinUI.Pages
 
             bool custom = !string.IsNullOrWhiteSpace(_state.Settings.DataDirectory);
             string dir = _state.Settings.GetAutoSaveDirectory();
+            if (_lblAboutDataDir != null) _lblAboutDataDir.Text = "数据目录：" + dir;
 
             if (_txtDataDir != null)
             {
