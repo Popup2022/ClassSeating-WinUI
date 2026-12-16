@@ -219,7 +219,12 @@ namespace ClassSeating.Models
             return StopReason switch
             {
                 SolveStopReason.Completed => "计算正常收敛",
-                SolveStopReason.TimeLimit => "达到均衡档计算时长上限",
+                SolveStopReason.TimeLimit => "达到" + (Strength switch
+                {
+                    SolveStrength.Low => "快速档",
+                    SolveStrength.High => "强力档",
+                    _ => "均衡档"
+                }) + "计算时长上限",
                 SolveStopReason.IterationLimit => "达到迭代次数上限",
                 SolveStopReason.NoImprovement => "连续多轮没有改进，提前结束",
                 SolveStopReason.NoMovableSeats => "没有可移动的座位",

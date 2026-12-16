@@ -3472,7 +3472,7 @@ namespace ClassSeating.WinUI.Pages
                     CloseButtonText = "取消",
                     // 清空后替换是破坏性操作：用危险按钮样式提示，并让默认按钮落在取消上。
                     SecondaryButtonStyle = Application.Current.Resources["DangerButtonStyle"] as Style,
-                    DefaultButton = ContentDialogButton.None
+                    DefaultButton = ContentDialogButton.Close
                 };
                 string presetError = null;
                 ContentDialogResult result = await DialogHelper.ShowAsync(dialog,

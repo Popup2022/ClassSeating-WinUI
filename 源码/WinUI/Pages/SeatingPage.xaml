@@ -171,7 +171,7 @@
                 <StackPanel Grid.Row="1" Spacing="2">
                     <TextBlock x:Name="LblSnapshotCount" Style="{StaticResource QuietTextStyle}"
                                TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="LblSnapshotHint" Text="单击预览，双击恢复；右键可复制或删除，Ctrl+Z 撤销。"
+                    <TextBlock x:Name="LblSnapshotHint" Text="单击预览，双击或 Enter 恢复；F2 重命名、Delete 删除，Ctrl+Z 撤销。"
                                Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap" />
                 </StackPanel>
 

@@ -240,6 +240,7 @@ internal static class Program
             Test("硬固定座位冲突与禁用座位不可行", HardFixedConflictAndDisabledSeatInfeasible),
             Test("历史同桌与性别搭配硬约束同时满足", HistoryDeskmateAndGenderMixSolved),
             Test("大班级结果历史保留上限按规模自适应", ResultHistoryPolicyAdaptiveLimit),
+            Test("排座结果对比与停止原因文案", ResultComparisonAndStopReasonText),
             Test("座位图视口裁剪范围边界", SeatViewportWindowCullingRange),
             Test("启动与激活参数容错解析", LaunchArgumentHelperFaultTolerance),
             Test("剪贴板表格与CSV字段转义", ClipboardTextSanitizesTableFields),
@@ -8498,6 +8499,78 @@ internal static class Program
         string hint = ResultHistoryPolicy.DescribeReducedLimit(3);
         Assert(!string.IsNullOrEmpty(hint) && hint.Contains("3") && hint.Contains("内存"),
             "大班级上限提示应说明条数与内存原因：" + hint);
+    }
+
+    private static void ResultComparisonAndStopReasonText()
+    {
+        Assert(ResultComparisonFormatter.Describe(null, new SeatingResult()) == "",
+            "缺少上次结果时不应生成对比文案");
+        Assert(ResultComparisonFormatter.Describe(new SeatingResult(), null) == "",
+            "缺少本次结果时不应生成对比文案");
+
+        SeatingResult previous = new()
+        {
+            Seed = 100,
+            TotalScore = 80,
+            HardConstraintsSatisfied = 3,
+            HardConstraintsTotal = 3,
+            SoftConstraintsSatisfied = 4,
+            SoftConstraintsTotal = 8,
+            ElapsedMilliseconds = 1500
+        };
+        SeatingResult improved = new()
+        {
+            Seed = 200,
+            TotalScore = 65,
+            HardConstraintsSatisfied = 3,
+            HardConstraintsTotal = 3,
+            SoftConstraintsSatisfied = 5,
+            SoftConstraintsTotal = 8,
+            ElapsedMilliseconds = 950
+        };
+        string better = ResultComparisonFormatter.Describe(previous, improved);
+        Assert(better.Contains("种子 100 → 200"), "对比文案应显示前后种子：" + better);
+        Assert(better.Contains("总罚分 80 → 65（降低 15，改善）"), "应说明罚分下降与改善：" + better);
+        Assert(better.Contains("硬约束满足 3/3 → 3/3") && better.Contains("软约束满足 4/8 → 5/8"),
+            "对比文案应显示硬/软约束满足数变化：" + better);
+        Assert(better.Contains("1.5s → 950ms"), "对比文案应格式化耗时：" + better);
+        Assert(!better.Contains("规则数量不同"), "规则数量一致时不应附加规则变化提示");
+
+        SeatingResult worse = new()
+        {
+            Seed = 300,
+            TotalScore = 80,
+            HardConstraintsSatisfied = 3,
+            HardConstraintsTotal = 3,
+            SoftConstraintsSatisfied = 4,
+            SoftConstraintsTotal = 8,
+            ElapsedMilliseconds = 60000
+        };
+        string equal = ResultComparisonFormatter.Describe(previous, worse);
+        Assert(equal.Contains("总罚分 80 → 80（持平）"), "罚分相同应显示持平：" + equal);
+        Assert(equal.Contains("1.5s → 1.0分"), "耗时应支持分钟格式：" + equal);
+
+        SeatingResult worseAndRulesChanged = new()
+        {
+            Seed = 301,
+            TotalScore = 90,
+            HardConstraintsSatisfied = 2,
+            HardConstraintsTotal = 3,
+            SoftConstraintsSatisfied = 4,
+            SoftConstraintsTotal = 9,
+            ElapsedMilliseconds = 300
+        };
+        string changed = ResultComparisonFormatter.Describe(previous, worseAndRulesChanged);
+        Assert(changed.Contains("增加 10，变差"), "罚分增加应说明变差：" + changed);
+        Assert(changed.Contains("两次排座的规则数量不同"), "规则数量变化时应提示对比仅供参考：" + changed);
+
+        SeatingResult timed = new() { StopReason = SolveStopReason.TimeLimit };
+        timed.Strength = SolveStrength.Low;
+        Assert(timed.GetStopReasonText() == "达到快速档计算时长上限", "快速档停止原因文案应匹配强度");
+        timed.Strength = SolveStrength.Balanced;
+        Assert(timed.GetStopReasonText() == "达到均衡档计算时长上限", "均衡档停止原因文案应匹配强度");
+        timed.Strength = SolveStrength.High;
+        Assert(timed.GetStopReasonText() == "达到强力档计算时长上限", "强力档停止原因文案应匹配强度");
     }
 
     private static void SeatViewportWindowCullingRange()

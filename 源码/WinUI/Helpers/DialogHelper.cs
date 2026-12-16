@@ -205,6 +205,11 @@ namespace ClassSeating.WinUI.Helpers
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary
             };
+            dialog.Opened += (_, _) =>
+            {
+                box.Focus(FocusState.Programmatic);
+                box.SelectAll();
+            };
             ContentDialogResult result = await ShowSerializedAsync(dialog, null);
             if (result != ContentDialogResult.Primary) return null;
             return box.Text;

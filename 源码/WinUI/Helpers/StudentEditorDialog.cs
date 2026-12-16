@@ -168,6 +168,8 @@ namespace ClassSeating.WinUI.Helpers
             {
                 primaryButton = FindPrimaryButton(dialog);
                 UpdatePrimaryEnabled();
+                name.Focus(FocusState.Programmatic);
+                name.Select((name.Text ?? "").Length, 0);
             };
             name.TextChanged += (_, _) => { UpdatePrimaryEnabled(); };
 

@@ -20,6 +20,7 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
+using Windows.System;
 
 namespace ClassSeating.WinUI.Pages
 {
@@ -58,6 +59,7 @@ namespace ClassSeating.WinUI.Pages
 
             ListSnapshots.SelectionChanged += (_, _) => { UpdateSnapshotUi(!_suppressPreview); };
             ListSnapshots.RightTapped += ListSnapshots_RightTapped;
+            ListSnapshots.KeyDown += ListSnapshots_KeyDown;
             this.ActualThemeChanged += (_, _) =>
             {
                 if (_refreshGate.CanRefreshNow()) RefreshSnapshots();
@@ -423,7 +425,7 @@ namespace ClassSeating.WinUI.Pages
                     PreviewBanner.Visibility = Visibility.Collapsed;
                     LblSnapshotHint.Text = hasSelection && index == _state.Class.CurrentSnapshotIndex
                         ? "当前座位正是这个快照的内容。"
-                        : "单击预览，双击恢复；右键可复制或删除，Ctrl+Z 撤销。";
+                        : "单击预览，双击或按 Enter 恢复；F2 重命名、Delete 删除，Ctrl+Z 撤销。";
                 }
             }
             // 预览时座位图展示的不是当前座位，禁止“保存当前布局”以免保存错内容；排座中也不允许改快照。
@@ -1083,6 +1085,7 @@ namespace ClassSeating.WinUI.Pages
                 UpdateSnapshotCount();
                 return;
             }
+            bool hadFocus = ListSnapshots.FocusState != FocusState.Unfocused;
             int selected = SelectedSnapshotIndex;
             List<SeatingSnapshot> snapshots = _state.Class.Snapshots;
             string selectedId = selected >= 0 && selected < snapshots.Count && snapshots[selected] != null
@@ -1111,6 +1114,16 @@ namespace ClassSeating.WinUI.Pages
                 EndSnapshotPreview();
             UpdateSnapshotUi(_previewing);
             UpdateSnapshotCount();
+            // 键盘操作（Enter/F2/Delete）或右键操作刷新列表后，把焦点留在新的选中项上。
+            if (hadFocus)
+            {
+                try
+                {
+                    if (target != null) target.Focus(FocusState.Programmatic);
+                    else ListSnapshots.Focus(FocusState.Programmatic);
+                }
+                catch { }
+            }
         }
 
         private ListViewItem BuildSnapshotItem(int index, SeatingSnapshot snap)
@@ -1194,7 +1207,7 @@ namespace ClassSeating.WinUI.Pages
                 IsDoubleTapEnabled = true
             };
             AutomationProperties.SetName(item, "快照 " + snap.Name);
-            AutomationProperties.SetHelpText(item, "单击预览，双击恢复，右键打开更多操作");
+            AutomationProperties.SetHelpText(item, "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键打开更多操作");
             item.DoubleTapped += SnapshotItem_DoubleTapped;
             item.RightTapped += SnapshotItem_RightTapped;
             return item;
@@ -1245,8 +1258,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void ListSnapshots_RightTapped(object sender, RightTappedRoutedEventArgs e)
         {
-            if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;
-            e.Handled = true;
+            if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;            e.Handled = true;
             MenuFlyout flyout = new();
             MenuFlyoutItem save = new()
             {
@@ -1270,6 +1282,42 @@ namespace ClassSeating.WinUI.Pages
             clearAll.Click += (_, _) => { BtnClearSnapshots_Click(clearAll, new RoutedEventArgs()); };
             flyout.Items.Add(clearAll);
             flyout.ShowAt(ListSnapshots, e.GetPosition(ListSnapshots));
+        }
+
+        private void ListSnapshots_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (!HasClass || _state.IsArranging) return;
+            int index = SelectedSnapshotIndex;
+            if (index < 0 || index >= _state.Class.Snapshots.Count) return;
+            if (e.Key == VirtualKey.Enter)
+            {
+                e.Handled = true;
+                RestoreSnapshotAt(index);
+            }
+            else if (e.Key == VirtualKey.F2)
+            {
+                e.Handled = true;
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
+                    () => RenameSnapshotAt(index));
+            }
+            else if (e.Key == VirtualKey.Delete)
+            {
+                e.Handled = true;
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",
+                    () => DeleteSnapshotAt(index));
+            }
+        }
+
+        private void FocusSelectedSnapshot()
+        {
+            if (!HasClass) return;
+            try
+            {
+                ListViewItem target = FindSnapshotItem(SelectedSnapshotIndex);
+                if (target != null) target.Focus(FocusState.Programmatic);
+                else ListSnapshots.Focus(FocusState.Programmatic);
+            }
+            catch { }
         }
 
         public void FocusSearch()
@@ -1392,7 +1440,12 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             string name = await DialogHelper.InputAsync(this.XamlRoot, "重命名快照", "快照名称", snap.Name);
-            if (name == null || string.IsNullOrWhiteSpace(name)) return;
+            if (name == null) return;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                _state.RaiseStatus("快照名称不能为空");
+                return;
+            }
             if (!ReferenceEquals(_state.Class, group))
             {
                 _state.RaiseStatus("班级已切换，本次重命名已取消");
@@ -1406,7 +1459,10 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             if (_state.RenameSnapshot(current, name.Trim()))
+            {
                 _state.RaiseStatus("快照已重命名为：" + name.Trim());
+                FocusSelectedSnapshot();
+            }
         }
 
         private async void BtnDeleteSnapshot_Click(object sender, RoutedEventArgs e)
@@ -1445,7 +1501,10 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             if (_state.DeleteSnapshot(current))
+            {
                 _state.RaiseStatus("已删除快照：" + snap.Name);
+                FocusSelectedSnapshot();
+            }
         }
 
         private async void BtnClearSnapshots_Click(object sender, RoutedEventArgs e)

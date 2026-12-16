@@ -277,6 +277,15 @@ namespace ClassSeating.WinUI.Pages
             LblResultSummary.Text = DescribeResult(latest, stale);
             _report.AppendLine();
             _report.AppendLine("【最近排座结果】" + DescribeResult(latest, stale));
+            if (entries.Count > 1)
+            {
+                string comparison = ResultComparisonFormatter.Describe(entries[1].Result, latest.Result);
+                if (!string.IsNullOrEmpty(comparison))
+                {
+                    AddPlaceholder(ResultHistoryHost, comparison);
+                    _report.AppendLine(comparison);
+                }
+            }
 
             SeatPalette palette = Visuals.Palette(this);
             for (int i = 0; i < entries.Count; i++)
@@ -330,7 +339,7 @@ namespace ClassSeating.WinUI.Pages
                 + " · 硬约束 " + r.HardConstraintsSatisfied + "/" + r.HardConstraintsTotal
                 + " · 软约束 " + r.SoftConstraintsSatisfied + "/" + r.SoftConstraintsTotal
                 + " · 总罚分 " + r.TotalScore
-                + " · 耗时 " + FormatElapsed(r.ElapsedMilliseconds)
+                + " · 耗时 " + ResultComparisonFormatter.FormatElapsed(r.ElapsedMilliseconds)
                 + " · " + StrengthText(r.Strength)
                 + " · 种子 " + r.Seed;
             if (!string.IsNullOrEmpty(r.FeasibleSolutionSummary)) text += " · " + r.FeasibleSolutionSummary;
@@ -346,17 +355,9 @@ namespace ClassSeating.WinUI.Pages
                 + " · 硬 " + r.HardConstraintsSatisfied + "/" + r.HardConstraintsTotal
                 + " · 软 " + r.SoftConstraintsSatisfied + "/" + r.SoftConstraintsTotal
                 + " · 罚分 " + r.TotalScore
-                + " · " + FormatElapsed(r.ElapsedMilliseconds)
-                + " · " + StrengthText(r.Strength);
-        }
-
-        private static string FormatElapsed(long ms)
-        {
-            return ms >= 60000
-                ? (ms / 60000.0).ToString("0.0", CultureInfo.InvariantCulture) + "分"
-                : ms >= 1000
-                    ? (ms / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "s"
-                    : ms + "ms";
+                + " · " + ResultComparisonFormatter.FormatElapsed(r.ElapsedMilliseconds)
+                + " · " + StrengthText(r.Strength)
+                + " · 种子 " + r.Seed;
         }
 
         private static string StrengthText(SolveStrength strength)
@@ -414,7 +415,7 @@ namespace ClassSeating.WinUI.Pages
             sb.AppendLine("排座结果历史 · " + (string.IsNullOrEmpty(_state.Class?.Name) ? "未命名班级" : _state.Class.Name));
             foreach (AppState.ResultHistoryEntry entry in _state.ResultHistory)
             {
-                sb.AppendLine(DescribeHistoryRow(entry) + " · 种子 " + entry.Result.Seed);
+                sb.AppendLine(DescribeHistoryRow(entry));
             }
             if (ClipboardHelper.SetText(sb.ToString()))
                 _state.RaiseStatus("已复制 " + _state.ResultHistory.Count + " 条排座结果历史");

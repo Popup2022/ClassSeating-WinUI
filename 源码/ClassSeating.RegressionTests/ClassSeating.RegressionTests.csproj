@@ -36,6 +36,7 @@
     <Compile Include="..\WinUI\Helpers\LiveReferenceResolver.cs" Link="Helpers\LiveReferenceResolver.cs" />
     <Compile Include="..\WinUI\Helpers\ExportBudget.cs" Link="Helpers\ExportBudget.cs" />
     <Compile Include="..\WinUI\Helpers\ResultHistoryPolicy.cs" Link="Helpers\ResultHistoryPolicy.cs" />
+    <Compile Include="..\WinUI\Helpers\ResultComparisonFormatter.cs" Link="Helpers\ResultComparisonFormatter.cs" />
     <Compile Include="..\WinUI\Helpers\SeatViewportWindow.cs" Link="Helpers\SeatViewportWindow.cs" />
     <Compile Include="..\WinUI\Helpers\LaunchArgumentHelper.cs" Link="Helpers\LaunchArgumentHelper.cs" />
     <Compile Include="..\WinUI\Helpers\ClipboardText.cs" Link="Helpers\ClipboardText.cs" />

@@ -1407,9 +1407,21 @@ namespace ClassSeating.WinUI
             await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, "自动排座", () => RunArrangeAsync());
         }
 
+        private void BtnCancelArrange_Click(object sender, RoutedEventArgs e)
+        {
+            if (_state == null || !_state.IsArranging) return;
+            _state.CancelArrange();
+            BtnCancelArrange.IsEnabled = false;
+            _state.RaiseStatus("正在取消排座…");
+        }
+
         private async Task RunArrangeAsync()
         {
-            if (_isBusy) return;
+            if (_isBusy)
+            {
+                _state?.RaiseStatus("正在排座，可按 Esc 或点击状态栏“取消排座”中止");
+                return;
+            }
             if (_state == null || _state.Class == null) return;
             if (_state.Class.Students.Count == 0)
             {
@@ -1435,7 +1447,9 @@ namespace ClassSeating.WinUI
             _isBusy = true;
             BtnArrange.IsEnabled = false;
             BusyRing.IsActive = true;
-            _state.RaiseStatus("正在排座，请稍候…");
+            BtnCancelArrange.IsEnabled = true;
+            BtnCancelArrange.Visibility = Visibility.Visible;
+            _state.RaiseStatus("正在排座，可按 Esc 或点击状态栏“取消排座”中止");
             try
             {
                 SeatingResult result = await _state.ArrangeAsync();
@@ -1450,6 +1464,8 @@ namespace ClassSeating.WinUI
             {
                 BusyRing.IsActive = false;
                 BtnArrange.IsEnabled = true;
+                BtnCancelArrange.Visibility = Visibility.Collapsed;
+                BtnCancelArrange.IsEnabled = true;
                 _isBusy = false;
                 UpdateStatus();
             }
@@ -1461,6 +1477,16 @@ namespace ClassSeating.WinUI
             List<RuleViolation> violations = result.Violations ?? [];
             StringBuilder sb = new();
             sb.AppendLine(result.GetSummary());
+            if (_state.ResultHistory.Count > 1)
+            {
+                string comparison = ResultComparisonFormatter.Describe(
+                    _state.ResultHistory[1].Result, result);
+                if (!string.IsNullOrEmpty(comparison))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine(comparison);
+                }
+            }
 
             if (violations.Count == 0)
             {
@@ -3002,6 +3028,7 @@ namespace ClassSeating.WinUI
         private void OnStatusMessage(string text)
         {
             StatusText.Text = text ?? "";
+            ToolTipService.SetToolTip(StatusText, string.IsNullOrEmpty(text) ? null : text);
             if (_statusClearTimer == null)
             {
                 _statusClearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
@@ -3009,6 +3036,7 @@ namespace ClassSeating.WinUI
                 {
                     _statusClearTimer.Stop();
                     StatusText.Text = "";
+                    ToolTipService.SetToolTip(StatusText, null);
                 };
             }
             _statusClearTimer.Stop();
@@ -3190,6 +3218,11 @@ namespace ClassSeating.WinUI
             if (_presentation != null && _presentation.IsActive)
             {
                 _presentation.Exit();
+                return;
+            }
+            if (_state != null && _state.IsArranging)
+            {
+                BtnCancelArrange_Click(BtnCancelArrange, new RoutedEventArgs());
                 return;
             }
             StartupInfo.IsOpen = false;
