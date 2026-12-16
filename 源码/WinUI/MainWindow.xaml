@@ -150,6 +150,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                     <Ellipse x:Name="DirtyDot" Width="6" Height="6"
@@ -165,11 +166,14 @@
                            AutomationProperties.LiveSetting="Polite"
                            HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"
                            VerticalAlignment="Center" />
-                <TextBlock x:Name="AutoSaveText" Grid.Column="2" FontSize="12"
+                <ProgressBar x:Name="ArrangeProgress" Grid.Column="2" Width="96" Height="4"
+                             IsIndeterminate="True" Visibility="Collapsed" VerticalAlignment="Center"
+                             AutomationProperties.Name="自动排座进行中" />
+                <TextBlock x:Name="AutoSaveText" Grid.Column="3" FontSize="12"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                            VerticalAlignment="Center" Margin="0,0,8,0" />
-                <ProgressRing x:Name="BusyRing" Grid.Column="3" IsActive="False" Width="14" Height="14" />
-                <Button x:Name="BtnCancelArrange" Grid.Column="4" Content="取消排座"
+                <ProgressRing x:Name="BusyRing" Grid.Column="4" IsActive="False" Width="14" Height="14" />
+                <Button x:Name="BtnCancelArrange" Grid.Column="5" Content="取消排座"
                         Visibility="Collapsed" VerticalAlignment="Center"
                         Style="{StaticResource QuietButtonStyle}" Padding="8,2" FontSize="11"
                         ToolTipService.ToolTip="取消正在进行的自动排座 (Esc)"

@@ -62,6 +62,8 @@ namespace ClassSeating.WinUI
         public event Action ClassChanged;
         /// <summary>状态栏文字</summary>
         public event Action<string> StatusMessage;
+        /// <summary>状态栏悬停完整文本（用于保留进度 message 等长说明）</summary>
+        public event Action<string> StatusTooltipChanged;
         /// <summary>未保存标记变化（标题栏刷新）</summary>
         public event Action DirtyChanged;
         /// <summary>自动保存完成或失败（状态栏刷新）</summary>
@@ -530,6 +532,12 @@ namespace ClassSeating.WinUI
         public void RaiseStatus(string text)
         {
             StatusMessage?.Invoke(text);
+        }
+
+        public void RaiseStatus(string text, string tooltip)
+        {
+            StatusMessage?.Invoke(text);
+            StatusTooltipChanged?.Invoke(tooltip);
         }
 
         public void RaiseDocumentInfoChanged()
@@ -1372,6 +1380,7 @@ namespace ClassSeating.WinUI
                 historySnapshots.Add(CloneSnapshot(snapshot));
             int maxSeconds = EffectiveBaseMaxSolveSeconds;
             SolveStrength strength = EffectiveSolveStrength;
+            int progressTimeLimitSeconds = SeatingSolver.ResolveMaxSeconds(maxSeconds, strength);
             bool useGeneticAlgorithm = EffectiveUseGeneticAlgorithm;
             bool useParetoPopulation = EffectiveUseParetoPopulation;
             int searchRandomness = EffectiveSearchRandomness;
@@ -1410,12 +1419,19 @@ namespace ClassSeating.WinUI
                         if (arrangeToken.IsCancellationRequested
                             || arrangeVersion != _arrangeVersion || !IsArranging) return;
                         SolveProgress current = Volatile.Read(ref latestProgress);
-                        if (current != null) RaiseStatus(FormatSolveProgress(current));
+                        if (current != null)
+                        {
+                            RaiseStatus(
+                                SolveProgressFormatter.Format(current, progressTimeLimitSeconds),
+                                SolveProgressFormatter.FormatTooltip(current, progressTimeLimitSeconds));
+                        }
                     });
                 }
                 else if (arrangeVersion == _arrangeVersion && IsArranging)
                 {
-                    RaiseStatus(FormatSolveProgress(snapshot));
+                    RaiseStatus(
+                        SolveProgressFormatter.Format(snapshot, progressTimeLimitSeconds),
+                        SolveProgressFormatter.FormatTooltip(snapshot, progressTimeLimitSeconds));
                 }
             });
             string arrangeError = null;
@@ -1553,28 +1569,6 @@ namespace ClassSeating.WinUI
                 LowUnmet = source.LowUnmet,
                 Message = source.Message
             };
-        }
-
-        private static string FormatSolveProgress(SolveProgress progress)
-        {
-            string stage = string.IsNullOrWhiteSpace(progress.Stage) ? "求解中" : progress.Stage;
-            string highest = "全部满足";
-            if (progress.HardUnmet > 0) highest = "Hard（" + progress.HardUnmet + "）";
-            else if (progress.HighUnmet > 0) highest = "High（" + progress.HighUnmet + "）";
-            else if (progress.MediumUnmet > 0) highest = "Medium（" + progress.MediumUnmet + "）";
-            else if (progress.LowUnmet > 0) highest = "Low（" + progress.LowUnmet + "）";
-            string text = "排座中 · " + stage + " · Hard " + progress.HardUnmet
-                + " · 当前最高未满足层：" + highest
-                + " · 迭代 " + progress.Iterations
-                + " · 评估 " + progress.Evaluations
-                + " · 随机程度 " + Math.Clamp(progress.Randomness, 0, 100)
-                + " · GA代数 " + progress.GaGenerations
-                + " · Pareto种群 " + progress.ParetoSize
-                + " · " + (progress.ElapsedMilliseconds / 1000.0).ToString("0.0") + " s";
-            if (!string.IsNullOrWhiteSpace(progress.Message)
-                && !string.Equals(progress.Message, progress.Stage, StringComparison.Ordinal))
-                text += " · " + progress.Message;
-            return text;
         }
 
         private static void ApplySolverMetricsFallback(SeatingResult result, SolveProgress progress)

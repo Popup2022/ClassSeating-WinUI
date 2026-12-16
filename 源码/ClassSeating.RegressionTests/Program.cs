@@ -243,6 +243,7 @@ internal static class Program
             Test("历史同桌与性别搭配硬约束同时满足", HistoryDeskmateAndGenderMixSolved),
             Test("大班级结果历史保留上限按规模自适应", ResultHistoryPolicyAdaptiveLimit),
             Test("排座结果对比与停止原因文案", ResultComparisonAndStopReasonText),
+            Test("排座进度格式化与悬停完整文案", SolveProgressFormatterText),
             Test("座位图视口裁剪范围边界", SeatViewportWindowCullingRange),
             Test("启动与激活参数容错解析", LaunchArgumentHelperFaultTolerance),
             Test("剪贴板表格与CSV字段转义", ClipboardTextSanitizesTableFields),
@@ -8897,6 +8898,75 @@ internal static class Program
         Assert(timed.GetStopReasonText() == "达到均衡档计算时长上限", "均衡档停止原因文案应匹配强度");
         timed.Strength = SolveStrength.High;
         Assert(timed.GetStopReasonText() == "达到强力档计算时长上限", "强力档停止原因文案应匹配强度");
+    }
+
+    private static void SolveProgressFormatterText()
+    {
+        Assert(SolveProgressFormatter.Format(null, 10) == ""
+            && SolveProgressFormatter.FormatTooltip(null, 10) == "",
+            "null 进度对象应安全返回空串");
+
+        var progress = new SolveProgress
+        {
+            Stage = "退火",
+            ElapsedMilliseconds = 1500,
+            HardUnmet = 0,
+            HighUnmet = 2,
+            MediumUnmet = 1,
+            LowUnmet = 0,
+            GaGenerations = 0,
+            ParetoSize = 0,
+            Message = "正在优化软约束"
+        };
+        string compact = SolveProgressFormatter.Format(progress, 10);
+        Assert(compact.Contains("排座中") && compact.Contains("退火")
+            && compact.Contains("1.5/10s") && compact.Contains("最高未满足层：High（2）"),
+            "紧凑进度文案格式不符合预期：" + compact);
+        Assert(!compact.Contains("GA") && !compact.Contains("Pareto"),
+            "GA/Pareto 均为 0 时不应显示 0 字段：" + compact);
+        string tooltip = SolveProgressFormatter.FormatTooltip(progress, 10);
+        Assert(tooltip.Contains(compact) && tooltip.Contains("正在优化软约束"),
+            "悬停文本应保留紧凑文案与完整 message：" + tooltip);
+        Assert(!compact.Contains("正在优化软约束"),
+            "紧凑状态栏文案不应直接拼接长 message：" + compact);
+
+        progress.GaGenerations = 3;
+        progress.ParetoSize = 5;
+        string withGa = SolveProgressFormatter.Format(progress, 10);
+        Assert(withGa.Contains("GA代数 3") && withGa.Contains("Pareto种群 5"),
+            "启用 GA/Pareto 时应显示对应字段：" + withGa);
+        progress.GaGenerations = 0;
+        progress.ParetoSize = 4;
+        string withParetoOnly = SolveProgressFormatter.Format(progress, 10);
+        Assert(withParetoOnly.Contains("GA代数 0") && withParetoOnly.Contains("Pareto种群 4"),
+            "仅 Pareto 大于 0 时也应带 GA/Pareto 字段：" + withParetoOnly);
+
+        var emptyStage = new SolveProgress
+        {
+            Stage = "",
+            ElapsedMilliseconds = 250,
+            HardUnmet = 1,
+            Message = ""
+        };
+        string fallback = SolveProgressFormatter.Format(emptyStage, 10);
+        Assert(fallback.Contains("求解中") && fallback.Contains("最高未满足层：Hard（1）"),
+            "空 Stage 应回退为求解中：" + fallback);
+        var allSatisfied = new SolveProgress
+        {
+            Stage = "完成",
+            ElapsedMilliseconds = 900,
+            Message = "排座成功"
+        };
+        Assert(SolveProgressFormatter.Format(allSatisfied, 10).Contains("全部满足"),
+            "全部未满足数为 0 时应显示全部满足");
+        Assert(SolveProgressFormatter.Format(allSatisfied, 0).Contains("不限"),
+            "上限为 0 时应标明不限");
+        Assert(SolveProgressFormatter.FormatTooltip(allSatisfied, 10).Contains("排座成功"),
+            "自定义 message 应保留在悬停文本中");
+        Assert(SeatingSolver.ResolveMaxSeconds(10, SolveStrength.Low) == 5
+            && SeatingSolver.ResolveMaxSeconds(10, SolveStrength.Balanced) == 10
+            && SeatingSolver.ResolveMaxSeconds(10, SolveStrength.High) == 20,
+            "进度上限应使用 ResolveMaxSeconds 按求解强度换算");
     }
 
     private static void SeatViewportWindowCullingRange()

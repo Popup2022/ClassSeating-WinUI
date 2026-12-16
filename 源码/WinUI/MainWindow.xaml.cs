@@ -137,6 +137,7 @@ namespace ClassSeating.WinUI
 
             _state = new AppState(settings);
             _state.StatusMessage += OnStatusMessage;
+            _state.StatusTooltipChanged += OnStatusTooltip;
             _state.SeatingChanged += OnSeatingChanged;
             _state.ClassChanged += OnClassChanged;
             _state.DirtyChanged += OnDirtyChanged;
@@ -1495,21 +1496,27 @@ namespace ClassSeating.WinUI
             _isBusy = true;
             BtnArrange.IsEnabled = false;
             BusyRing.IsActive = true;
+            ArrangeProgress.IsIndeterminate = true;
+            ArrangeProgress.Visibility = Visibility.Visible;
             BtnCancelArrange.IsEnabled = true;
             BtnCancelArrange.Visibility = Visibility.Visible;
             _state.RaiseStatus("正在排座，可按 Esc 或点击状态栏“取消排座”中止");
             try
             {
                 SeatingResult result = await _state.ArrangeAsync();
+                ArrangeProgress.Visibility = Visibility.Collapsed;
                 if (result != null)
                     await ShowArrangeResultDialogAsync(result);
             }
             catch (Exception ex)
             {
+                ArrangeProgress.Visibility = Visibility.Collapsed;
                 ShowStartupInfo("排座失败：" + ex.Message);
             }
             finally
             {
+                ArrangeProgress.Visibility = Visibility.Collapsed;
+                ArrangeProgress.IsIndeterminate = true;
                 BusyRing.IsActive = false;
                 BtnArrange.IsEnabled = true;
                 BtnCancelArrange.Visibility = Visibility.Collapsed;
@@ -2297,6 +2304,12 @@ namespace ClassSeating.WinUI
             if (tab == null || !_tabs.Contains(tab)) return false;
             if (ReferenceEquals(tab, _activeTab)) return true;
             DocumentTab previous = _activeTab;
+            if (_state?.IsArranging == true)
+            {
+                _state.RaiseStatus("正在自动排座，请先取消或等待完成后再切换标签页");
+                RestoreTabSelection(previous);
+                return false;
+            }
             if (!await ConfirmRuleDraftBeforeLeaveAsync())
             {
                 RestoreTabSelection(previous);
@@ -3094,6 +3107,11 @@ namespace ClassSeating.WinUI
             _statusClearTimer.Stop();
             // 操作反馈只在状态栏停留片刻，避免旧提示长期占据空间。
             if (!string.IsNullOrEmpty(text)) _statusClearTimer.Start();
+        }
+
+        private void OnStatusTooltip(string tooltip)
+        {
+            ToolTipService.SetToolTip(StatusText, string.IsNullOrEmpty(tooltip) ? null : tooltip);
         }
 
         private void OnSeatingChanged()
