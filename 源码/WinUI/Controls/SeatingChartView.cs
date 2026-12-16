@@ -1066,6 +1066,8 @@ namespace ClassSeating.WinUI.Controls
             if (_previewRoom != null) return false;
             if (e.Key == VirtualKey.Escape)
             {
+                // 演示模式下 Esc 统一由窗口退出演示，不能被座位清选吞掉。
+                if (IsPresentationMode) return false;
                 ClearSelection();
                 Rebuild();
                 SelectionChanged?.Invoke();

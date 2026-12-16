@@ -159,16 +159,10 @@ namespace ClassSeating.WinUI
             this.Closed += MainWindow_Closed;
             this.AppWindow.Closing += AppWindow_Closing;
 
-            _presentation = new PresentationMode(this, RootGrid);
+            _presentation = new PresentationMode(this);
             _presentation.RegisterChrome(TopBar);
             _presentation.RegisterChrome(DocTabs);
             _presentation.RegisterChrome(StatusBar);
-            RootGrid.KeyDown += (object sender, KeyRoutedEventArgs e) =>
-            {
-                if (e.Key != VirtualKey.Escape || !_presentation.IsActive) return;
-                e.Handled = true;
-                _presentation.Exit();
-            };
 
             NavigationViewItem seating = FindNavItem("seating");
             if (seating != null) Nav.SelectedItem = seating;
@@ -3485,6 +3479,7 @@ namespace ClassSeating.WinUI
                 case RulesPage rules: rules.FocusSearch(); break;
                 case SettingsPage settings: settings.FocusSearch(); break;
                 case SeatingPage seating: seating.FocusSearch(); break;
+                case LibraryPage library: library.FocusSearch(); break;
             }
         }
 
@@ -3546,8 +3541,18 @@ namespace ClassSeating.WinUI
                 Key = key,
                 Modifiers = modifiers
             };
+            bool isEscape = key == VirtualKey.Escape && modifiers == VirtualKeyModifiers.None;
             acc.Invoked += (KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) =>
             {
+                bool dialogOpen = Helpers.DialogHelper.HasOpenDialog;
+                if (InteractionPolicy.ShouldSuppressGlobalShortcut(
+                    _state != null && _state.IsPresentationMode, dialogOpen, isEscape))
+                {
+                    // 对话框打开时不抢键，把 Esc/Enter/Ctrl+Z 等交给对话框自身处理；
+                    // 演示模式下除 Esc 退出外直接吞掉全局快捷键，避免触发已隐藏的命令。
+                    if (!dialogOpen) args.Handled = true;
+                    return;
+                }
                 // 文本框里 Ctrl+Z / Ctrl+Y 应交给文本自身处理，不能撤销整个座位表。
                 if (skipInTextInput && IsTextInputFocused()) return;
                 args.Handled = true;

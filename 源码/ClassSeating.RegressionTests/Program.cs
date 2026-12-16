@@ -278,6 +278,7 @@ internal static class Program
             Test("用户可见错误提示友好化且隐藏内部异常细节", UserErrorTextHidesInternalDetails),
             Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents),
             Test("班级库与最近文件路径归一化去重", LibraryPathsNormalizeAndDeduplicate),
+            Test("交互模式与命令状态一致性", InteractionPolicyMatchesCommandStates),
             Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent),
             Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
             Test("按区域选择器诊断不误报静态冲突", ByAreaDiagnosisAvoidsStaticConflict),
@@ -6147,6 +6148,42 @@ internal static class Program
         Assert(focused.Count == 1 && focused[0].Favorite
             && PathIdentity.FileEquals(focused[0].Path, canonical),
             "定位/搜索收藏文件时路径未归一化或收藏标记丢失");
+    }
+
+    private static void InteractionPolicyMatchesCommandStates()
+    {
+        // 文档编辑：需要班级、非排座中、非演示模式。
+        Assert(!InteractionPolicy.CanEditDocument(false, false, false)
+            && InteractionPolicy.CanEditDocument(true, false, false)
+            && !InteractionPolicy.CanEditDocument(true, true, false)
+            && !InteractionPolicy.CanEditDocument(true, false, true)
+            && !InteractionPolicy.CanEditDocument(true, true, true),
+            "文档编辑可用性判断与排座/演示/无班级状态不一致");
+
+        // 保存快照还需退出预览。
+        Assert(InteractionPolicy.CanSaveSnapshot(true, false, false, false)
+            && !InteractionPolicy.CanSaveSnapshot(true, false, false, true)
+            && !InteractionPolicy.CanSaveSnapshot(true, true, false, false)
+            && !InteractionPolicy.CanSaveSnapshot(true, false, true, false)
+            && !InteractionPolicy.CanSaveSnapshot(false, false, false, false),
+            "保存快照可用性与预览/排座/演示状态不一致");
+
+        // 清空快照：至少一条且可编辑。
+        Assert(InteractionPolicy.CanClearSnapshots(1, false, false)
+            && InteractionPolicy.CanClearSnapshots(3, false, false)
+            && !InteractionPolicy.CanClearSnapshots(0, false, false)
+            && !InteractionPolicy.CanClearSnapshots(2, true, false)
+            && !InteractionPolicy.CanClearSnapshots(2, false, true),
+            "清空快照可用性判断不一致");
+
+        // 全局快捷键：对话框打开时全部让位；演示模式仅放行 Esc。
+        Assert(InteractionPolicy.ShouldSuppressGlobalShortcut(true, false, false)
+            && !InteractionPolicy.ShouldSuppressGlobalShortcut(true, false, true)
+            && InteractionPolicy.ShouldSuppressGlobalShortcut(false, true, false)
+            && InteractionPolicy.ShouldSuppressGlobalShortcut(false, true, true)
+            && !InteractionPolicy.ShouldSuppressGlobalShortcut(false, false, false)
+            && !InteractionPolicy.ShouldSuppressGlobalShortcut(false, false, true),
+            "全局快捷键拦截策略与演示模式/对话框状态不一致");
     }
 
     private static void SolverEmptySeatScanAndActiveSeatCache()

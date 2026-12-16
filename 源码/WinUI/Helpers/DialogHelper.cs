@@ -21,6 +21,13 @@ namespace ClassSeating.WinUI.Helpers
     {
         // WinUI 同一时刻只允许一个 ContentDialog；排队避免叠开时抛 E_ASYNC_OPERATION_NOT_STARTED。
         private static readonly SemaphoreSlim Gate = new(1, 1);
+        private static int _openDialogs;
+
+        /// <summary>当前是否有 ContentDialog 正在显示（用于全局快捷键让位给模态对话框）。</summary>
+        public static bool HasOpenDialog
+        {
+            get { return Volatile.Read(ref _openDialogs) > 0; }
+        }
 
         private static async Task<ContentDialogResult> ShowSerializedAsync(ContentDialog dialog,
             Action<string> onError)
@@ -28,14 +35,22 @@ namespace ClassSeating.WinUI.Helpers
             await Gate.WaitAsync();
             try
             {
-                return await dialog.ShowAsync();
-            }
-            catch (Exception ex)
-            {
-                // 不再把显示失败伪装成“用户取消”，调用方可通过 onError 给出明确提示。
-                CrashLog.Note("ShowSerializedAsync", dialog?.Title + " :: " + ex);
-                onError?.Invoke(UserErrorText.Describe(ex, "显示对话框"));
-                return ContentDialogResult.None;
+                Interlocked.Increment(ref _openDialogs);
+                try
+                {
+                    return await dialog.ShowAsync();
+                }
+                catch (Exception ex)
+                {
+                    // 不再把显示失败伪装成“用户取消”，调用方可通过 onError 给出明确提示。
+                    CrashLog.Note("ShowSerializedAsync", dialog?.Title + " :: " + ex);
+                    onError?.Invoke(UserErrorText.Describe(ex, "显示对话框"));
+                    return ContentDialogResult.None;
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _openDialogs);
+                }
             }
             finally
             {

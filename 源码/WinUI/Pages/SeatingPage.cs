@@ -163,6 +163,36 @@ namespace ClassSeating.WinUI.Pages
             get { return _state.Class != null && _state.Class.Classroom != null; }
         }
 
+        private bool CanEditSnapshots
+        {
+            get
+            {
+                return InteractionPolicy.CanEditDocument(HasClass,
+                    _state.IsArranging, _state.IsPresentationMode);
+            }
+        }
+
+        /// <summary>按钮、菜单与列表快捷键共用的快照修改守卫，避免排座中/演示模式/无班级时仍打开对话框或改动预览状态。</summary>
+        private bool EnsureSnapshotsEditable()
+        {
+            if (!HasClass)
+            {
+                _state.RaiseStatus("请先新建或打开一个班级");
+                return false;
+            }
+            if (_state.IsPresentationMode)
+            {
+                _state.RaiseStatus("演示模式下不能修改快照，请按 Esc 退出演示");
+                return false;
+            }
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请稍候再修改快照");
+                return false;
+            }
+            return true;
+        }
+
         private void RefreshAll()
         {
             if (!HasClass)
@@ -404,7 +434,7 @@ namespace ClassSeating.WinUI.Pages
             bool hasSnapshots = _state.Class.Snapshots.Count > 0;
             int index = SelectedSnapshotIndex;
             bool hasSelection = hasSnapshots && index >= 0 && index < _state.Class.Snapshots.Count;
-            bool canEditSnapshots = !_state.IsArranging;
+            bool canEditSnapshots = CanEditSnapshots;
             BtnRestoreSnapshot.IsEnabled = hasSelection && canEditSnapshots;
             BtnRenameSnapshot.IsEnabled = hasSelection && canEditSnapshots;
             BtnDeleteSnapshot.IsEnabled = hasSelection && canEditSnapshots;
@@ -465,7 +495,7 @@ namespace ClassSeating.WinUI.Pages
             TglViolationOverlay.IsEnabled = _state?.LastArrangeResult != null;
             if (restoreOverlay) ApplyViolationOverlay();
             PreviewBanner.Visibility = Visibility.Collapsed;
-            BtnSaveSnapshot.IsEnabled = HasClass && !_state.IsArranging;
+            BtnSaveSnapshot.IsEnabled = CanEditSnapshots;
         }
 
         private SeatingSnapshot CurrentPreviewSnapshot()
@@ -1314,25 +1344,39 @@ namespace ClassSeating.WinUI.Pages
             ListViewItem item = sender as ListViewItem;
             if (item == null || !(item.Tag is int index)) return;
             e.Handled = true;
+            if (!HasClass) return;
             if (index < 0 || index >= _state.Class.Snapshots.Count) return;
             if (SelectedSnapshotIndex != index) ListSnapshots.SelectedItem = FindSnapshotItem(index);
+            bool canEdit = CanEditSnapshots;
 
             MenuFlyout flyout = new();
-            MenuFlyoutItem restore = new() { Text = "恢复此快照" };
+            MenuFlyoutItem restore = new() { Text = "恢复此快照", IsEnabled = canEdit };
             restore.Click += (_, _) => { RestoreSnapshotAt(index); };
             flyout.Items.Add(restore);
-            MenuFlyoutItem duplicate = new() { Text = "复制此快照（副本）" };
-            duplicate.Click += (_, _) => { _state.DuplicateSnapshot(index); };
+            MenuFlyoutItem duplicate = new() { Text = "复制此快照（副本）", IsEnabled = canEdit };
+            duplicate.Click += (_, _) =>
+            {
+                if (!EnsureSnapshotsEditable()) return;
+                _state.DuplicateSnapshot(index);
+            };
             flyout.Items.Add(duplicate);
             MenuFlyoutItem copyInfo = new() { Text = "复制快照信息" };
             copyInfo.Click += (_, _) => { CopySnapshotInfo(_state.Class.GetSnapshot(index)); };
             flyout.Items.Add(copyInfo);
             flyout.Items.Add(new MenuFlyoutSeparator());
-            MenuFlyoutItem rename = new() { Text = "重命名…" };
-            rename.Click += (_, _) => { _ = RenameSnapshotAt(index); };
+            MenuFlyoutItem rename = new() { Text = "重命名…", IsEnabled = canEdit };
+            rename.Click += (_, _) =>
+            {
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
+                    () => RenameSnapshotAt(index));
+            };
             flyout.Items.Add(rename);
-            MenuFlyoutItem delete = new() { Text = "删除此快照" };
-            delete.Click += (_, _) => { _ = DeleteSnapshotAt(index); };
+            MenuFlyoutItem delete = new() { Text = "删除此快照", IsEnabled = canEdit };
+            delete.Click += (_, _) =>
+            {
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",
+                    () => DeleteSnapshotAt(index));
+            };
             flyout.Items.Add(delete);
             if (_previewing)
             {
@@ -1346,12 +1390,15 @@ namespace ClassSeating.WinUI.Pages
 
         private void ListSnapshots_RightTapped(object sender, RightTappedRoutedEventArgs e)
         {
-            if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;            e.Handled = true;
+            if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;
+            e.Handled = true;
+            if (!HasClass) return;
             MenuFlyout flyout = new();
             MenuFlyoutItem save = new()
             {
                 Text = "保存当前布局为快照",
-                IsEnabled = !_previewing
+                IsEnabled = InteractionPolicy.CanSaveSnapshot(HasClass,
+                    _state.IsArranging, _state.IsPresentationMode, _previewing)
             };
             save.Click += (_, _) => { BtnSaveSnapshot_Click(save, new RoutedEventArgs()); };
             flyout.Items.Add(save);
@@ -1365,7 +1412,8 @@ namespace ClassSeating.WinUI.Pages
             MenuFlyoutItem clearAll = new()
             {
                 Text = "清空全部快照…",
-                IsEnabled = _state.Class.Snapshots.Count > 0
+                IsEnabled = InteractionPolicy.CanClearSnapshots(_state.Class.Snapshots.Count,
+                    _state.IsArranging, _state.IsPresentationMode)
             };
             clearAll.Click += (_, _) => { BtnClearSnapshots_Click(clearAll, new RoutedEventArgs()); };
             flyout.Items.Add(clearAll);
@@ -1374,7 +1422,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void ListSnapshots_KeyDown(object sender, KeyRoutedEventArgs e)
         {
-            if (!HasClass || _state.IsArranging) return;
+            if (!CanEditSnapshots) return;
             int index = SelectedSnapshotIndex;
             if (index < 0 || index >= _state.Class.Snapshots.Count) return;
             if (e.Key == VirtualKey.Enter)
@@ -1473,6 +1521,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void BtnSaveSnapshot_Click(object sender, RoutedEventArgs e)
         {
+            if (!EnsureSnapshotsEditable()) return;
             if (_previewing)
             {
                 _state.RaiseStatus("正在预览快照，请先退出预览再保存当前布局");
@@ -1491,11 +1540,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void RestoreSnapshotAt(int index)
         {
-            if (!HasClass)
-            {
-                _state.RaiseStatus("请先新建或打开一个班级");
-                return;
-            }
+            if (!EnsureSnapshotsEditable()) return;
             SeatingSnapshot snap = _state.Class.GetSnapshot(index);
             if (snap == null)
             {
@@ -1515,12 +1560,8 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task RenameSnapshotAt(int index)
         {
+            if (!EnsureSnapshotsEditable()) return;
             ClassGroup group = _state.Class;
-            if (group == null)
-            {
-                _state.RaiseStatus("请先新建或打开一个班级");
-                return;
-            }
             SeatingSnapshot snap = group.GetSnapshot(index);
             if (snap == null)
             {
@@ -1562,12 +1603,8 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task DeleteSnapshotAt(int index)
         {
+            if (!EnsureSnapshotsEditable()) return;
             ClassGroup group = _state.Class;
-            if (group == null)
-            {
-                _state.RaiseStatus("请先新建或打开一个班级");
-                return;
-            }
             SeatingSnapshot snap = group.GetSnapshot(index);
             if (snap == null)
             {
@@ -1600,6 +1637,7 @@ namespace ClassSeating.WinUI.Pages
         {
             await DialogHelper.RunGuardedAsync(this.XamlRoot, "清空快照", async () =>
             {
+                if (!EnsureSnapshotsEditable()) return;
                 ClassGroup group = _state.Class;
                 if (group == null || group.Snapshots.Count == 0) return;
                 bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "清空快照",

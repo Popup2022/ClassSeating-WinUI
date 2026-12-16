@@ -131,6 +131,7 @@ namespace ClassSeating.WinUI.Pages
             _state.ClassChanged += OnClassChanged;
             // 安排/交换座位只触发 SeatingChanged，学生列表的“座位”列需要同步刷新。
             _state.SeatingChanged += OnSeatingChanged;
+            _state.ArrangingStateChanged += OnArrangingStateChanged;
             _searchTimer = DispatcherQueue.CreateTimer();
             _searchTimer.Interval = TimeSpan.FromMilliseconds(200);
             _searchTimer.IsRepeating = false;
@@ -245,12 +246,13 @@ namespace ClassSeating.WinUI.Pages
 
         public Task EditSelectedForShortcut()
         {
-            return EditSelectedAsync();
+            // 与按钮/右键菜单/列表 Enter 共用同一防重入与异常保护入口。
+            return DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
         }
 
         public Task DeleteSelectedForShortcut()
         {
-            return DeleteSelectedAsync();
+            return DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
         }
 
         private void BtnColumns_Click(object sender, RoutedEventArgs e)
@@ -326,6 +328,7 @@ namespace ClassSeating.WinUI.Pages
             bool gatePending = _refreshGate.Activate();
             bool searchPending = _pendingSearchRefresh;
             _pendingSearchRefresh = false;
+            UpdateSelectionUi();
             if (!gatePending && !searchPending && !_pendingClassChange && !_pendingSeatingChange) return;
             if (_pendingClassChange)
             {
@@ -383,6 +386,11 @@ namespace ClassSeating.WinUI.Pages
             // 设置页切换“学生属性显示”只触发 SeatingChanged；列签名变化时重建表头与列表。
             RefreshColumns();
             RefreshList();
+        }
+
+        private void OnArrangingStateChanged()
+        {
+            UpdateSelectionUi();
         }
 
         /// <summary>内置列按设置显示，自定义属性列自动加入当前班级。</summary>
@@ -690,14 +698,25 @@ namespace ClassSeating.WinUI.Pages
 
         private void UpdateSelectionUi()
         {
-            if (_state.Class == null) return;
+            ClassGroup cls = _state.Class;
+            if (cls == null)
+            {
+                BtnDeleteStudent.IsEnabled = false;
+                BtnDeleteStudent.Content = "删除选中";
+                MenuEditSelected.IsEnabled = false;
+                MenuSetLeader.IsEnabled = false;
+                MenuUnsetLeader.IsEnabled = false;
+                MenuMoveGroup.IsEnabled = false;
+                return;
+            }
             int selected = ListStudents.SelectedItems.Count;
-            BtnDeleteStudent.IsEnabled = selected > 0;
+            bool canEdit = InteractionPolicy.CanEditDocument(true, _state.IsArranging, _state.IsPresentationMode);
+            BtnDeleteStudent.IsEnabled = canEdit && selected > 0;
             BtnDeleteStudent.Content = selected > 1 ? "删除选中（" + selected + "）" : "删除选中";
-            MenuEditSelected.IsEnabled = selected == 1;
-            MenuSetLeader.IsEnabled = selected > 0;
-            MenuUnsetLeader.IsEnabled = selected > 0;
-            MenuMoveGroup.IsEnabled = selected > 0;
+            MenuEditSelected.IsEnabled = canEdit && selected == 1;
+            MenuSetLeader.IsEnabled = canEdit && selected > 0;
+            MenuUnsetLeader.IsEnabled = canEdit && selected > 0;
+            MenuMoveGroup.IsEnabled = canEdit && selected > 0;
             LblCount.Text = string.Format("共 {0} 名学生 · 显示 {1} 名{2}",
                 _state.Class.Students.Count, _filtered.Count,
                 selected > 0 ? " · 已选 " + selected + " 名" : "");
@@ -812,8 +831,45 @@ namespace ClassSeating.WinUI.Pages
             }
         }
 
+        private bool EnsureCanModifyStudents()
+        {
+            if (_state.Class == null)
+            {
+                _state.RaiseStatus("请先新建或打开一个班级");
+                return false;
+            }
+            if (_state.IsPresentationMode)
+            {
+                _state.RaiseStatus("演示模式下不能修改学生，请按 Esc 退出演示");
+                return false;
+            }
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请稍候再修改学生");
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>编辑/删除对话框关闭并刷新列表后，把焦点还给选中行或学生列表，便于继续键盘操作。</summary>
+        private void FocusListSelection()
+        {
+            try
+            {
+                if (ListStudents.SelectedItem is StudentRowData row
+                    && ListStudents.ContainerFromItem(row) is ListViewItem container)
+                {
+                    container.Focus(FocusState.Programmatic);
+                    return;
+                }
+                ListStudents.Focus(FocusState.Programmatic);
+            }
+            catch { }
+        }
+
         private async Task EditSelectedAsync()
         {
+            if (!EnsureCanModifyStudents()) return;
             ClassGroup group = _state.Class;
             Student student = GetSelected();
             if (student == null || group == null)
@@ -823,7 +879,11 @@ namespace ClassSeating.WinUI.Pages
             }
             // 编辑器在副本上校验，取消时不会改动原对象；保存成功后才记录撤销点。
             Student edited = await StudentEditorDialog.ShowAsync(this.XamlRoot, student, group.Students);
-            if (edited == null) return;
+            if (edited == null)
+            {
+                FocusListSelection();
+                return;
+            }
             Student liveStudent = _state.ResolveLiveStudent(student);
             if (!ReferenceEquals(_state.Class, group) || liveStudent == null)
             {
@@ -833,6 +893,7 @@ namespace ClassSeating.WinUI.Pages
             if (!StudentFieldCopier.EditableFieldsDiffer(edited, liveStudent))
             {
                 _state.RaiseStatus("学生信息没有变化");
+                FocusListSelection();
                 return;
             }
             if (!_state.PushUndo("编辑学生")) return;
@@ -841,6 +902,7 @@ namespace ClassSeating.WinUI.Pages
             _state.RaiseClassChanged();
             RefreshGroupFilter();
             RefreshList();
+            FocusListSelection();
             _state.RaiseStatus("已更新学生：" + liveStudent.Name);
         }
 
@@ -851,6 +913,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task DeleteSelectedAsync()
         {
+            if (!EnsureCanModifyStudents()) return;
             ClassGroup group = _state.Class;
             if (group == null) return;
             List<Student> selected = GetSelectedStudents();
@@ -863,7 +926,11 @@ namespace ClassSeating.WinUI.Pages
                 ? "确定删除学生“" + selected[0].Name + "”吗？该学生会同时从座位、规则和快照中移除。"
                 : "确定删除选中的 " + selected.Count + " 名学生吗？他们会同时从座位、规则和快照中移除。";
             bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "删除学生", message, "删除", true);
-            if (!ok) return;
+            if (!ok)
+            {
+                FocusListSelection();
+                return;
+            }
             if (!ReferenceEquals(_state.Class, group))
             {
                 _state.RaiseStatus("班级已切换，本次删除已取消");
@@ -882,6 +949,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 _state.RaiseStatus("选中的学生已不存在，本次删除已取消");
                 RefreshList();
+                FocusListSelection();
                 return;
             }
             selected = liveSelected;
@@ -950,6 +1018,7 @@ namespace ClassSeating.WinUI.Pages
             _state.RaiseClassChanged();
             RefreshGroupFilter();
             RefreshList();
+            FocusListSelection();
             _state.RaiseStatus(selected.Count == 1
                 ? "已删除学生：" + selected[0].Name
                 : "已删除 " + selected.Count + " 名学生");
@@ -1685,13 +1754,15 @@ namespace ClassSeating.WinUI.Pages
             List<Student> selected = GetSelectedStudents();
             if (selected.Count == 0) return;
             bool single = selected.Count == 1;
+            bool canEdit = InteractionPolicy.CanEditDocument(_state.Class != null,
+                _state.IsArranging, _state.IsPresentationMode);
             bool allLeaders = true;
             foreach (Student s in selected)
                 if (!s.IsLeader) { allLeaders = false; break; }
 
             MenuFlyout flyout = new();
 
-            MenuFlyoutItem edit = new() { Text = "编辑…", IsEnabled = single };
+            MenuFlyoutItem edit = new() { Text = "编辑…", IsEnabled = canEdit && single };
             edit.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
@@ -1700,16 +1771,17 @@ namespace ClassSeating.WinUI.Pages
 
             MenuFlyoutItem leaders = new()
             {
-                Text = allLeaders ? "取消班干部" : "设为班干部"
+                Text = allLeaders ? "取消班干部" : "设为班干部",
+                IsEnabled = canEdit
             };
             leaders.Click += (_, _) => { ApplyLeader(!allLeaders); };
             flyout.Items.Add(leaders);
 
-            MenuFlyoutSubItem move = new() { Text = single ? "移动到小组" : "批量移动到小组" };
+            MenuFlyoutSubItem move = new() { Text = single ? "移动到小组" : "批量移动到小组", IsEnabled = canEdit };
             FillGroupMenu(move, MoveSelectedToGroup);
             flyout.Items.Add(move);
 
-            MenuFlyoutItem bulkEdit = new() { Text = "批量修改选中学生…" };
+            MenuFlyoutItem bulkEdit = new() { Text = "批量修改选中学生…", IsEnabled = canEdit };
             bulkEdit.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "批量修改学生", BulkEditSelectedAsync);
@@ -1731,7 +1803,8 @@ namespace ClassSeating.WinUI.Pages
             flyout.Items.Add(new MenuFlyoutSeparator());
             MenuFlyoutItem delete = new()
             {
-                Text = single ? "删除学生…" : "删除选中的 " + selected.Count + " 名学生…"
+                Text = single ? "删除学生…" : "删除选中的 " + selected.Count + " 名学生…",
+                IsEnabled = canEdit
             };
             delete.Click += async (_, _) =>
             {

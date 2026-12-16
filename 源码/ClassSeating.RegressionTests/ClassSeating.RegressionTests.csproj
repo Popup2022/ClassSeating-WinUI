@@ -58,6 +58,7 @@
     <Compile Include="..\WinUI\Helpers\DataDirectoryPolicy.cs" Link="Helpers\DataDirectoryPolicy.cs" />
     <Compile Include="..\WinUI\Helpers\DataDirectoryMigrator.cs" Link="Helpers\DataDirectoryMigrator.cs" />
     <Compile Include="..\WinUI\Helpers\PathIdentity.cs" Link="Helpers\PathIdentity.cs" />
+    <Compile Include="..\WinUI\Helpers\InteractionPolicy.cs" Link="Helpers\InteractionPolicy.cs" />
     <Compile Include="..\WinUI\Services\ClassLibraryService.cs" Link="Services\ClassLibraryService.cs" />
     <Compile Include="..\WinUI\Models\AppSettings.cs" Link="Models\AppSettings.cs" />
     <Compile Include="..\WinUI\Services\FairnessAnalyzer.cs" Link="Services\FairnessAnalyzer.cs" />

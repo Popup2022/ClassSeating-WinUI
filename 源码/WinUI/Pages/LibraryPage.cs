@@ -53,6 +53,13 @@ namespace ClassSeating.WinUI.Pages
             RefreshData();
         }
 
+        /// <summary>Ctrl+F 聚焦当前页搜索框。</summary>
+        public void FocusSearch()
+        {
+            if (_searchBox == null) return;
+            _searchBox.Focus(FocusState.Programmatic);
+        }
+
         /// <summary>在班级库中定位并选中指定文件（供标签页右键“在班级库中定位”使用）。</summary>
         public void FocusFile(string path)
         {

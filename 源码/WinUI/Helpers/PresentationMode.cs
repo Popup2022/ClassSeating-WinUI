@@ -2,9 +2,7 @@ using System;
 using System.Collections.Generic;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Input;
 using Windows.Graphics;
-using Windows.System;
 
 namespace ClassSeating.WinUI.Helpers
 {
@@ -12,13 +10,11 @@ namespace ClassSeating.WinUI.Helpers
     /// 演示模式：隐藏窗口外壳（命令栏/标签页/导航/状态栏），座位图占满屏幕，Esc 退出。
     /// 记录进入前的窗口位置与最大化状态，退出时逐级恢复。
     /// </summary>
-    public sealed class PresentationMode(Window window, FrameworkElement keyHost)
+    public sealed class PresentationMode(Window window)
     {
         private readonly Window _window = window;
-        private readonly FrameworkElement _keyHost = keyHost;
         private readonly List<UIElement> _chrome = [];
         private readonly List<Visibility> _chromeVisibility = [];
-        private KeyboardAccelerator _escapeAccelerator;
         private Action _exitCallback;
         private bool _boundsCaptured;
         private bool _wasMaximized;
@@ -78,16 +74,6 @@ namespace ClassSeating.WinUI.Helpers
                 }
                 catch { }
             }
-
-            if (_escapeAccelerator == null)
-            {
-                _escapeAccelerator = new KeyboardAccelerator
-                {
-                    Key = VirtualKey.Escape
-                };
-                _escapeAccelerator.Invoked += (_, _) => { Exit(); };
-                _keyHost.KeyboardAccelerators.Add(_escapeAccelerator);
-            }
         }
 
         public void Exit()
@@ -95,11 +81,6 @@ namespace ClassSeating.WinUI.Helpers
             if (!IsActive) return;
             IsActive = false;
 
-            if (_escapeAccelerator != null)
-            {
-                _keyHost.KeyboardAccelerators.Remove(_escapeAccelerator);
-                _escapeAccelerator = null;
-            }
             for (int i = 0; i < _chrome.Count && i < _chromeVisibility.Count; i++)
                 _chrome[i].Visibility = _chromeVisibility[i];
 
