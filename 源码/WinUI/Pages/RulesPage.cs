@@ -299,6 +299,55 @@ namespace ClassSeating.WinUI.Pages
             }
         }
 
+        /// <summary>
+        /// 撤销/重做前保护规则编辑器中尚未点击“应用”的草稿。
+        /// 撤销/重做不能复用“保存并应用”（那会写入撤销栈并清空重做栈），
+        /// 只能在用户明确同意放弃草稿后继续本次撤销/重做。
+        /// </summary>
+        public async Task<bool> ConfirmDiscardDraftBeforeHistoryAsync(string actionName, XamlRoot dialogRoot = null)
+        {
+            if (!_editorDirty) return true;
+            string action = string.IsNullOrEmpty(actionName) ? "撤销" : actionName;
+            _dialogRootOverride = dialogRoot;
+            try
+            {
+                ClassGroup group = _state.Class;
+                if (group == null)
+                {
+                    BeginNewRule();
+                    return true;
+                }
+                string target = _editing == null
+                    ? "正在新增的规则"
+                    : "规则“" + RuleTree.DisplayName(_editing) + "”";
+                ConfirmResult result = await DialogHelper.ConfirmWithErrorAsync(DialogRoot,
+                    action + "前确认规则草稿",
+                    target + "还有未点击“应用”的修改。" + action
+                        + "会先放弃这些未应用的修改，且它们不在撤销记录中、无法恢复。是否放弃并继续" + action + "？",
+                    "放弃修改并" + action, true);
+                if (!ReferenceEquals(_state.Class, group))
+                {
+                    _state.RaiseStatus("班级已切换，规则草稿操作已取消");
+                    return false;
+                }
+                if (!result.Ok)
+                {
+                    if (!string.IsNullOrEmpty(result.Error))
+                        _state.RaiseStatus("无法显示规则草稿确认：" + result.Error + "，已取消" + action);
+                    else
+                        _state.RaiseStatus("已取消" + action + "，规则草稿仍保留");
+                    return false;
+                }
+                BeginNewRule();
+                _state.RaiseStatus("已放弃规则编辑器中未应用的修改");
+                return true;
+            }
+            finally
+            {
+                _dialogRootOverride = null;
+            }
+        }
+
         /// <summary>异步对话框返回后确认仍停留在同一个班级，避免把旧操作写到切换后的班级。</summary>
         private bool EnsureCurrentClass(ClassGroup group, string actionName)
         {
@@ -357,8 +406,19 @@ namespace ClassSeating.WinUI.Pages
             if (_editing != null && !_state.Class.Rules.Contains(_editing))
             {
                 if (_editorDirty)
-                    _state.RaiseStatus("班级已切换，规则编辑器中未应用的修改已放弃");
-                BeginNewRule();
+                {
+                    _state.RaiseStatus("规则列表已变化，规则编辑器中未应用的修改已放弃");
+                    BeginNewRule();
+                }
+                else
+                {
+                    // 撤销/重做会用克隆对象替换整份规则列表；当前规则仍存在时按 Id 重新绑定，
+                    // 保留列表选中与编辑器内容，不必重置为新增规则表单。
+                    SeatingRule live = string.IsNullOrEmpty(_editing.Id)
+                        ? null : RuleTree.Find(_state.Class.Rules, _editing.Id);
+                    if (live != null) LoadRuleToEditor(live);
+                    else BeginNewRule();
+                }
             }
             RefreshRules();
         }

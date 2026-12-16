@@ -57,6 +57,8 @@ namespace ClassSeating.WinUI
             /// <summary>该标签页最近停留的模块（座位图/学生/规则…），切换标签页时恢复。</summary>
             public string PageTag = "seating";
             public StudentsPage.StudentViewState StudentsState;
+            /// <summary>切走该标签时暂存的撤销/重做历史，切回时恢复到 AppState。</summary>
+            public AppState.UndoHistorySnapshot UndoHistory;
             public TabViewItem Item;
 
             public string DisplayName
@@ -97,6 +99,7 @@ namespace ClassSeating.WinUI
         private DocumentTab _activeTab;
         private bool _suppressTabSelection;
         private readonly AsyncOperationGate _tabOperationGate = new();
+        private readonly AsyncOperationGate _historyOperationGate = new();
         private bool _suppressNavSelection;
         private string _currentPageTag = "seating";
         private int _untitledCounter = 2;
@@ -1467,12 +1470,61 @@ namespace ClassSeating.WinUI
 
         private void BtnUndo_Click(object sender, RoutedEventArgs e)
         {
-            _state.Undo();
+            _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                "撤销", () => UndoRedoAsync(false));
         }
 
         private void BtnRedo_Click(object sender, RoutedEventArgs e)
         {
-            _state.Redo();
+            _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                "重做", () => UndoRedoAsync(true));
+        }
+
+        /// <summary>
+        /// 撤销/重做统一入口：按钮与 Ctrl+Z/Ctrl+Y 共用。
+        /// 规则编辑器有未应用草稿时先确认放弃（不写入撤销栈），再执行撤销/重做。
+        /// </summary>
+        private async Task UndoRedoAsync(bool redo)
+        {
+            if (_state == null || _state.Class == null) return;
+            if (_state.IsArranging || _state.IsPresentationMode)
+            {
+                if (redo) _state.Redo(); else _state.Undo();
+                return;
+            }
+            if (_isBusy)
+            {
+                _state.RaiseStatus("当前操作尚未完成，请稍候再" + (redo ? "重做" : "撤销"));
+                return;
+            }
+            if (redo ? !_state.CanRedo : !_state.CanUndo) return;
+            if (!_historyOperationGate.TryEnter(out IDisposable lease))
+            {
+                _state.RaiseStatus("另一个撤销/重做操作正在进行，请稍候");
+                return;
+            }
+            try
+            {
+                if (redo ? !_state.CanRedo : !_state.CanUndo) return;
+                if (_pages.TryGetValue("rules", out FrameworkElement page)
+                    && page is RulesPage rules && rules.HasUnsavedDraft)
+                {
+                    ClassGroup group = _state.Class;
+                    string action = redo ? "重做" : "撤销";
+                    if (!await rules.ConfirmDiscardDraftBeforeHistoryAsync(action,
+                        RootGrid?.XamlRoot ?? this.Content?.XamlRoot))
+                        return;
+                    // 等待确认期间文档可能已被切换/撤销历史已变化。
+                    if (_state == null || !ReferenceEquals(_state.Class, group)) return;
+                    if (redo ? !_state.CanRedo : !_state.CanUndo) return;
+                }
+                if (redo) _state.Redo();
+                else _state.Undo();
+            }
+            finally
+            {
+                lease?.Dispose();
+            }
         }
 
         private async void BtnArrange_Click(object sender, RoutedEventArgs e)
@@ -2235,6 +2287,8 @@ namespace ClassSeating.WinUI
             }
             if (!await ConfirmRuleDraftBeforeLeaveAsync()) return false;
             if (!PersistActiveTab()) return false;
+            // 新标签页会通过 CreateNewClass 清空撤销栈，先把原标签的撤销历史挂回原标签。
+            if (_activeTab != null) _activeTab.UndoHistory = _state.CaptureUndoHistory();
             _suppressTabSelection = true;
             DocumentTab tab = CreateTab(null, null);
             DocTabs.SelectedItem = tab.Item;
@@ -2344,14 +2398,19 @@ namespace ClassSeating.WinUI
                 RestoreTabSelection(previous);
                 return false;
             }
+            // LoadTab 的 SetClass 会清空当前撤销栈；先拷贝原标签历史，加载成功后挂回原标签，
+            // 加载失败时恢复到当前文档，避免切换失败丢历史。
+            AppState.UndoHistorySnapshot previousHistory = _state.CaptureUndoHistory();
             _suppressTabSelection = true;
             try { DocTabs.SelectedItem = tab.Item; }
             finally { _suppressTabSelection = false; }
             if (!LoadTab(tab))
             {
+                _state.RestoreUndoHistory(previousHistory);
                 RestoreTabSelection(previous);
                 return false;
             }
+            if (previous != null) previous.UndoHistory = previousHistory;
             SaveSessionState();
             return true;
         }
@@ -2439,6 +2498,11 @@ namespace ClassSeating.WinUI
                 return false;
             }
             if (usedRecovery && wasDirty) _state.MarkDirty();
+            if (tab.UndoHistory != null)
+            {
+                _state.RestoreUndoHistory(tab.UndoHistory);
+                tab.UndoHistory = null;
+            }
             tab.ClassName = _state.Class?.Name;
             tab.ClassId = _state.Class?.Id;
             tab.IsDirty = _state.IsDirty;
@@ -3044,6 +3108,8 @@ namespace ClassSeating.WinUI
                 // 自动保存恢复或后续另存时串到原班级。
                 copy.Id = DocumentIdentity.CreateNewId();
                 DocumentTab previous = _activeTab;
+                // 复制标签会把活动文档切到新标签并清空撤销栈，先保存原标签历史供失败回滚/挂回。
+                AppState.UndoHistorySnapshot previousHistory = _state.CaptureUndoHistory();
                 DocumentTab newTab = CreateTab(null, null);
                 _suppressTabSelection = true;
                 try { DocTabs.SelectedItem = newTab.Item; }
@@ -3056,6 +3122,7 @@ namespace ClassSeating.WinUI
                 if (!applied)
                 {
                     // 载入失败（例如期间开始了自动排座）时回滚新标签，避免活动标签与文档状态分裂。
+                    _state.RestoreUndoHistory(previousHistory);
                     _activeTab = previous;
                     _state.AutoSaveTabId = previous?.Id;
                     RestoreTabSelection(previous);
@@ -3065,6 +3132,7 @@ namespace ClassSeating.WinUI
                     _state.RaiseStatus("复制标签页失败：无法载入复制出的班级");
                     return;
                 }
+                if (previous != null) previous.UndoHistory = previousHistory;
                 newTab.ClassId = copy.Id;
                 newTab.ClassName = copy.Name;
                 try
@@ -3264,8 +3332,16 @@ namespace ClassSeating.WinUI
             AddAccelerator(VirtualKey.Number5, VirtualKeyModifiers.Control, () => NavigateTo("stats"));
             AddAccelerator(VirtualKey.Number6, VirtualKeyModifiers.Control, () => NavigateTo("settings"));
             AddAccelerator(VirtualKey.Number7, VirtualKeyModifiers.Control, () => NavigateTo("library"));
-            AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () => { _state.Undo(); }, true);
-            AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () => { _state.Redo(); }, true);
+            AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () =>
+            {
+                _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "撤销", () => UndoRedoAsync(false));
+            }, true);
+            AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () =>
+            {
+                _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
+                    "重做", () => UndoRedoAsync(true));
+            }, true);
             AddAccelerator(VirtualKey.F5, VirtualKeyModifiers.None, () => { BtnArrange_Click(null, null); }, true);
             AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control, () =>
             {

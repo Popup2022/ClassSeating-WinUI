@@ -30,6 +30,7 @@
     <Compile Include="..\WinUI\Helpers\CrashLog.cs" Link="Helpers\CrashLog.cs" />
     <Compile Include="..\WinUI\Helpers\AtomicFile.cs" Link="Helpers\AtomicFile.cs" />
     <Compile Include="..\WinUI\Helpers\UndoSavePoint.cs" Link="Helpers\UndoSavePoint.cs" />
+    <Compile Include="..\WinUI\Helpers\UndoHistoryTransfer.cs" Link="Helpers\UndoHistoryTransfer.cs" />
     <Compile Include="..\WinUI\Helpers\PageRefreshGate.cs" Link="Helpers\PageRefreshGate.cs" />
     <Compile Include="..\WinUI\Helpers\LayoutInputResolver.cs" Link="Helpers\LayoutInputResolver.cs" />
     <Compile Include="..\WinUI\Helpers\AsyncOperationGate.cs" Link="Helpers\AsyncOperationGate.cs" />

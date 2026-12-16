@@ -642,7 +642,7 @@ namespace ClassSeating.WinUI
 
         #region 撤销 / 重做
 
-        private sealed class UiState
+        internal sealed class UiState
         {
             public RoomLayoutState Room;
             public Dictionary<string, SeatPosition> Assignments = [];
@@ -661,7 +661,7 @@ namespace ClassSeating.WinUI
             public long SavedToken;
         }
 
-        private readonly struct SeatPosition
+        internal readonly struct SeatPosition
         {
             public SeatPosition(int row, int column) { Row = row; Column = column; }
             public int Row { get; }
@@ -669,7 +669,7 @@ namespace ClassSeating.WinUI
         }
 
         /// <summary>撤销状态里的紧凑教室布局：只保存尺寸/方向/停用与标签差异，不克隆整份座位对象数组。</summary>
-        private sealed class RoomLayoutState
+        internal sealed class RoomLayoutState
         {
             public string Name;
             public int Rows;
@@ -917,6 +917,49 @@ namespace ClassSeating.WinUI
 
         public bool CanUndo { get { return _undo.Count > 0; } }
         public bool CanRedo { get { return _redo.Count > 0; } }
+
+        /// <summary>
+        /// 一份文档的撤销/重做历史副本。切换标签页时由 MainWindow 暂存在对应标签上，
+        /// 切回该标签后再恢复，避免切换标签或恢复标签内容时丢失本标签自己的撤销记录。
+        /// </summary>
+        public sealed class UndoHistorySnapshot
+        {
+            internal UiState[] Undo;
+            internal UiState[] Redo;
+
+            public bool IsEmpty
+            {
+                get
+                {
+                    return (Undo == null || Undo.Length == 0)
+                        && (Redo == null || Redo.Length == 0);
+                }
+            }
+        }
+
+        /// <summary>捕获当前文档的撤销/重做栈快照（不修改当前栈）。</summary>
+        public UndoHistorySnapshot CaptureUndoHistory()
+        {
+            return new UndoHistorySnapshot
+            {
+                Undo = UndoHistoryTransfer.Export(_undo),
+                Redo = UndoHistoryTransfer.Export(_redo)
+            };
+        }
+
+        /// <summary>
+        /// 用保存的历史替换当前撤销/重做栈。历史状态里的旧保存令牌不会匹配当前保存点，
+        /// 仅当前文档在撤销/重做时重新捕获的状态才继承新的保存点。
+        /// </summary>
+        public void RestoreUndoHistory(UndoHistorySnapshot history)
+        {
+            _undo.Clear();
+            _redo.Clear();
+            if (history == null) return;
+            UndoHistoryTransfer.Import(_undo, history.Undo);
+            UndoHistoryTransfer.Import(_redo, history.Redo);
+            TrimUndo();
+        }
 
         /// <summary>下一次撤销将回退的操作名，供工具栏提示。</summary>
         public string NextUndoName

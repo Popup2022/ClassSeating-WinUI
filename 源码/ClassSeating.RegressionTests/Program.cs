@@ -216,6 +216,7 @@ internal static class Program
             Test("LNS重建死路通过轻量换位回溯修复", LnsDeadEndUsesRelocationBacktracking),
             Test("固定基准跨种子确定且LNS回溯生效", FixedBenchmarkDeterministic),
             Test("撤销保存点只认当前保存令牌", UndoSavePointTracksLatestSave),
+            Test("撤销历史跨标签导出恢复保持栈顺序", UndoHistoryTransferPreservesStackOrder),
             Test("隐藏页面刷新门闩延迟到激活合并刷新", DeferredRefreshGateSkipsHiddenUntilActivated),
             Test("异步操作闸门串行化并发流程并支持嵌套", AsyncOperationGateSerializesConcurrentFlows),
             Test("自动保存来源校验防止回退与串写", AutoSaveProvenanceGuardsRecovery),
@@ -7868,6 +7869,33 @@ internal static class Program
         tracker.Reset();
         Assert(!tracker.IsSaved(stateB) && tracker.IsSaved(tracker.TokenForCurrentState(false)),
             "重置保存点后旧令牌未失效");
+    }
+
+    private static void UndoHistoryTransferPreservesStackOrder()
+    {
+        Stack<string> source = new();
+        source.Push("first");
+        source.Push("second");
+        source.Push("third");
+        string[] exported = UndoHistoryTransfer.Export(source);
+        Assert(exported.Length == 3 && exported[0] == "third" && exported[1] == "second" && exported[2] == "first",
+            "撤销栈导出顺序应从栈顶到栈底");
+        Assert(source.Count == 3 && source.Peek() == "third", "导出撤销栈不应修改原栈");
+
+        Stack<string> restored = new();
+        restored.Push("stale");
+        UndoHistoryTransfer.Import(restored, exported);
+        Assert(restored.Count == 3 && restored.Peek() == "third",
+            "恢复撤销栈后栈顶应为最近一次可撤销操作");
+        restored.Pop();
+        Assert(restored.Pop() == "second" && restored.Pop() == "first",
+            "恢复撤销栈时操作顺序被颠倒");
+
+        UndoHistoryTransfer.Import(restored, null);
+        Assert(restored.Count == 0, "恢复空历史应清空撤销栈");
+        Assert(UndoHistoryTransfer.Export(new Stack<string>()).Length == 0
+            && UndoHistoryTransfer.Export<string>(null).Length == 0,
+            "空栈与空引用应导出为空数组");
     }
 
     private static void DeferredRefreshGateSkipsHiddenUntilActivated()
