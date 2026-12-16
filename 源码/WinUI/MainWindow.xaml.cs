@@ -603,6 +603,8 @@ namespace ClassSeating.WinUI
                 DateTime autoWriteUtc = File.GetLastWriteTimeUtc(autoSave);
                 DateTime targetWriteUtc = File.GetLastWriteTimeUtc(filePath);
                 AutoSaveMetadata metadata = AutoSaveProvenance.Read(autoSave);
+                string metaPath = AutoSaveProvenance.GetMetadataPath(autoSave);
+                bool hasMetaFile = !string.IsNullOrEmpty(metaPath) && File.Exists(metaPath);
                 ClassGroup auto = ClassFileService.Load(autoSave);
                 if (auto == null || !ClassIdsMatch(auto.Id, diskClass.Id)) return null;
 
@@ -621,8 +623,10 @@ namespace ClassSeating.WinUI
                         break;
                     }
                 }
+                // 元数据文件存在但无法解析/正文哈希不一致时不能退回“无元数据”的旧版会话兜底；
+                // 只有真正的旧版无 meta 场景才允许按会话凭证兼容恢复。
                 bool allowed = AutoSaveProvenance.CanRestoreForTarget(
-                    metadata, metadata != null, filePath, diskClass.Id, auto.Id,
+                    metadata, hasMetaFile, filePath, diskClass.Id, auto.Id,
                     autoWriteUtc, targetWriteUtc, sessionTabId, sessionTabFilePath,
                     sessionDirtyMatchingTab);
                 if (!allowed || !AutoSaveDiffersFromFile(filePath)) return null;
@@ -3068,6 +3072,10 @@ namespace ClassSeating.WinUI
                     if (ClassFileService.Save(copy, newTab.RecoveryPath)) newTab.HasRecovery = true;
                 }
                 catch (Exception ex) { CrashLog.Note("DuplicateTab", ex.ToString()); }
+                // 复制出的标签是未保存到用户文件的独立文档：必须置脏（含会话脏标记），
+                // 否则关闭标签页时不会询问保存还会删除恢复副本，且重启恢复后也会被当成已保存文档。
+                _state.MarkDirty();
+                newTab.IsDirty = true;
                 UpdateTabHeaders();
                 UpdateStatus();
                 SaveSessionState();

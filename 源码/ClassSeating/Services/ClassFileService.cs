@@ -187,29 +187,80 @@ namespace ClassSeating.Services
         /// </summary>
         public static void ReplaceWithBackup(string tempPath, string filePath, string backupPath)
         {
+            // 先把旧内容复制到同目录临时文件，确认目标替换成功后再发布为 .bak；
+            // 目标只读/占用导致替换失败时，既有 .bak 保持上一版内容，不会被当前版本覆盖。
+            string stagedBackup = null;
             if (!string.IsNullOrEmpty(backupPath))
             {
                 try
                 {
-                    File.Copy(filePath, backupPath, true);
+                    stagedBackup = backupPath + "." + System.Diagnostics.Process.GetCurrentProcess().Id
+                        + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    File.Copy(filePath, stagedBackup, false);
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                catch (Exception ex) when (IsFileAccessException(ex)) { stagedBackup = null; }
             }
 
-            bool replaced;
             try
             {
-                replaced = MoveFileEx(tempPath, filePath, MoveFileReplaceExisting | MoveFileWriteThrough);
-            }
-            catch (DllNotFoundException) { replaced = false; }
-            catch (EntryPointNotFoundException) { replaced = false; }
+                bool replaced;
+                try
+                {
+                    replaced = MoveFileEx(tempPath, filePath, MoveFileReplaceExisting | MoveFileWriteThrough);
+                }
+                catch (DllNotFoundException) { replaced = false; }
+                catch (EntryPointNotFoundException) { replaced = false; }
 
-            if (!replaced)
+                if (!replaced)
+                {
+                    int code = Marshal.GetLastWin32Error();
+                    throw new IOException("无法替换文件“" + filePath + "”（系统错误 " + code
+                        + "）。原文件未被修改，请检查文件是否被其他程序占用或设为只读，关闭占用该文件的程序或取消只读后重试。");
+                }
+
+                if (!string.IsNullOrEmpty(stagedBackup))
+                {
+                    bool backupCommitted = false;
+                    try
+                    {
+                        backupCommitted = MoveFileEx(stagedBackup, backupPath,
+                            MoveFileReplaceExisting | MoveFileWriteThrough);
+                    }
+                    catch (DllNotFoundException) { }
+                    catch (EntryPointNotFoundException) { }
+                    if (!backupCommitted)
+                    {
+                        try
+                        {
+                            File.Move(stagedBackup, backupPath, true);
+                            backupCommitted = true;
+                        }
+                        catch (Exception)
+                        {
+                            // 备份更新是尽力而为；目标文件已替换成功，不能让备份失败把保存报告为失败。
+                        }
+                    }
+                    if (backupCommitted) stagedBackup = null;
+                }
+            }
+            finally
             {
-                int code = Marshal.GetLastWin32Error();
-                throw new IOException("无法替换文件“" + filePath + "”（系统错误 " + code
-                    + "）。原文件未被修改，请检查文件是否被其他程序占用或设为只读，关闭占用该文件的程序或取消只读后重试。");
+                if (!string.IsNullOrEmpty(stagedBackup))
+                {
+                    try
+                    {
+                        if (File.Exists(stagedBackup))
+                        {
+                            // 复制只读源文件时临时副本会继承只读属性，清理前先恢复普通属性。
+                            try { File.SetAttributes(stagedBackup, FileAttributes.Normal); }
+                            catch (IOException) { }
+                            catch (UnauthorizedAccessException) { }
+                            File.Delete(stagedBackup);
+                        }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
             }
         }
 

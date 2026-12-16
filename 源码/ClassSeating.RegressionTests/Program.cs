@@ -411,6 +411,26 @@ internal static class Program
         string directory = Path.GetDirectoryName(path);
         Assert(!Directory.GetFiles(directory, Path.GetFileName(path) + ".*.tmp").Any(),
             "保存失败后残留临时文件");
+
+        // 目标只读且已有上一版 .bak：替换失败时既有 .bak 必须保持上一版，不能被当前版本覆盖。
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        try
+        {
+            cls.Name = "版本四（只读失败）";
+            IOException readOnlyFailure = null;
+            try { ClassFileService.Save(cls, path); }
+            catch (IOException ex) { readOnlyFailure = ex; }
+            Assert(readOnlyFailure != null, "只读目标保存应失败");
+            Assert(ClassFileService.Load(path).Name == "版本三", "只读保存失败后原文件不应被修改");
+            Assert(ClassFileService.Load(path + ".bak").Name == "版本二",
+                "保存失败时不应覆盖已有的上一版 .bak 备份");
+            Assert(!Directory.GetFiles(directory, Path.GetFileName(path) + ".*.tmp").Any(),
+                "只读保存失败后残留临时文件");
+        }
+        finally
+        {
+            File.SetAttributes(path, FileAttributes.Normal);
+        }
     }
 
     private static void AtomicWriteFailureKeepsOriginal()
@@ -7930,6 +7950,9 @@ internal static class Program
         Assert(!AutoSaveProvenance.CanRestoreForTarget(null, false, targetPath, "class-A", "class-A",
                 newerWrite, targetWrite, null, null, true),
             "旧版无元数据且缺少标签凭据时不应恢复");
+        Assert(!AutoSaveProvenance.CanRestoreForTarget(null, true, targetPath, "class-A", "class-A",
+                newerWrite, targetWrite, "tab-A", targetPath, true),
+            "元数据文件存在但无法解析/哈希不一致时不得退回旧版会话兜底");
 
         // 启动时自动保存归属：必须同时匹配班级、标签与来源路径。
         Assert(AutoSaveProvenance.IsOwnedByTab(loaded, "class-A", "tab-A", targetPath),
