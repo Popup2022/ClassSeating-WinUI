@@ -561,17 +561,7 @@ namespace ClassSeating.WinUI.Pages
             if (!_ready || _state.Class == null) return;
             double previousOffset = GetListScrollViewer()?.VerticalOffset ?? 0;
 
-            Dictionary<string, string> seats = [];
-            Dictionary<string, int[]> seatIndex = [];
-            Classroom room = _state.Class.Classroom;
-            for (int r = 0; r < room.Rows; r++)
-                for (int c = 0; c < room.Columns; c++)
-                    if (room.Seats[r, c].Student != null)
-                    {
-                        seats[room.Seats[r, c].Student.Id] = (r + 1) + "排" + (c + 1) + "列";
-                        seatIndex[room.Seats[r, c].Student.Id] = new int[] { r, c };
-                    }
-
+            StudentSeatMap seatMap = StudentSeatMap.FromClassroom(_state.Class.Classroom);
             string keyword = (TxtSearch.Text ?? "").Trim();
             string[] tokens = keyword.Length == 0 ? new string[0]
                 : keyword.Split(new char[] { ' ', '\t', '\u3000' }, StringSplitOptions.RemoveEmptyEntries);
@@ -588,8 +578,8 @@ namespace ClassSeating.WinUI.Pages
                 if (genderFilter == 1 && s.Gender != Gender.Male) continue;
                 if (genderFilter == 2 && s.Gender != Gender.Female) continue;
                 if (genderFilter == 3 && s.Gender != Gender.Other) continue;
-                if (seatFilter == 1 && !seats.ContainsKey(s.Id)) continue;
-                if (seatFilter == 2 && seats.ContainsKey(s.Id)) continue;
+                if (seatFilter == 1 && !seatMap.Contains(s.Id)) continue;
+                if (seatFilter == 2 && seatMap.Contains(s.Id)) continue;
                 if (seatFilter == 3 && !s.NeedsFrontRow) continue;
                 if (seatFilter == 4 && !s.IsLeader) continue;
                 if (!double.IsNaN(_minHeight) && (!s.HasHeight || s.Height < _minHeight)) continue;
@@ -616,7 +606,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 foreach (SortKey key in sortKeys)
                 {
-                    int result = StudentSortHelper.CompareByField(key.Field, a, b, seatIndex, key.Ascending);
+                    int result = StudentSortHelper.CompareByField(key.Field, a, b, seatMap, key.Ascending);
                     if (result != 0) return result;
                 }
                 return string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
@@ -644,7 +634,7 @@ namespace ClassSeating.WinUI.Pages
             StudentRowRenderContext context = new(
                 rowColumns, Visuals.Palette(this), _tableWidth > 0 ? _tableWidth : 600);
             _renderContext = context;
-            _rows = StudentRowProjection.Build(list, seats, context);
+            _rows = StudentRowProjection.BuildFromSeatMap(list, seatMap, context);
 
             _suppressSelection = true;
             ListStudents.SelectedItems.Clear();
@@ -980,12 +970,7 @@ namespace ClassSeating.WinUI.Pages
             }
             string path = picked.Path;
 
-            Dictionary<string, string> seats = [];
-            Classroom room = _state.Class.Classroom;
-            for (int r = 0; r < room.Rows; r++)
-                for (int c = 0; c < room.Columns; c++)
-                    if (room.Seats[r, c].Student != null)
-                        seats[room.Seats[r, c].Student.Id] = (r + 1) + "排" + (c + 1) + "列";
+            StudentSeatMap seatMap = StudentSeatMap.FromClassroom(_state.Class.Classroom);
 
             StringBuilder sb = new();
             // 导出列与学生列表当前可见列一致（含表头），隐藏的属性列不会写入 CSV。
@@ -1004,7 +989,7 @@ namespace ClassSeating.WinUI.Pages
             foreach (Student s in exported)
             {
                 index++;
-                if (!seats.TryGetValue(s.Id, out string seat)) seat = "";
+                string seat = seatMap.GetText(s.Id);
                 for (int i = 0; i < _columns.Count; i++)
                 {
                     if (i > 0) sb.Append(',');
@@ -1912,12 +1897,7 @@ namespace ClassSeating.WinUI.Pages
         {
             List<Student> selected = GetSelectedStudents();
             if (selected.Count == 0) return;
-            Dictionary<string, string> seats = [];
-            Classroom room = _state.Class.Classroom;
-            for (int r = 0; r < room.Rows; r++)
-                for (int c = 0; c < room.Columns; c++)
-                    if (room.Seats[r, c].Student != null)
-                        seats[room.Seats[r, c].Student.Id] = (r + 1) + "排" + (c + 1) + "列";
+            StudentSeatMap seats = StudentSeatMap.FromClassroom(_state.Class.Classroom);
 
             StringBuilder sb = new();
             List<string> customKeys = [];
@@ -1933,7 +1913,7 @@ namespace ClassSeating.WinUI.Pages
                     ? "\t" + string.Join("\t", customKeys.Select(ClipboardText.TsvField).ToArray()) : ""));
             foreach (Student s in selected)
             {
-                if (!seats.TryGetValue(s.Id, out string seat)) seat = "未入座";
+                string seat = seats.GetTextOrUnseated(s.Id);
                 sb.Append(ClipboardText.TsvField(s.Name)).Append('\t')
                   .Append(ClipboardText.TsvField(s.StudentNumber)).Append('\t')
                   .Append(ClipboardText.TsvField(s.HasGender ? Visuals.GenderText(s.Gender) : "")).Append('\t')

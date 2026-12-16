@@ -57,18 +57,33 @@ namespace ClassSeating.WinUI.Helpers
                 }
                 case 6:
                 {
-                    int rankA = SeatRank(a, seatIndex);
-                    int rankB = SeatRank(b, seatIndex);
-                    bool aUnseated = rankA >= 999999;
-                    bool bUnseated = rankB >= 999999;
-                    if (aUnseated != bUnseated) return aUnseated ? 1 : -1;
-                    if (aUnseated) return 0;
-                    return ApplySortDirection(rankA.CompareTo(rankB), ascending);
+                    return CompareSeatRanks(SeatRank(a, seatIndex), SeatRank(b, seatIndex), ascending);
                 }
                 default:
                     return ApplySortDirection(
                         string.Compare(a.Name, b.Name, StringComparison.CurrentCulture), ascending);
             }
+        }
+
+        /// <summary>与按座位排序的旧重载一致，但座位名次直接来自单份坐标映射，不分配 int[]。</summary>
+        public static int CompareByField(int field, Student a, Student b,
+            StudentSeatMap seatMap, bool ascending)
+        {
+            if (field != 6)
+                return CompareByField(field, a, b, (Dictionary<string, int[]>)null, ascending);
+            if (ReferenceEquals(a, b)) return 0;
+            if (a == null) return 1;
+            if (b == null) return -1;
+            return CompareSeatRanks(SeatRank(a, seatMap), SeatRank(b, seatMap), ascending);
+        }
+
+        private static int CompareSeatRanks(int rankA, int rankB, bool ascending)
+        {
+            bool aUnseated = rankA >= StudentSeatMap.UnseatedRank;
+            bool bUnseated = rankB >= StudentSeatMap.UnseatedRank;
+            if (aUnseated != bUnseated) return aUnseated ? 1 : -1;
+            if (aUnseated) return 0;
+            return ApplySortDirection(rankA.CompareTo(rankB), ascending);
         }
 
         public static int CompareStudentNumber(string a, string b)
@@ -82,8 +97,14 @@ namespace ClassSeating.WinUI.Helpers
 
         public static int SeatRank(Student student, Dictionary<string, int[]> seatIndex)
         {
-            if (student == null || seatIndex == null) return 999999;
-            return seatIndex.TryGetValue(student.Id, out int[] pos) ? pos[0] * 1000 + pos[1] : 999999;
+            if (student == null || seatIndex == null) return StudentSeatMap.UnseatedRank;
+            return seatIndex.TryGetValue(student.Id, out int[] pos) ? pos[0] * 1000 + pos[1] : StudentSeatMap.UnseatedRank;
+        }
+
+        public static int SeatRank(Student student, StudentSeatMap seatMap)
+        {
+            if (student == null || seatMap == null) return StudentSeatMap.UnseatedRank;
+            return seatMap.GetRank(student.Id);
         }
 
         public static int ApplySortDirection(int result, bool ascending)

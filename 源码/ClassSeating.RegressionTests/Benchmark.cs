@@ -657,6 +657,179 @@ internal static class SeatingBenchmark
     }
 
     /// <summary>
+    /// 第二十三轮 60×60 大班级学生页座位映射实测（不启动 WinUI 窗口）：
+    /// 单份座位映射替代双字典+int[]，以及行模型座位文本按需生成。
+    /// </summary>
+    public static int RunStudentSeatProfileCli()
+    {
+        const int Rows = 60, Cols = 60, Count = 3600;
+        Classroom room = new(Rows, Cols);
+        List<Student> students = new(Count);
+        for (int i = 0; i < Count; i++)
+        {
+            Student s = new("学生" + i)
+            {
+                Id = "s" + i,
+                StudentNumber = (i + 1).ToString("0000"),
+                Group = "第" + (i % 8 + 1) + "组"
+            };
+            students.Add(s);
+            room.Seats[i / Cols, i % Cols].Student = s;
+        }
+
+        static (double Ms, double AllocKB) Measure(Action action, int iterations)
+        {
+            long allocatedBefore = GC.GetTotalAllocatedBytes(true);
+            Stopwatch sw = Stopwatch.StartNew();
+            for (int i = 0; i < iterations; i++) action();
+            sw.Stop();
+            long allocated = GC.GetTotalAllocatedBytes(true) - allocatedBefore;
+            return (sw.Elapsed.TotalMilliseconds / Math.Max(1, iterations),
+                allocated / 1024.0 / Math.Max(1, iterations));
+        }
+
+        static int OldBuildMap(Classroom room)
+        {
+            Dictionary<string, string> seats = [];
+            Dictionary<string, int[]> seatIndex = [];
+            for (int r = 0; r < room.Rows; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    if (room.Seats[r, c].Student == null) continue;
+                    string id = room.Seats[r, c].Student.Id;
+                    seats[id] = (r + 1) + "排" + (c + 1) + "列";
+                    seatIndex[id] = new int[] { r, c };
+                }
+            }
+            return seats.Count + seatIndex.Count;
+        }
+
+        static int NewBuildMap(Classroom room)
+        {
+            StudentSeatMap map = StudentSeatMap.FromClassroom(room);
+            return map.Count * 2;
+        }
+
+        static int OldRefresh(Classroom room, List<Student> students)
+        {
+            Dictionary<string, string> seats = [];
+            Dictionary<string, int[]> seatIndex = [];
+            for (int r = 0; r < room.Rows; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    if (room.Seats[r, c].Student == null) continue;
+                    string id = room.Seats[r, c].Student.Id;
+                    seats[id] = (r + 1) + "排" + (c + 1) + "列";
+                    seatIndex[id] = new int[] { r, c };
+                }
+            }
+            List<Student> list = new(students.Count);
+            foreach (Student s in students)
+                if (seats.ContainsKey(s.Id)) list.Add(s);
+            list.Sort((Student a, Student b) =>
+                StudentSortHelper.CompareByField(6, a, b, seatIndex, true));
+            List<StudentRowData> rows = StudentRowProjection.Build(list, seats, null);
+            int sink = list.Count + rows.Count;
+            foreach (StudentRowData row in rows)
+                if (row.HasSeat) sink++;
+            for (int i = 0; i < Math.Min(40, rows.Count); i++)
+                sink += rows[i].SeatText == null ? 0 : rows[i].SeatText.Length;
+            return sink;
+        }
+
+        static int NewRefresh(Classroom room, List<Student> students)
+        {
+            StudentSeatMap seatMap = StudentSeatMap.FromClassroom(room);
+            List<Student> list = new(students.Count);
+            foreach (Student s in students)
+                if (seatMap.Contains(s.Id)) list.Add(s);
+            list.Sort((Student a, Student b) =>
+                StudentSortHelper.CompareByField(6, a, b, seatMap, true));
+            List<StudentRowData> rows = StudentRowProjection.BuildFromSeatMap(list, seatMap, null);
+            int sink = list.Count + rows.Count;
+            foreach (StudentRowData row in rows)
+                if (row.HasSeat) sink++;
+            for (int i = 0; i < Math.Min(40, rows.Count); i++)
+                sink += rows[i].SeatText == null ? 0 : rows[i].SeatText.Length;
+            return sink;
+        }
+
+        static string OldOutput(Classroom room, List<Student> students)
+        {
+            Dictionary<string, string> seats = [];
+            Dictionary<string, int[]> seatIndex = [];
+            for (int r = 0; r < room.Rows; r++)
+            {
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    if (room.Seats[r, c].Student == null) continue;
+                    string id = room.Seats[r, c].Student.Id;
+                    seats[id] = (r + 1) + "排" + (c + 1) + "列";
+                    seatIndex[id] = new int[] { r, c };
+                }
+            }
+            List<Student> list = new(students.Count);
+            foreach (Student s in students)
+                if (seats.ContainsKey(s.Id)) list.Add(s);
+            list.Sort((Student a, Student b) =>
+                StudentSortHelper.CompareByField(6, a, b, seatIndex, true));
+            List<StudentRowData> rows = StudentRowProjection.Build(list, seats, null);
+            StringBuilder sb = new();
+            foreach (Student s in list) sb.Append(s.Id).Append(',');
+            sb.Append('#');
+            for (int i = 0; i < Math.Min(40, rows.Count); i++)
+                sb.Append(rows[i].SeatText).Append(',');
+            foreach (StudentRowData row in rows) sb.Append(row.HasSeat ? '1' : '0');
+            return sb.ToString();
+        }
+
+        static string NewOutput(Classroom room, List<Student> students)
+        {
+            StudentSeatMap seatMap = StudentSeatMap.FromClassroom(room);
+            List<Student> list = new(students.Count);
+            foreach (Student s in students)
+                if (seatMap.Contains(s.Id)) list.Add(s);
+            list.Sort((Student a, Student b) =>
+                StudentSortHelper.CompareByField(6, a, b, seatMap, true));
+            List<StudentRowData> rows = StudentRowProjection.BuildFromSeatMap(list, seatMap, null);
+            StringBuilder sb = new();
+            foreach (Student s in list) sb.Append(s.Id).Append(',');
+            sb.Append('#');
+            for (int i = 0; i < Math.Min(40, rows.Count); i++)
+                sb.Append(rows[i].SeatText).Append(',');
+            foreach (StudentRowData row in rows) sb.Append(row.HasSeat ? '1' : '0');
+            return sb.ToString();
+        }
+
+        Console.WriteLine("=== 60×60 大班级学生页座位映射与行投影实测 ===");
+        string oldOutput = OldOutput(room, students);
+        string newOutput = NewOutput(room, students);
+        Console.WriteLine("排序/座位文本/入座标记口径一致=" + (oldOutput == newOutput));
+
+        int mapSink = OldBuildMap(room) + NewBuildMap(room);
+        var oldMap = Measure(() => mapSink += OldBuildMap(room), 200);
+        var newMap = Measure(() => mapSink += NewBuildMap(room), 200);
+        Console.WriteLine("座位映射构建（3600 人满座）：旧="
+            + oldMap.Ms.ToString("0.0000") + " ms/次，" + oldMap.AllocKB.ToString("0.0")
+            + " KB/次；新=" + newMap.Ms.ToString("0.0000") + " ms/次，"
+            + newMap.AllocKB.ToString("0.0") + " KB/次");
+
+        int refreshSink = OldRefresh(room, students) + NewRefresh(room, students);
+        const int RefreshIterations = 40;
+        var oldRefresh = Measure(() => refreshSink += OldRefresh(room, students), RefreshIterations);
+        var newRefresh = Measure(() => refreshSink += NewRefresh(room, students), RefreshIterations);
+        Console.WriteLine("列表刷新链路（座位映射+已入座筛选+按座位排序+行投影+视口40行文本）：旧="
+            + oldRefresh.Ms.ToString("0.000") + " ms/次，" + oldRefresh.AllocKB.ToString("0.0")
+            + " KB/次；新=" + newRefresh.Ms.ToString("0.000") + " ms/次，"
+            + newRefresh.AllocKB.ToString("0.0") + " KB/次");
+        GC.KeepAlive(mapSink);
+        GC.KeepAlive(refreshSink);
+        return 0;
+    }
+
+    /// <summary>
     /// 第二十二轮 60×60 大班级快照与座位图热点实测（不启动 WinUI 窗口）：
     /// 快照序列化、快照历史布局查询、座位图同桌底板分组重复构建。
     /// </summary>

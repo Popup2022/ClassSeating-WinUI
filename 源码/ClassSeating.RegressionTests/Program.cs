@@ -28,6 +28,8 @@ internal static class Program
             return SeatingBenchmark.RunUiScaleProfileCli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-student-list", StringComparison.OrdinalIgnoreCase))
             return ProfileStudentList();
+        if (args.Length > 0 && string.Equals(args[0], "--profile-student-seat-3600", StringComparison.OrdinalIgnoreCase))
+            return SeatingBenchmark.RunStudentSeatProfileCli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-scale-3600", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunScaleProfileCli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-snapshot-3600", StringComparison.OrdinalIgnoreCase))
@@ -270,6 +272,8 @@ internal static class Program
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
             Test("快照共享布局索引与序列化边界", SnapshotLayoutIndexAndEscapeBoundaries),
+            Test("内联班级改名会话合并与提交判定", InlineRenameSessionMergesTyping),
+            Test("学生座位映射与懒加载行文本一致", StudentSeatMapAndLazyRowConsistency),
             Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents),
             Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent),
             Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
@@ -6250,6 +6254,149 @@ internal static class Program
             && bigRows[3599].HasSeat && bigRows[3599].SeatText == "60排60列"
             && !bigRows[3598].HasSeat && bigRows[3598].SeatText == "未入座",
             "3600 人规模下行模型投影顺序或座位映射错误");
+    }
+
+    private static void InlineRenameSessionMergesTyping()
+    {
+        var session = new InlineRenameSession();
+        Assert(!session.IsActive && session.ClassifyText("x") == InlineRenameTextAction.None
+            && session.Finish("x") == InlineRenameFinishAction.None,
+            "未开始会话时不应产生分类或结束动作");
+
+        session.Begin("高一(1)班", false);
+        Assert(session.IsActive && session.OriginalName == "高一(1)班" && !session.OriginalDirty,
+            "开始会话未记录起始名称与原始脏状态");
+        Assert(session.ClassifyText("高一(1)班A") == InlineRenameTextAction.Continue,
+            "首次输入应继续同一编辑会话（不逐字入栈）");
+        Assert(session.ClassifyText("高一(1)班AB") == InlineRenameTextAction.Continue,
+            "连续输入应继续同一编辑会话");
+        session.Begin("不应覆盖", true);
+        Assert(session.OriginalName == "高一(1)班" && !session.OriginalDirty,
+            "活动会话不应被重复 Begin 覆盖起始名称或原始脏状态");
+        Assert(session.IsAtOriginal("高一(1)班") && !session.IsAtOriginal("高一(1)班AB"),
+            "起始名称序数比较错误");
+        Assert(session.Finish("高一(1)班AB") == InlineRenameFinishAction.Commit && !session.IsActive,
+            "名称实际变化应提交单个撤销步骤并结束会话");
+        Assert(session.OriginalName == null && !session.OriginalDirty,
+            "结束会话后应清理原始名称与脏状态");
+
+        session.Begin("高一(1)班", false);
+        Assert(session.ClassifyText("高一(1)班") == InlineRenameTextAction.RevertToOriginal,
+            "改回起始名称应判定为回退而非新变化");
+        Assert(session.Finish("高一(1)班") == InlineRenameFinishAction.Drop && !session.IsActive,
+            "改回起始名称应丢弃撤销记录而不是提交空步骤");
+
+        session.Begin("高一(1)班", true);
+        Assert(session.OriginalDirty && session.ClassifyText("新班名") == InlineRenameTextAction.Continue,
+            "原文档已脏时仍应保持会话记录");
+        Assert(session.Finish("新班名") == InlineRenameFinishAction.Commit,
+            "已有未保存修改时改名仍应形成独立撤销步骤");
+        session.Begin("原班", false);
+        Assert(session.Finish("原班 ") == InlineRenameFinishAction.Commit,
+            "仅首尾空白不同的名称属于实际修改，应提交而不是丢弃");
+        session.Begin(null, false);
+        Assert(session.OriginalName == "" && session.ClassifyText(null) == InlineRenameTextAction.RevertToOriginal
+            && session.Finish(null) == InlineRenameFinishAction.Drop,
+            "null 名称应按空字符串处理");
+        session.Begin("A", false);
+        session.Cancel();
+        Assert(!session.IsActive && session.Finish("B") == InlineRenameFinishAction.None,
+            "取消会话后不应再产生提交/丢弃动作");
+
+        // 与保存点令牌联动核对脏标记：撤销回编辑前应恢复已保存，保存后旧起点令牌失效，重做回保存内容才干净。
+        var savePoint = new UndoSavePoint();
+        long beforeEditToken = savePoint.TokenForCurrentState(false);
+        session.Begin("已保存班", false);
+        Assert(session.Finish("改名后") == InlineRenameFinishAction.Commit, "保存点场景会话未提交");
+        Assert(savePoint.IsSaved(beforeEditToken),
+            "撤销回内联改名前的已保存状态应恢复干净标记");
+        Assert(!savePoint.IsSaved(savePoint.TokenForCurrentState(true)),
+            "改名后的未保存状态不应继承保存点");
+        savePoint.MarkSaved();
+        Assert(!savePoint.IsSaved(beforeEditToken)
+            && savePoint.IsSaved(savePoint.TokenForCurrentState(false)),
+            "保存后旧改名起点令牌应失效，当前保存状态应为干净");
+    }
+
+    private static void StudentSeatMapAndLazyRowConsistency()
+    {
+        var room = new Classroom(2, 3);
+        Student a = Student("a", "甲");
+        Student b = Student("b", "乙");
+        Student c = Student("c", "丙");
+        Student d = Student("d", "丁");
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 2].Student = b;
+        room.Seats[0, 2].Student = c;
+        room.Seats[0, 2].IsActive = false;
+
+        StudentSeatMap map = StudentSeatMap.FromClassroom(room);
+        Assert(map.Count == 3 && map.Contains("a") && map.Contains("b") && map.Contains("c")
+            && !map.Contains("missing") && !map.Contains(null),
+            "学生座位映射数量或包含判定错误");
+        Assert(map.GetText("a") == "1排1列" && map.GetText("b") == "2排3列"
+            && map.GetText("missing") == "" && map.GetTextOrUnseated("missing") == "未入座"
+            && map.GetRank("b") == 1002 && map.GetRank("missing") == StudentSeatMap.UnseatedRank,
+            "学生座位映射文本或名次错误");
+        Assert(StudentSeatMap.FromClassroom(null).Count == 0
+            && StudentSeatMap.FromClassroom(new Classroom(2, 2)).Count == 0,
+            "空教室或空参数应返回空座位映射");
+
+        Dictionary<string, string> oldSeats = new()
+        {
+            ["a"] = "1排1列",
+            ["b"] = "2排3列",
+            ["c"] = "1排3列"
+        };
+        Dictionary<string, int[]> oldIndex = new()
+        {
+            ["a"] = new int[] { 0, 0 },
+            ["b"] = new int[] { 1, 2 },
+            ["c"] = new int[] { 0, 2 }
+        };
+        List<Student> oldOrder = [d, b, a, c];
+        List<Student> newOrder = [d, b, a, c];
+        oldOrder.Sort((x, y) => StudentSortHelper.CompareByField(6, x, y, oldIndex, true));
+        newOrder.Sort((x, y) => StudentSortHelper.CompareByField(6, x, y, map, true));
+        Assert(oldOrder.Select(s => s.Id).SequenceEqual(newOrder.Select(s => s.Id)),
+            "新座位排序与旧字典排序结果不一致：" + string.Join(",", newOrder.Select(s => s.Id)));
+        Assert(StudentSortHelper.CompareByField(6, d, a, map, true) > 0
+            && StudentSortHelper.CompareByField(6, d, a, map, false) > 0
+            && StudentSortHelper.CompareByField(6, a, d, map, true) < 0
+            && StudentSortHelper.CompareByField(6, a, d, map, false) < 0,
+            "未入座学生排序应始终置后");
+
+        List<StudentRowData> oldRows = StudentRowProjection.Build(newOrder, oldSeats, "ctx");
+        List<StudentRowData> newRows = StudentRowProjection.BuildFromSeatMap(newOrder, map, "ctx");
+        Assert(oldRows.Count == newRows.Count && newRows.Count == 4,
+            "新行模型投影数量错误");
+        for (int i = 0; i < oldRows.Count; i++)
+        {
+            Assert(ReferenceEquals(oldRows[i].Student, newRows[i].Student)
+                && oldRows[i].Index == newRows[i].Index
+                && oldRows[i].HasSeat == newRows[i].HasSeat
+                && oldRows[i].SeatText == newRows[i].SeatText
+                && ReferenceEquals(oldRows[i].Context, newRows[i].Context),
+                "新行模型投影与旧字典投影不一致：" + i + " " + oldRows[i].SeatText + " vs " + newRows[i].SeatText);
+        }
+        StudentRowData missingRow = newRows.First(row => row.Student.Id == "d");
+        Assert(!missingRow.HasSeat && missingRow.SeatText == "未入座",
+            "未入座行应标记无座位并显示未入座");
+
+        List<StudentRowData> emptyMapRows = StudentRowProjection.BuildFromSeatMap(newOrder, null);
+        Assert(emptyMapRows.Count == 4 && emptyMapRows.All(row => !row.HasSeat && row.SeatText == "未入座"),
+            "空座位映射应将全部学生投影为未入座");
+        Assert(StudentRowProjection.BuildFromSeatMap(null, map).Count == 0,
+            "空学生列表应返回空行模型");
+
+        var duplicateRoom = new Classroom(2, 2);
+        Student first = Student("dup", "甲");
+        Student second = Student("dup", "乙");
+        duplicateRoom.Seats[0, 0].Student = first;
+        duplicateRoom.Seats[1, 1].Student = second;
+        StudentSeatMap duplicateMap = StudentSeatMap.FromClassroom(duplicateRoom);
+        Assert(duplicateMap.Count == 1 && duplicateMap.GetText("dup") == "2排2列",
+            "同一学生Id多个座位时应与旧实现一致保留后扫描到的座位");
     }
 
     private static void LayoutInputFallbackMatchesCurrent()

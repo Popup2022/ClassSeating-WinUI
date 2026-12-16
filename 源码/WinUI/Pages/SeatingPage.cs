@@ -10,6 +10,7 @@ using ClassSeating.Models;
 using ClassSeating.Services;
 using ClassSeating.WinUI.Controls;
 using ClassSeating.WinUI.Helpers;
+using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -35,6 +36,9 @@ namespace ClassSeating.WinUI.Pages
         private readonly DeferredRefreshGate _refreshGate = new();
         private readonly AsyncOperationGate _pngExportGate = new();
         private bool _pendingClassChange;
+
+        /// <summary>班级名称输入框中的 Ctrl+Z/Ctrl+Y 转交主窗口统一撤销/重做入口（合并为一次输入会话）。</summary>
+        public event Action<bool> HistoryShortcutRequested;
 
         // 单击快照即预览，不修改真实座位；恢复按钮把预览内容应用到座位。
         private bool _previewing;
@@ -67,6 +71,9 @@ namespace ClassSeating.WinUI.Pages
                 if (_refreshGate.CanRefreshNow()) RefreshSnapshots();
             };
 
+            TxtClassName.LostFocus += TxtClassName_LostFocus;
+            TxtClassName.KeyDown += TxtClassName_KeyDown;
+            TxtClassName.PreviewKeyDown += TxtClassName_PreviewKeyDown;
             _suppressSnapshotRefresh = true;
             CboSnapshotSort.Items.Add("按时间");
             CboSnapshotSort.Items.Add("按名称");
@@ -95,6 +102,8 @@ namespace ClassSeating.WinUI.Pages
 
         public void OnPageDeactivated()
         {
+            // 离开座位图页前提交仍在输入的内联班级名称会话，避免切换标签/页面时丢失撤销记录。
+            _state.CommitInlineRenameEdit();
             _refreshGate.Deactivate();
         }
 
@@ -512,6 +521,47 @@ namespace ClassSeating.WinUI.Pages
             _state.RenameClass(text);
             _state.RaiseDocumentInfoChanged();
             _state.RaiseStatus("班级名称已修改为：" + text);
+        }
+
+        private void TxtClassName_LostFocus(object sender, RoutedEventArgs e)
+        {
+            _state.CommitInlineRenameEdit();
+        }
+
+        private void TxtClassName_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key != VirtualKey.Enter) return;
+            e.Handled = true;
+            // 回车结束本次编辑会话，整段输入只留下一个撤销步骤。
+            _state.CommitInlineRenameEdit();
+            TxtClassName.SelectAll();
+        }
+
+        private void TxtClassName_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (!IsControlDown()) return;
+            bool redo;
+            if (e.Key == VirtualKey.Z) redo = false;
+            else if (e.Key == VirtualKey.Y) redo = true;
+            else return;
+            // 接管文本框自带的逐字撤销：走应用级撤销/重做，整段班级名称输入合并为一步。
+            e.Handled = true;
+            if (HistoryShortcutRequested != null)
+            {
+                HistoryShortcutRequested(redo);
+            }
+            else
+            {
+                _state.CommitInlineRenameEdit();
+                if (redo) _state.Redo();
+                else _state.Undo();
+            }
+        }
+
+        private static bool IsControlDown()
+        {
+            return InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         }
 
         private void BtnRefresh_Click(object sender, RoutedEventArgs e)

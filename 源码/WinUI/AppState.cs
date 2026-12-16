@@ -80,6 +80,10 @@ namespace ClassSeating.WinUI
         private readonly Stack<UiState> _undo = new();
         private readonly Stack<UiState> _redo = new();
         private readonly UndoSavePoint _savePoint = new();
+        // 内联班级名称编辑会话：整个输入过程合并为一个撤销点，失焦/回车/保存/其他操作时提交。
+        private InlineRenameSession _inlineRename;
+        private ClassGroup _inlineRenameClass;
+        private UiState _inlineRenameBeforeState;
         private DateTime _lastBackupTime = DateTime.MinValue;
 
         private readonly DispatcherQueue _dispatcher;
@@ -434,6 +438,7 @@ namespace ClassSeating.WinUI
             LastArrangeResult = null;
             _resultHistory.Clear();
             HighlightStudentIds = null;
+            ResetInlineRenameSession();
             _undo.Clear();
             _redo.Clear();
             _savePoint.Reset();
@@ -474,6 +479,9 @@ namespace ClassSeating.WinUI
 
         public bool SaveToFile(string path)
         {
+            // 保存前先把仍在输入中的内联班级名称编辑提交为单个撤销步骤，
+            // 这样保存后撤销能回到旧名称且正确显示为未保存，重做回到已保存状态。
+            CommitInlineRenameEdit();
             try
             {
                 ClassFileService.Save(Class, path);
@@ -560,16 +568,102 @@ namespace ClassSeating.WinUI
         /// <summary>
         /// 修改班级名称：座位布局与排座结果仍然有效，不清空最近结果；同步历史结果快照中的班级名，
         /// 避免最新报告消失或历史报告继续显示旧班级名。
+        /// 内联输入框使用此入口：一次连续输入只会在提交时产生一个“修改班级名称”撤销步骤。
         /// </summary>
-        public void RenameClass(string name)
+        public bool RenameClass(string name)
         {
-            if (Class == null) return;
+            if (Class == null) return false;
+            if (RejectInPresentation()) return false;
+            if (IsArranging)
+            {
+                RaiseStatus("正在自动排座，请稍候再修改班级名称");
+                return false;
+            }
+            name ??= "";
+            if (string.Equals(Class.Name ?? "", name, StringComparison.Ordinal)) return false;
+            if (_inlineRename == null || !_inlineRename.IsActive || !ReferenceEquals(_inlineRenameClass, Class))
+            {
+                ResetInlineRenameSession();
+                _inlineRename = new InlineRenameSession();
+                _inlineRename.Begin(Class.Name ?? "", IsDirty);
+                _inlineRenameClass = Class;
+                // 在真正改动前捕获一次状态，逐字输入期间只复用这份撤销起点。
+                _inlineRenameBeforeState = CaptureState();
+            }
+            ApplyClassName(name);
+            InlineRenameTextAction action = _inlineRename.ClassifyText(name);
+            bool backToOriginal = action == InlineRenameTextAction.RevertToOriginal;
+            bool originalDirty = _inlineRename.OriginalDirty;
+            if (backToOriginal && !originalDirty)
+            {
+                // 输入后又完整改回起始名称：恢复“已保存”显示，并让自动保存同步回当前内容。
+                SetDirty(false);
+                ScheduleAutoSave();
+            }
+            else
+            {
+                SetDirty(true);
+            }
+            return true;
+        }
+
+        private void ApplyClassName(string name)
+        {
             Class.Name = name ?? "";
+            SyncResultHistoryClassName();
+        }
+
+        private void SyncResultHistoryClassName()
+        {
             foreach (ResultHistoryEntry entry in _resultHistory)
             {
                 if (entry.Snapshot != null) entry.Snapshot.Name = Class.Name;
             }
-            SetDirty(true);
+        }
+
+        /// <summary>
+        /// 结束当前内联班级名称编辑会话：若名称已实际变化，把编辑前捕获的状态压入撤销栈（一次输入仅一条）；
+        /// 若已改回起始名称则丢弃本次起点且不破坏重做栈；返回是否写入了撤销记录。
+        /// </summary>
+        public bool CommitInlineRenameEdit()
+        {
+            InlineRenameSession session = _inlineRename;
+            if (session == null || !session.IsActive)
+            {
+                ResetInlineRenameSession();
+                return false;
+            }
+            ClassGroup editClass = _inlineRenameClass;
+            UiState before = _inlineRenameBeforeState;
+            string originalName = session.OriginalName;
+            bool originalDirty = session.OriginalDirty;
+            string currentName = editClass == null ? "" : (editClass.Name ?? "");
+            InlineRenameFinishAction action = session.Finish(currentName);
+            _inlineRename = null;
+            _inlineRenameClass = null;
+            _inlineRenameBeforeState = null;
+            if (editClass == null || !ReferenceEquals(editClass, Class)) return false;
+            if (action == InlineRenameFinishAction.Commit)
+            {
+                if (before == null) return false;
+                PushUndoState(before, "修改班级名称");
+                return true;
+            }
+            if (action == InlineRenameFinishAction.Drop && !originalDirty
+                && string.Equals(Class.Name ?? "", originalName, StringComparison.Ordinal))
+            {
+                SetDirty(false);
+                ScheduleAutoSave();
+            }
+            return false;
+        }
+
+        private void ResetInlineRenameSession()
+        {
+            _inlineRename?.Cancel();
+            _inlineRename = null;
+            _inlineRenameClass = null;
+            _inlineRenameBeforeState = null;
         }
 
         public List<SeatingSnapshot> GetHistorySnapshotsForCurrentState()
@@ -937,9 +1031,10 @@ namespace ClassSeating.WinUI
             }
         }
 
-        /// <summary>捕获当前文档的撤销/重做栈快照（不修改当前栈）。</summary>
+        /// <summary>捕获当前文档的撤销/重做栈快照（不修改当前栈；先提交尚未结束的内联改名会话）。</summary>
         public UndoHistorySnapshot CaptureUndoHistory()
         {
+            CommitInlineRenameEdit();
             return new UndoHistorySnapshot
             {
                 Undo = UndoHistoryTransfer.Export(_undo),
@@ -985,6 +1080,8 @@ namespace ClassSeating.WinUI
                 RaiseStatus("正在自动排座，请稍候再修改文档");
                 return false;
             }
+            // 若内联改名尚未结束，先作为更早的一步提交，再压入当前操作的撤销点，保证撤销顺序正确。
+            CommitInlineRenameEdit();
             PushUndoState(CaptureState(), actionName);
             return true;
         }
@@ -1036,6 +1133,7 @@ namespace ClassSeating.WinUI
         {
             if (RejectInPresentation()) return;
             if (IsArranging) { RaiseStatus("正在自动排座，请稍候再撤销"); return; }
+            CommitInlineRenameEdit();
             if (_undo.Count == 0) return;
             UiState current = CaptureState();
             UiState target = _undo.Pop();
@@ -1051,6 +1149,8 @@ namespace ClassSeating.WinUI
         {
             if (RejectInPresentation()) return;
             if (IsArranging) { RaiseStatus("正在自动排座，请稍候再重做"); return; }
+            // 未提交的新输入会清空重做栈，因此先提交再判断是否还有可重做步骤。
+            CommitInlineRenameEdit();
             if (_redo.Count == 0) return;
             UiState current = CaptureState();
             UiState target = _redo.Pop();
@@ -1066,6 +1166,7 @@ namespace ClassSeating.WinUI
         {
             // 还原班级信息、学生、规则，再还原教室布局与学生座位
             Class.Name = state.Name;
+            SyncResultHistoryClassName();
             Class.Grade = state.Grade;
             Class.Notes = state.Notes;
             Class.Students.Clear();

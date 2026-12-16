@@ -1468,16 +1468,20 @@ namespace ClassSeating.WinUI
             }
         }
 
-        private void BtnUndo_Click(object sender, RoutedEventArgs e)
+        private void RequestUndoRedo(bool redo)
         {
             _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                "撤销", () => UndoRedoAsync(false));
+                redo ? "重做" : "撤销", () => UndoRedoAsync(redo));
+        }
+
+        private void BtnUndo_Click(object sender, RoutedEventArgs e)
+        {
+            RequestUndoRedo(false);
         }
 
         private void BtnRedo_Click(object sender, RoutedEventArgs e)
         {
-            _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                "重做", () => UndoRedoAsync(true));
+            RequestUndoRedo(true);
         }
 
         /// <summary>
@@ -1497,7 +1501,6 @@ namespace ClassSeating.WinUI
                 _state.RaiseStatus("当前操作尚未完成，请稍候再" + (redo ? "重做" : "撤销"));
                 return;
             }
-            if (redo ? !_state.CanRedo : !_state.CanUndo) return;
             if (!_historyOperationGate.TryEnter(out IDisposable lease))
             {
                 _state.RaiseStatus("另一个撤销/重做操作正在进行，请稍候");
@@ -1505,7 +1508,13 @@ namespace ClassSeating.WinUI
             }
             try
             {
-                if (redo ? !_state.CanRedo : !_state.CanUndo) return;
+                // 内联班级名称仍在输入时先作为一次完整编辑提交，Ctrl+Z 才能撤销整段输入而不是逐字撤销。
+                _state.CommitInlineRenameEdit();
+                if (redo ? !_state.CanRedo : !_state.CanUndo)
+                {
+                    UpdateStatus();
+                    return;
+                }
                 if (_pages.TryGetValue("rules", out FrameworkElement page)
                     && page is RulesPage rules && rules.HasUnsavedDraft)
                 {
@@ -1898,6 +1907,7 @@ namespace ClassSeating.WinUI
                 default:
                     SeatingPage seating = new(_state, _hwnd, NavigateTo);
                     seating.PresentationToggleRequested += TogglePresentation;
+                    seating.HistoryShortcutRequested += RequestUndoRedo;
                     return seating;
             }
         }
@@ -3346,16 +3356,8 @@ namespace ClassSeating.WinUI
             AddAccelerator(VirtualKey.Number5, VirtualKeyModifiers.Control, () => NavigateTo("stats"));
             AddAccelerator(VirtualKey.Number6, VirtualKeyModifiers.Control, () => NavigateTo("settings"));
             AddAccelerator(VirtualKey.Number7, VirtualKeyModifiers.Control, () => NavigateTo("library"));
-            AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () =>
-            {
-                _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                    "撤销", () => UndoRedoAsync(false));
-            }, true);
-            AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () =>
-            {
-                _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                    "重做", () => UndoRedoAsync(true));
-            }, true);
+            AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () => RequestUndoRedo(false), true);
+            AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () => RequestUndoRedo(true), true);
             AddAccelerator(VirtualKey.F5, VirtualKeyModifiers.None, () => { BtnArrange_Click(null, null); }, true);
             AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control, () =>
             {
