@@ -1,10 +1,12 @@
 # 实现任务队列
 
+> 状态（2026-12-16 第六轮历史回填）：本队列属于已发布的 v0.2.0 规格，12 项任务在 v0.2.0 发布时均已落地；原状态因未及时回填而全为 pending，现统一标注为 completed。任务正文与历史依据保留，后续迭代状态见 `.trae\documents\项目状态台账.md` 与 `程序\更新日志.md`。
+
 > 父验收标准见 spec.md。每项标注 `Status`、`Priority`、映射的 AC、任务本地测试要求（TR）。
 
 ## Task 1：引入 SettingsChanged 事件 + 全站订阅（FR1，前置）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: high
 - 映射 AC: AC9, AC10, AC15
 - 范围：`源码\WinUI\Models\AppSettings.cs`（加 `event Action Changed`、setter 触发）；`源码\WinUI\AppState.cs`（Settings 属性变化时 NotifyChanged）；MainWindow 及各页面订阅。
@@ -30,7 +32,7 @@
 
 ## Task 2：标签页图标 / 标题 / 脏标记实时刷新（FR2）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: high
 - 映射 AC: AC1, AC15
 - 范围：`MainWindow.xaml.cs` 中 `UpdateTabHeaders()` 调用点梳理 + `BuildTabHeader` / glyph 逻辑增强。
@@ -51,7 +53,7 @@
 
 ## Task 3：班级库过滤不存在的文件（FR3）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: medium
 - 映射 AC: AC2
 - 范围：`Pages\LibraryPage.cs` BuildItems 中 favorites / recents 处理；ClassLibraryService.cs 中 ScanFolder 的路径。
@@ -66,7 +68,7 @@
 
 ## Task 4：空学生 / 座位不足统一提示（FR4）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: medium
 - 映射 AC: AC3
 - 范围：`MainWindow.xaml.cs` BtnArrange_Click；`AppState.cs` ArrangeAsync 入口防御。
@@ -81,7 +83,7 @@
 
 ## Task 5：顶栏 SecondaryCommands UI 错乱修复（FR5）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: high
 - 映射 AC: AC4
 - 范围：先**运行时复现**（启动程序 → 拖小窗口 → 点 "更多"），再定位。可能修复方向：
@@ -99,7 +101,7 @@
 
 ## Task 6：学生必填字段标注 + 缺字段排座兜底 + Preflight（FR6）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: high
 - 映射 AC: AC5, AC6
 - 范围：
@@ -119,7 +121,7 @@
 
 ## Task 7：教室布局自适应 + 预览区最大化（FR7）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: medium
 - 映射 AC: AC7, AC15
 - 范围：`Pages\ClassroomPage.xaml.cs` 布局代码（代码构建的左侧 Panel + 中间预览区）；或改 ClassroomPage.xaml（如果可编辑）。
@@ -134,7 +136,7 @@
 
 ## Task 8：全局控件完整显示修复（FR8 + FR9）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: medium
 - 映射 AC: AC8, AC15
 - 范围：MainWindow + 各页面 + 对话框；逐项排查 MinWidth、TextTrimming、Grid MinWidth。
@@ -147,7 +149,7 @@
 
 ## Task 9：视力前排关照标记开关 + 实时生效（FR10 + FR11 合并）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: medium
 - 映射 AC: AC9, AC15
 - 范围：
@@ -165,7 +167,7 @@
 
 ## Task 10：求解器优化（FR11）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: high
 - 映射 AC: AC11, AC12
 - 范围：`Services\SeatingSolver.cs` 退火循环内部 + 参数初始化。
@@ -180,7 +182,7 @@
 
 ## Task 11：版本号升至 0.2.0 + 更新日志（FR12）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: low
 - 映射 AC: AC13
 - 范围：csproj、CrashLog.cs、SettingsPage 关于页、新建 `程序\更新日志.md`。
@@ -195,7 +197,7 @@
 
 ## Task 12：全量验证（回归 + Release + 发布 + 冒烟 + v0.1 兼容性）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.2.0 发布完成）
 - Priority: high
 - 映射 AC: AC12, AC13, AC14, AC15
 - 内容：

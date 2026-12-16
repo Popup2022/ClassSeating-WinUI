@@ -1,5 +1,7 @@
 # 实现任务队列
 
+> 状态（2026-12-16 第六轮历史回填）：本队列属于已发布的 v0.1.0 规格，13 项任务均已随 v0.1.0 发布/验收收尾；Task 12/13 原遗留的 pending 状态现回填为 completed，独立评审原始文档未单独留存，补见本目录 `review.md` 历史验收索引。任务正文保留，当前基线见 `.trae\documents\项目状态台账.md` 与 `程序\更新日志.md`。
+
 > 父验收标准见 spec.md。每项标注 `Status`、`Priority`、映射的 AC、任务本地测试要求（TR）。
 
 ## Task 1：版本号统一升至 0.1.0 并消除硬编码回退
@@ -94,7 +96,7 @@
 
 ## Task 12：全量回归、Release 构建、发布、冒烟与清理
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；随 v0.1.0 发布完成，当前回归基线见项目状态台账）
 - Priority: high
 - 映射 AC: AC1, AC2, AC5, AC6, AC7
 - 范围：`源码\ClassSeating.RegressionTests`、`源码\WinUI`、`程序`
@@ -106,7 +108,7 @@
 
 ## Task 13：独立评审（Review 阶段）
 
-- Status: pending
+- Status: completed（2026-12-16 历史回填；原独立评审文档未单独留存，补见本目录 `review.md` 历史验收索引）
 - Priority: high
 - 映射 AC: 全部
 - 范围：委托独立只读评审核对全部 AC 与实现证据，pass 才收尾；fail 则发现转 pending 回 Implement。

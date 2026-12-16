@@ -16,7 +16,7 @@
     - Services\ClassFileService.cs   .seat 文件读写
     - Services\RuleEngine.cs         规则评估
     - Services\SeatingSolver.cs      排座求解器
-    （WinForms 专用文件未包含在此目录）
+    （仅包含 WinUI 共用的数据模型与服务源码）
 
 源码\ClassSeating.RegressionTests\
     直接链接生产源码的回归测试项目。
@@ -24,6 +24,7 @@
 工作区目录
 ----------
 .trae\        项目文档（计划、状态台账、发布检查清单、specs、迭代总结等）。
+工具\         开发与维护脚本（make-icon.ps1、发布前自检.ps1），不进入发布目录。
 其它与备份\   历史备份目录。
 
 运行要求
@@ -36,6 +37,13 @@ Windows 10 1809（17763）及以上，x64；需安装 .NET 11 桌面运行时。
     dotnet build ClassSeating.WinUI.csproj -c Release
     dotnet publish ClassSeating.WinUI.csproj -c Release -r win-x64 -o <输出目录>
 发布后可执行文件位于 <输出目录>\ClassSeating.WinUI.exe。
+
+发布前自检（只读）
+------------------
+在项目根目录执行：
+    powershell -ExecutionPolicy Bypass -File 工具\发布前自检.ps1
+脚本只读核对 csproj/说明/教程/更新日志版本号与 程序\ 发布目录洁净度
+（不修改文件、不启动 GUI、不写入用户数据目录）；真机界面冒烟仍需人工完成。
 
 数据目录与文件关联
 ------------------
