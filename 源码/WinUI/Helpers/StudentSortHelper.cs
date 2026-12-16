@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using ClassSeating.Models;
 
 namespace ClassSeating.WinUI.Helpers
@@ -27,11 +28,17 @@ namespace ClassSeating.WinUI.Helpers
                 }
                 case 2:
                 {
-                    bool aMissing = string.IsNullOrWhiteSpace(a.Group);
-                    bool bMissing = string.IsNullOrWhiteSpace(b.Group);
-                    if (aMissing != bMissing) return aMissing ? 1 : -1;
+                    // 与小组筛选、小组下拉一致：忽略首尾空白与大小写；空小组之间视为相等，
+                    // 交回次要排序键或姓名兜底，不再让 null/空格互相比较抢占顺序。
+                    string aGroup = (a.Group ?? "").Trim();
+                    string bGroup = (b.Group ?? "").Trim();
+                    bool aMissing = aGroup.Length == 0;
+                    bool bMissing = bGroup.Length == 0;
+                    if (aMissing && bMissing) return 0;
+                    if (aMissing) return 1;
+                    if (bMissing) return -1;
                     return ApplySortDirection(
-                        string.Compare(a.Group ?? "", b.Group ?? "", StringComparison.CurrentCulture), ascending);
+                        string.Compare(aGroup, bGroup, StringComparison.CurrentCultureIgnoreCase), ascending);
                 }
                 case 3:
                 {
@@ -91,22 +98,24 @@ namespace ClassSeating.WinUI.Helpers
             int j = 0;
             while (i < a.Length && j < b.Length)
             {
-                if (char.IsDigit(a[i]) && char.IsDigit(b[j]))
+                int digitA = DecimalDigitValue(a[i]);
+                int digitB = DecimalDigitValue(b[j]);
+                if (digitA >= 0 && digitB >= 0)
                 {
                     int iStart = i;
                     int jStart = j;
-                    while (i < a.Length && char.IsDigit(a[i])) i++;
-                    while (j < b.Length && char.IsDigit(b[j])) j++;
+                    while (i < a.Length && DecimalDigitValue(a[i]) >= 0) i++;
+                    while (j < b.Length && DecimalDigitValue(b[j]) >= 0) j++;
                     int iSig = iStart;
-                    while (iSig < i - 1 && a[iSig] == '0') iSig++;
+                    while (iSig < i - 1 && DecimalDigitValue(a[iSig]) == 0) iSig++;
                     int jSig = jStart;
-                    while (jSig < j - 1 && b[jSig] == '0') jSig++;
+                    while (jSig < j - 1 && DecimalDigitValue(b[jSig]) == 0) jSig++;
                     int lenA = i - iSig;
                     int lenB = j - jSig;
                     if (lenA != lenB) return lenA < lenB ? -1 : 1;
                     for (int k = 0; k < lenA; k++)
                     {
-                        int diff = (a[iSig + k] - '0').CompareTo(b[jSig + k] - '0');
+                        int diff = DecimalDigitValue(a[iSig + k]).CompareTo(DecimalDigitValue(b[jSig + k]));
                         if (diff != 0) return diff;
                     }
                     continue;
@@ -120,6 +129,14 @@ namespace ClassSeating.WinUI.Helpers
             if (i < a.Length) return 1;
             if (j < b.Length) return -1;
             return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>返回 Unicode 十进制数字的数值 0-9（全角数字、阿拉伯-印度数字等同样可比），非数字返回 -1。</summary>
+        private static int DecimalDigitValue(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c < 128) return -1;
+            return CharUnicodeInfo.GetDecimalDigitValue(c);
         }
     }
 }

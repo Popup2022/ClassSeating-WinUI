@@ -196,6 +196,7 @@ internal static class Program
             Test("快照历史筛选与排序", SnapshotQueryFilterAndSort),
             Test("快照软满足率排序缺软统计始终置后", SnapshotSoftRateMissingLast),
             Test("学号自然排序与空值置后", StudentNumberNaturalSortAndMissingLast),
+            Test("学生分组排序与全角学号自然比较", StudentGroupSortAndUnicodeNumberCompare),
             Test("学生字段部分覆盖保留未提供项", StudentFieldPartialOverwrite),
             Test("导入冲突策略跳过覆盖改名", StudentImportPlannerStrategies),
             Test("日志超限保留末尾完整行", CrashLogTrimKeepsRecentLines),
@@ -6924,6 +6925,41 @@ internal static class Program
             "未入座学生在升降序下都必须排在最后");
         Assert(StudentSortHelper.SeatRank(missing, seatIndex) == 999999,
             "未入座学生座位排名应固定为最后");
+    }
+
+    private static void StudentGroupSortAndUnicodeNumberCompare()
+    {
+        Dictionary<string, int[]> noSeats = [];
+        var padded = new Student("甲") { Id = "g1", Group = " A组 " };
+        var other = new Student("乙") { Id = "g2", Group = "B组" };
+        var lower = new Student("丙") { Id = "g3", Group = "a组" };
+        var upper = new Student("丁") { Id = "g4", Group = "A组" };
+        var nullGroup = new Student("戊") { Id = "g5", Group = null };
+        var blankGroup = new Student("己") { Id = "g6", Group = " \t " };
+
+        Assert(StudentSortHelper.CompareByField(2, padded, other, noSeats, true) < 0
+            && StudentSortHelper.CompareByField(2, padded, other, noSeats, false) > 0,
+            "小组排序应忽略首尾空白并与筛选口径一致");
+        Assert(StudentSortHelper.CompareByField(2, lower, upper, noSeats, true) == 0
+            && StudentSortHelper.CompareByField(2, lower, upper, noSeats, false) == 0,
+            "小组排序应忽略大小写，同组学生交给次要排序键");
+        Assert(StudentSortHelper.CompareByField(2, nullGroup, blankGroup, noSeats, true) == 0
+            && StudentSortHelper.CompareByField(2, nullGroup, blankGroup, noSeats, false) == 0,
+            "未分组/空白小组成员之间应视为相等，不能按空白字符抢占顺序");
+        Assert(StudentSortHelper.CompareByField(2, blankGroup, padded, noSeats, true) > 0
+            && StudentSortHelper.CompareByField(2, blankGroup, padded, noSeats, false) > 0,
+            "空白小组在升降序下都必须排在最后");
+
+        Assert(StudentSortHelper.CompareStudentNumber("１０", "12") < 0,
+            "全角学号 10 应按数值排在 12 前");
+        Assert(StudentSortHelper.CompareStudentNumber("２", "3") < 0,
+            "全角学号 2 应与半角数字按同一数值比较");
+        Assert(StudentSortHelper.CompareStudentNumber("A１０", "A2") > 0,
+            "带字母前缀的全角学号 10 应排在 2 后");
+        Assert(StudentSortHelper.CompareStudentNumber("０２", "2") != 0,
+            "全角数字去除前导零后数值相同仍需稳定区分写法");
+        Assert(StudentSortHelper.CompareStudentNumber("٢", "3") < 0,
+            "非 ASCII 十进制数字应按实际数值比较");
     }
 
     private static void StudentFieldPartialOverwrite()

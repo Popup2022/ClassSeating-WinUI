@@ -26,6 +26,7 @@ namespace ClassSeating.WinUI.Pages
         private readonly DeferredRefreshGate _refreshGate = new();
         private bool _pendingClassChange;
         private bool _pendingSeatingChange;
+        private bool _pendingSearchRefresh;
         private readonly IntPtr _hwnd;
         private readonly bool _ready;
         private List<Student> _filtered = [];
@@ -136,6 +137,7 @@ namespace ClassSeating.WinUI.Pages
             _searchTimer.Tick += (_, _) =>
             {
                 _searchTimer.Stop();
+                _pendingSearchRefresh = false;
                 if (!_refreshGate.CanRefreshNow())
                 {
                     _pendingSeatingChange = true;
@@ -311,12 +313,20 @@ namespace ClassSeating.WinUI.Pages
         public void OnPageDeactivated()
         {
             _refreshGate.Deactivate();
-            _searchTimer?.Stop();
+            // 去抖计时器尚未触发就切走页面时，保留待刷新标记，回到本页再按当前搜索词补刷新。
+            if (_searchTimer != null && _searchTimer.IsRunning)
+            {
+                _searchTimer.Stop();
+                _pendingSearchRefresh = true;
+            }
         }
 
         public void OnPageActivated()
         {
-            if (!_refreshGate.Activate()) return;
+            bool gatePending = _refreshGate.Activate();
+            bool searchPending = _pendingSearchRefresh;
+            _pendingSearchRefresh = false;
+            if (!gatePending && !searchPending && !_pendingClassChange && !_pendingSeatingChange) return;
             if (_pendingClassChange)
             {
                 _pendingClassChange = false;
@@ -332,7 +342,7 @@ namespace ClassSeating.WinUI.Pages
                     RefreshList();
                 }
             }
-            else if (_pendingSeatingChange)
+            else if (_pendingSeatingChange || searchPending)
             {
                 _pendingSeatingChange = false;
                 if (_state.Class != null) RefreshColumns();
@@ -732,8 +742,8 @@ namespace ClassSeating.WinUI.Pages
         {
             BtnClearSearch.Visibility = string.IsNullOrEmpty(TxtSearch.Text)
                 ? Visibility.Collapsed : Visibility.Visible;
-            // 快速输入时合并刷新，避免每个字符都重建整张列表。
-            _searchTimer?.Start();
+            // 快速输入时合并刷新，避免每个字符都重建整张列表；视图状态恢复/清除筛选由调用方统一刷新。
+            if (!_suppressFilters) _searchTimer?.Start();
         }
 
         private void BtnClearSearch_Click(object sender, RoutedEventArgs e)
