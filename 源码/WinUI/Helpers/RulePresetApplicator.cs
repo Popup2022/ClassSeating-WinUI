@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
 using ClassSeating.Models;
 
 namespace ClassSeating.WinUI.Helpers
@@ -46,42 +45,13 @@ namespace ClassSeating.WinUI.Helpers
             return result;
         }
 
-        /// <summary>规则语义签名：忽略名称、说明、规则架与启停状态，仅比较实际约束条件。</summary>
+        /// <summary>
+        /// 规则语义签名：复用规则模型口径，忽略名称、说明、规则架、启停状态、优先级
+        /// 和目录之外的旧字段，并规范化目录默认参数，仅比较实际约束条件。
+        /// </summary>
         public static string Signature(SeatingRule rule)
         {
-            if (rule == null) return "";
-            StringBuilder sb = new();
-            sb.Append((int)rule.RuleType).Append('|')
-              .Append((int)rule.Priority).Append('|')
-              .Append((int)rule.Polarity).Append('|')
-              .Append((int)rule.StudentSelector).Append('|')
-              .Append(rule.StudentSelectorValue ?? "").Append('|')
-              .Append((int)rule.SeatRange).Append('|')
-              .Append(rule.SeatRangeValue ?? "").Append('|')
-              .Append(rule.IsComposite ? 1 : 0).Append('|')
-              .Append((int)rule.CompositeOp).Append('|')
-              .Append(rule.PairAllRequired ? 1 : 0).Append('|')
-              .Append(rule.TypeUnknown ? (rule.OriginalTypeName ?? "") : "");
-            AppendIds(sb, rule.StudentIds);
-            sb.Append('|');
-            AppendIds(sb, rule.ChildRuleIds);
-            sb.Append('|');
-            if (rule.Parameters != null && rule.Parameters.Count > 0)
-            {
-                List<string> keys = [.. rule.Parameters.Keys];
-                keys.Sort(StringComparer.Ordinal);
-                foreach (string key in keys)
-                    sb.Append(key).Append('=').Append(rule.Parameters[key] ?? "").Append('\u001e');
-            }
-            return sb.ToString();
-        }
-
-        private static void AppendIds(StringBuilder sb, List<string> ids)
-        {
-            if (ids == null || ids.Count == 0) return;
-            List<string> sorted = [.. ids];
-            sorted.Sort(StringComparer.Ordinal);
-            foreach (string id in sorted) sb.Append(id ?? "").Append('\u001f');
+            return rule == null ? "" : rule.GetSemanticSignature();
         }
     }
 }

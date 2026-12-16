@@ -7359,6 +7359,19 @@ internal static class Program
             .CollectPreflightMessages();
         Assert(messages.Any(m => m.Contains("未填写小组名")),
             "按小组选择器为空时预检未提示：" + string.Join(" | ", messages));
+
+        List<string> options = RuleSelectorOptions.BuildGroupOptions([ungrouped, grouped, spaced], "已删除组");
+        Assert(options.Contains("已删除组") && RuleSelectorOptions.IndexOfGroup(options, "已删除组") == options.Count - 1,
+            "打开引用已不存在小组的规则时应保留原小组名，不能静默落到其他小组");
+        Assert(RuleSelectorOptions.IndexOfGroup(options, "一组") == options.IndexOf("一组"),
+            "编辑规则时应正确选中仍存在的小组");
+        List<string> emptyOptions = RuleSelectorOptions.BuildGroupOptions([], "旧小组");
+        Assert(emptyOptions.Count == 2 && RuleSelectorOptions.IndexOfGroup(emptyOptions, "旧小组") == 1,
+            "空班级打开旧小组规则时也应保留原小组名选项");
+        rule.StudentSelectorValue = "已删除组";
+        messages = new RuleEngine(room, [ungrouped, grouped, spaced], [rule]).CollectPreflightMessages();
+        Assert(messages.Any(m => m.Contains("已删除组") && m.Contains("不存在")),
+            "按小组选择器引用已不存在小组时预检未提示：" + string.Join(" | ", messages));
     }
 
     private static void AreaSelectorParsingAndValidationConsistent()
@@ -10217,10 +10230,22 @@ internal static class Program
 
         // 修改副本不得影响预设源对象。
         string originalName = preset.Rules[0].Name;
+        // 修改副本名称、目录外参数与优先级后，条件本身未变，追加时仍应识别为重复。
         first[0].Name = "已修改副本";
         first[0].SetParam("OnlyForTest", "1");
+        first[0].Priority = RulePriority.Low;
         Assert(preset.Rules[0].Name == originalName && !preset.Rules[0].HasParam("OnlyForTest"),
             "修改副本不应污染预设源规则");
+        List<SeatingRule> semanticDuplicates = RulePresetApplicator.Instantiate(preset.Rules, first, false,
+            out int skippedSemantic);
+        Assert(semanticDuplicates.Count == 0 && skippedSemantic == originalCount,
+            "条件相同但名称/无关参数/优先级不同的规则未识别为重复：新增 "
+            + semanticDuplicates.Count + " 跳过 " + skippedSemantic);
+
+        List<SeatingRule> nullPreset = RulePresetApplicator.Instantiate(null, first, false, out int skippedNull);
+        List<SeatingRule> emptyPreset = RulePresetApplicator.Instantiate([], first, false, out int skippedEmpty);
+        Assert(nullPreset.Count == 0 && skippedNull == 0 && emptyPreset.Count == 0 && skippedEmpty == 0,
+            "空预设应安全返回空列表且不产生重复/错误计数");
 
         // 清空后替换：应重新生成独立副本。
         List<SeatingRule> replaced = RulePresetApplicator.Instantiate(preset.Rules, first, true, out int skipped3);

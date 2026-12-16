@@ -1681,20 +1681,9 @@ namespace ClassSeating.WinUI.Pages
 
             if (type == StudentSelectorType.ByGroup)
             {
-                List<string> groups = [];
-                foreach (Student s in _state.Class.Students)
-                {
-                    string g = s.Group ?? "";
-                    if (!groups.Contains(g)) groups.Add(g);
-                }
-                if (groups.Count == 0) groups.Add("");
+                List<string> groups = RuleSelectorOptions.BuildGroupOptions(_state.Class.Students, seedValue);
                 ComboBox combo = MakeValueCombo("小组", groups.ToArray());
-                if (!string.IsNullOrEmpty(seedValue))
-                {
-                    int idx = groups.IndexOf(seedValue);
-                    combo.SelectedIndex = idx >= 0 ? idx : 0;
-                }
-                else combo.SelectedIndex = 0;
+                combo.SelectedIndex = RuleSelectorOptions.IndexOfGroup(groups, seedValue);
                 SelectorValueHost.Children.Add(combo);
                 _selectorValueGetter = () =>
                 {
@@ -3448,13 +3437,19 @@ namespace ClassSeating.WinUI.Pages
             bool ok = await DialogHelper.ConfirmAsync(DialogRoot, "粘贴规则", sb.ToString(), "导入");
             if (!ok) return;
             if (!EnsureCurrentClass(group, "粘贴规则")) return;
+            // 粘贴后列表选中新导入规则并加载到编辑器；若当前有未应用草稿，先确认放弃，
+            // 避免编辑器仍停留在旧规则而列表显示新规则。
+            if (!await ConfirmDiscardEditorAsync()) return;
+            if (!EnsureCurrentClass(group, "粘贴规则")) return;
 
             if (!_state.PushUndo("粘贴规则")) return;
             group.Rules.AddRange(imported);
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
             RefreshRules();
-            SelectRuleInList(imported[0]);
+            SeatingRule firstImported = imported[0];
+            SelectRuleInList(firstImported);
+            LoadRuleToEditor(firstImported);
             _state.RaiseStatus("已粘贴 " + imported.Count + " 条规则");
         }
 

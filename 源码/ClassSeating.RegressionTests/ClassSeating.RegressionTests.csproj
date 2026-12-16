@@ -48,6 +48,7 @@
     <Compile Include="..\WinUI\Helpers\LibraryFocusPolicy.cs" Link="Helpers\LibraryFocusPolicy.cs" />
     <Compile Include="..\WinUI\Helpers\StudentRowProjection.cs" Link="Helpers\StudentRowProjection.cs" />
     <Compile Include="..\WinUI\Helpers\RulePresetApplicator.cs" Link="Helpers\RulePresetApplicator.cs" />
+    <Compile Include="..\WinUI\Helpers\RuleSelectorOptions.cs" Link="Helpers\RuleSelectorOptions.cs" />
     <Compile Include="..\WinUI\Helpers\DataDirectoryPolicy.cs" Link="Helpers\DataDirectoryPolicy.cs" />
     <Compile Include="..\WinUI\Helpers\DataDirectoryMigrator.cs" Link="Helpers\DataDirectoryMigrator.cs" />
     <Compile Include="..\WinUI\Services\ClassLibraryService.cs" Link="Services\ClassLibraryService.cs" />
