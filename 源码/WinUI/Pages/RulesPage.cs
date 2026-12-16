@@ -3428,7 +3428,8 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("粘贴规则失败：" + ex.Message);
+                CrashLog.Note("MenuPasteRules", ex.ToString());
+                _state.RaiseStatus("粘贴规则失败：" + UserErrorText.Describe(ex, "粘贴规则"));
             }
             finally
             {
@@ -3441,14 +3442,22 @@ namespace ClassSeating.WinUI.Pages
             ClassGroup group = _state.Class;
             if (group == null) return;
             string text = null;
+            string clipboardError = null;
             try
             {
                 DataPackageView view = Clipboard.GetContent();
                 if (view.Contains(StandardDataFormats.Text)) text = await view.GetTextAsync();
             }
-            catch
+            catch (Exception ex)
             {
-                text = null;
+                CrashLog.Note("PasteRules.Clipboard", ex.ToString());
+                clipboardError = UserErrorText.Describe(ex, "读取剪贴板");
+            }
+            if (clipboardError != null)
+            {
+                await DialogHelper.ShowMessageAsync(DialogRoot, "粘贴规则",
+                    "读取剪贴板失败：" + clipboardError);
+                return;
             }
             RuleTransferPackage package = CrossClassClipboard.Read(text);
             if (package == null || package.Rules.Count == 0)

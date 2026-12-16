@@ -252,7 +252,8 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                ShowStartupInfo("处理外部打开请求失败：" + ex.Message);
+                CrashLog.Note("HandleActivation", ex.ToString());
+                ShowStartupInfo("处理外部打开请求失败：" + UserErrorText.Describe(ex, "打开外部文件"));
             }
         }
 
@@ -777,8 +778,9 @@ namespace ClassSeating.WinUI
                                 diskClassId = targetClass?.Id;
                             }
                         }
-                        catch
+                        catch (Exception ex)
                         {
+                            CrashLog.Note("PreserveOtherSessionAutoSave.SourceProbe", ex.ToString());
                             diskClassId = null;
                         }
                     }
@@ -859,9 +861,11 @@ namespace ClassSeating.WinUI
                     if (left[i] != right[i]) return true;
                 return false;
             }
-            catch
+            catch (Exception ex)
             {
-                return false;
+                // 无法确认自动保存与正式文件一致时必须保守认为“有差异”，避免丢失未保存内容。
+                CrashLog.Note("AutoSaveDiffersFromFile", ex.ToString());
+                return true;
             }
         }
 
@@ -1295,7 +1299,8 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                ShowStartupInfo("生成座位表失败：" + ex.Message);
+                CrashLog.Note("ExportPrintableHtml", ex.ToString());
+                ShowStartupInfo("生成座位表失败：" + UserErrorText.Describe(ex, "生成座位表", path));
             }
         }
 
@@ -1622,8 +1627,9 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
+                CrashLog.Note("RunArrangeAsync", ex.ToString());
                 ArrangeProgress.Visibility = Visibility.Collapsed;
-                ShowStartupInfo("排座失败：" + ex.Message);
+                ShowStartupInfo("排座失败：" + UserErrorText.Describe(ex, "自动排座"));
             }
             finally
             {
@@ -1905,7 +1911,8 @@ namespace ClassSeating.WinUI
                 }
                 catch (Exception ex)
                 {
-                    ShowStartupInfo("页面加载失败：" + ex.Message);
+                    CrashLog.Note("ShowPage." + tag, ex.ToString());
+                    ShowStartupInfo("页面加载失败：" + UserErrorText.Describe(ex, "加载页面"));
                     return;
                 }
                 if (page == null) return;
@@ -2267,8 +2274,9 @@ namespace ClassSeating.WinUI
                     return null;
                 return session;
             }
-            catch
+            catch (Exception ex)
             {
+                CrashLog.Note("ReadSessionState", ex.ToString());
                 return null;
             }
         }
@@ -2305,7 +2313,9 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                _state?.RaiseStatus("保存标签会话失败：" + ex.Message);
+                CrashLog.Note("SaveSessionState", ex.ToString());
+                _state?.RaiseStatus("保存标签会话失败："
+                    + UserErrorText.Describe(ex, "保存标签会话", SessionStatePath));
                 return false;
             }
         }
@@ -2359,7 +2369,8 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                ShowStartupInfo("新建班级失败：" + ex.Message);
+                CrashLog.Note("NewTabCoreAsync", ex.ToString());
+                ShowStartupInfo("新建班级失败：" + UserErrorText.Describe(ex, "新建班级"));
             }
             UpdateTabHeaders();
             UpdateStatus();
@@ -2404,7 +2415,9 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("自动创建班级文件失败：" + ex.Message);
+                CrashLog.Note("AutoCreateFileForTab", ex.ToString());
+                _state.RaiseStatus("自动创建班级文件失败："
+                    + UserErrorText.Describe(ex, "自动创建班级文件"));
             }
         }
 
@@ -2485,14 +2498,20 @@ namespace ClassSeating.WinUI
                     candidate = ClassFileService.Load(tab.RecoveryPath);
                     usedRecovery = true;
                 }
-                catch (Exception ex) { recoveryError = ex.Message; }
+                catch (Exception ex)
+                {
+                    CrashLog.Note("LoadTab.Recovery", ex.ToString());
+                    recoveryError = UserErrorText.Describe(ex, "读取恢复副本", tab.RecoveryPath);
+                }
             }
             if (candidate == null && hasFile)
             {
                 try { candidate = ClassFileService.Load(tab.FilePath); }
                 catch (Exception ex)
                 {
-                    ShowStartupInfo("标签页文件加载失败：" + ex.Message);
+                    CrashLog.Note("LoadTab.File", ex.ToString());
+                    ShowStartupInfo("标签页文件加载失败："
+                        + UserErrorText.Describe(ex, "读取班级文件", tab.FilePath));
                     if (!hasRecovery || preferRecovery) return false;
                 }
             }
@@ -2503,7 +2522,11 @@ namespace ClassSeating.WinUI
                     candidate = ClassFileService.Load(tab.RecoveryPath);
                     usedRecovery = true;
                 }
-                catch (Exception ex) { recoveryError = ex.Message; }
+                catch (Exception ex)
+                {
+                    CrashLog.Note("LoadTab.RecoveryFallback", ex.ToString());
+                    recoveryError = UserErrorText.Describe(ex, "读取恢复副本", tab.RecoveryPath);
+                }
             }
             if (recoveryError != null)
             {
@@ -2546,7 +2569,8 @@ namespace ClassSeating.WinUI
             {
                 _activeTab = previous;
                 _state.AutoSaveTabId = previous?.Id;
-                ShowStartupInfo("标签页切换失败：" + ex.Message);
+                CrashLog.Note("LoadTab.SetClass", ex.ToString());
+                ShowStartupInfo("标签页切换失败：" + UserErrorText.Describe(ex, "切换标签页"));
                 return false;
             }
             if (usedRecovery && wasDirty) _state.MarkDirty();
@@ -2609,7 +2633,9 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("暂存标签页失败：" + ex.Message);
+                CrashLog.Note("PersistActiveTab", ex.ToString());
+                _state.RaiseStatus("暂存标签页失败："
+                    + UserErrorText.Describe(ex, "暂存标签页"));
                 return false;
             }
             tab.IsDirty = _state.IsDirty;
@@ -3203,7 +3229,8 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("复制标签页失败：" + ex.Message);
+                CrashLog.Note("DuplicateTab", ex.ToString());
+                _state.RaiseStatus("复制标签页失败：" + UserErrorText.Describe(ex, "复制标签页"));
             }
         }
 
@@ -3228,7 +3255,8 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                ShowStartupInfo("无法打开文件夹：" + ex.Message);
+                CrashLog.Note("RevealInExplorer", ex.ToString());
+                ShowStartupInfo("无法打开文件夹：" + UserErrorText.Describe(ex, "打开文件夹", path));
             }
         }
 
@@ -3281,7 +3309,8 @@ namespace ClassSeating.WinUI
             UpdateTabHeaders();
             // 主题切换等视觉设置需要立即生效（RaiseSeatingChanged 已覆盖座位图重建，
             // 这里处理顶栏、标签页等 MainWindow 自己的 UI）。
-            try { ApplyThemeMode(_state.Settings); } catch { }
+            try { ApplyThemeMode(_state.Settings); }
+            catch (Exception ex) { CrashLog.Note("ApplyThemeMode", ex.ToString()); }
         }
 
         private void OnAutoSaveStateChanged()
@@ -3524,7 +3553,8 @@ namespace ClassSeating.WinUI
                 }
                 catch (Exception ex)
                 {
-                    ShowStartupInfo("读取拖入内容失败：" + ex.Message);
+                    CrashLog.Note("RootGrid_Drop", ex.ToString());
+                    ShowStartupInfo("读取拖入内容失败：" + UserErrorText.Describe(ex, "读取拖入的文件"));
                     return;
                 }
 
@@ -3582,7 +3612,9 @@ namespace ClassSeating.WinUI
                     }
                     catch (Exception ex)
                     {
-                        _state.RaiseStatus("关闭前确认规则草稿失败，已取消退出：" + ex.Message);
+                        CrashLog.Note("ConfirmRuleDraftBeforeLeave", ex.ToString());
+                        _state.RaiseStatus("关闭前确认规则草稿失败，已取消退出："
+                            + UserErrorText.Describe(ex, "确认规则草稿"));
                         canClose = false;
                     }
                     finally
@@ -3645,7 +3677,8 @@ namespace ClassSeating.WinUI
             }
             catch (Exception ex)
             {
-                ShowStartupInfo("退出前保存失败：" + ex.Message);
+                CrashLog.Note("SaveExitState", ex.ToString());
+                ShowStartupInfo("退出前保存失败：" + UserErrorText.Describe(ex, "保存退出状态"));
                 return false;
             }
         }

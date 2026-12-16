@@ -632,6 +632,27 @@ internal static class Program
         Assert(File.Exists(lockedSource) && !File.Exists(Path.Combine(lockedTarget, "自动保存.seat")),
             "迁移失败时不得删除源文件或留下目标文件");
 
+        // 新数据目录被同名文件占用时：用户看到的失败原因必须友好，原始异常只进日志。
+        string blockedLegacy = Path.Combine(root, "blocked-legacy");
+        Directory.CreateDirectory(blockedLegacy);
+        File.WriteAllText(Path.Combine(blockedLegacy, "自动保存.seat"), "blocked-source");
+        string blockedTarget = Path.Combine(root, "blocked-target-file");
+        File.WriteAllText(blockedTarget, "target-is-a-file");
+        List<string> blockedLogs = [];
+        DataMigrationReport blockedReport = DataDirectoryMigrator.MigrateLegacyData(
+            blockedLegacy, blockedTarget, null, DataDirectoryMigrator.DefaultBackupFolderName, blockedLogs.Add);
+        Assert(blockedReport.FailureCount == 1 && blockedReport.MigratedCount == 0,
+            "目标目录被同名文件占用时迁移应失败并记录：" + blockedReport.Summary);
+        string blockedMessage = blockedReport.Failures[0];
+        Assert(blockedMessage.Contains("无法创建新数据目录“" + blockedTarget + "”。请检查")
+            && !blockedMessage.Contains("target-is-a-file") && !blockedMessage.Contains("Cannot create")
+            && !blockedMessage.Contains("already exists"),
+            "迁移目录创建失败应给出中文友好提示且不暴露原始异常文本：" + blockedMessage);
+        Assert(blockedLogs.Any(line => line.Contains("DataDirectoryMigrator") && line.Contains("IOException")),
+            "迁移失败应把原始异常详情写入诊断日志");
+        Assert(File.Exists(Path.Combine(blockedLegacy, "自动保存.seat")),
+            "迁移目录创建失败时旧文件必须保留");
+
         string userRoot = Path.Combine(root, "user-root");
         string exeDir = Path.Combine(root, "exe-dir");
         string preferred = Path.Combine(userRoot, "Data");
@@ -2207,6 +2228,11 @@ internal static class Program
             "合法多条件/正则无法解析：" + error);
         Assert(condition.IsMatch(student), "合法条件评价结果错误");
         Assert(!StudentCondition.TryParse("Grade>=90 && (", out _, out _), "残缺条件不应通过");
+        Assert(!StudentCondition.TryParse("Name~(", out _, out string regexError),
+            "无效正则表达式不应通过");
+        string expectedRegexError = "正则表达式无效（Name ~ (）：请检查方括号、圆括号、转义符或量词写法。";
+        Assert(regexError == expectedRegexError,
+            "无效正则提示应友好且不暴露 .NET 原始异常文本：" + regexError);
     }
 
     private static void RuleFoldersAndExclusions()

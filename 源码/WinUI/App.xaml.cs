@@ -111,7 +111,7 @@ namespace ClassSeating.WinUI
                 }
                 catch (Exception ex)
                 {
-                    Helpers.CrashLog.Note("RedirectActivation", ex.Message);
+                    Helpers.CrashLog.Note("RedirectActivation", ex.ToString());
                 }
                 if (redirected)
                 {

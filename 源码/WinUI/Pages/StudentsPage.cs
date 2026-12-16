@@ -1968,18 +1968,26 @@ namespace ClassSeating.WinUI.Pages
             ClassGroup group = _state.Class;
             if (group == null) return;
             string text = null;
+            string clipboardError = null;
             try
             {
                 DataPackageView view = Clipboard.GetContent();
                 if (view.Contains(StandardDataFormats.Text)) text = await view.GetTextAsync();
             }
-            catch
+            catch (Exception ex)
             {
-                text = null;
+                CrashLog.Note("PasteStudents.Clipboard", ex.ToString());
+                clipboardError = UserErrorText.Describe(ex, "读取剪贴板");
             }
             if (!ReferenceEquals(_state.Class, group))
             {
                 _state.RaiseStatus("班级已切换，本次粘贴已取消");
+                return;
+            }
+            if (clipboardError != null)
+            {
+                await DialogHelper.ShowMessageAsync(this.XamlRoot, "粘贴导入学生",
+                    "读取剪贴板失败：" + clipboardError);
                 return;
             }
             List<StudentImportRow> rows;

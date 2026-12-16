@@ -115,9 +115,10 @@ namespace ClassSeating.Models
                 {
                     t.Pattern = new Regex(value, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
                 }
-                catch (ArgumentException ex)
+                catch (ArgumentException)
                 {
-                    error = "正则表达式无效（" + key + " " + op + " " + value + "）：" + ex.Message;
+                    error = "正则表达式无效（" + key + " " + op + " " + value
+                        + "）：请检查方括号、圆括号、转义符或量词写法。";
                     return false;
                 }
             }

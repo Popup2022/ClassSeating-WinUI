@@ -33,7 +33,8 @@ namespace ClassSeating.WinUI.Helpers
             catch (Exception ex)
             {
                 // 不再把显示失败伪装成“用户取消”，调用方可通过 onError 给出明确提示。
-                onError?.Invoke(ex.Message);
+                CrashLog.Note("ShowSerializedAsync", dialog?.Title + " :: " + ex);
+                onError?.Invoke(UserErrorText.Describe(ex, "显示对话框"));
                 return ContentDialogResult.None;
             }
             finally

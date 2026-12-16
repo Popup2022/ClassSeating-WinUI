@@ -70,7 +70,8 @@ namespace ClassSeating.WinUI.Helpers
             }
             catch (Exception ex)
             {
-                report.Failures.Add("目录路径无效：" + ex.Message);
+                report.Failures.Add("目录路径无效：" + UserErrorText.Describe(ex, "解析数据目录路径"));
+                log?.Invoke("DataDirectoryMigrator: " + ex);
                 log?.Invoke("DataDirectoryMigrator: " + report.Summary);
                 return report;
             }
@@ -85,7 +86,8 @@ namespace ClassSeating.WinUI.Helpers
             }
             catch (Exception ex)
             {
-                report.Failures.Add("无法创建新数据目录：" + ex.Message);
+                report.Failures.Add(UserErrorText.Describe(ex, "创建新数据目录", targetRoot));
+                log?.Invoke("DataDirectoryMigrator: " + ex);
                 log?.Invoke("DataDirectoryMigrator: " + report.Summary);
                 return report;
             }
@@ -126,14 +128,16 @@ namespace ClassSeating.WinUI.Helpers
                     }
                     catch (Exception ex)
                     {
-                        report.Failures.Add("旧备份目录清理失败：" + ex.Message);
-                        log?.Invoke("DataDirectoryMigrator: " + ex.Message);
+                        report.Failures.Add("旧备份目录清理失败："
+                            + UserErrorText.Describe(ex, "清理旧备份目录", legacyBackup));
+                        log?.Invoke("DataDirectoryMigrator: " + ex);
                     }
                 }
                 catch (Exception ex)
                 {
-                    report.Failures.Add("扫描旧备份目录失败：" + ex.Message);
-                    log?.Invoke("DataDirectoryMigrator: " + ex.Message);
+                    report.Failures.Add("扫描旧备份目录失败："
+                        + UserErrorText.Describe(ex, "扫描旧备份目录", legacyBackup));
+                    log?.Invoke("DataDirectoryMigrator: " + ex);
                 }
             }
             if (report.Migrated.Count > 0 || report.DuplicatesCleaned.Count > 0
@@ -163,7 +167,9 @@ namespace ClassSeating.WinUI.Helpers
                         }
                         catch (Exception ex)
                         {
-                            report.Failures.Add(label + "：目标已有相同内容，但旧文件删除失败：" + ex.Message);
+                            report.Failures.Add(label + "：目标已有相同内容，但旧文件删除失败："
+                                + UserErrorText.Describe(ex, "删除旧文件", source));
+                            log?.Invoke("DataDirectoryMigrator: " + label + " " + ex);
                         }
                     }
                     else
@@ -197,8 +203,9 @@ namespace ClassSeating.WinUI.Helpers
                 catch (Exception ex)
                 {
                     try { if (File.Exists(temp)) File.Delete(temp); } catch { }
-                    report.Failures.Add(label + "：迁移失败，旧文件保留：" + ex.Message);
-                    log?.Invoke("DataDirectoryMigrator: " + label + " " + ex.Message);
+                    report.Failures.Add(label + "：迁移失败，旧文件保留："
+                        + UserErrorText.Describe(ex, "迁移旧数据", target));
+                    log?.Invoke("DataDirectoryMigrator: " + label + " " + ex);
                     return;
                 }
 
@@ -210,14 +217,15 @@ namespace ClassSeating.WinUI.Helpers
                 catch (Exception ex)
                 {
                     // 目标已校验成功，旧文件留待下次启动按同哈希识别后清理。
-                    report.Failures.Add(label + "：已复制并校验到新目录，但旧文件删除失败：" + ex.Message);
-                    log?.Invoke("DataDirectoryMigrator: " + label + " " + ex.Message);
+                    report.Failures.Add(label + "：已复制并校验到新目录，但旧文件删除失败："
+                        + UserErrorText.Describe(ex, "删除旧文件", source));
+                    log?.Invoke("DataDirectoryMigrator: " + label + " " + ex);
                 }
             }
             catch (Exception ex)
             {
-                report.Failures.Add(label + "：" + ex.Message);
-                log?.Invoke("DataDirectoryMigrator: " + label + " " + ex.Message);
+                report.Failures.Add(label + "：" + UserErrorText.Describe(ex, "迁移旧数据", target));
+                log?.Invoke("DataDirectoryMigrator: " + label + " " + ex);
             }
         }
 

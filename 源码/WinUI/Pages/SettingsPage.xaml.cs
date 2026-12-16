@@ -1091,7 +1091,10 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("无法打开自动保存目录：" + ex.Message);
+                CrashLog.Note("OpenDataDirectory", ex.ToString());
+                string dir = _state.Settings.GetAutoSaveDirectory();
+                _state.RaiseStatus("无法打开自动保存目录："
+                    + UserErrorText.Describe(ex, "打开自动保存目录", dir));
             }
         }
 

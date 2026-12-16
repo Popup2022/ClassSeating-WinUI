@@ -485,8 +485,9 @@ namespace ClassSeating.WinUI.Pages
                 engine.SetHistorySnapshots(history);
                 return engine.CollectViolationsDetailed();
             }
-            catch
+            catch (Exception ex)
             {
+                CrashLog.Note("CollectPreviewViolations", ex.ToString());
                 return [];
             }
         }

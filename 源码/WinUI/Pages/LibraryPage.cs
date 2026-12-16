@@ -361,8 +361,9 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
+                CrashLog.Note("LibraryScan", ex.ToString());
                 if (generation == _refreshGeneration && !cts.IsCancellationRequested)
-                    _lblHint.Text = "班级库扫描失败：" + ex.Message;
+                    _lblHint.Text = "班级库扫描失败：" + UserErrorText.Describe(ex, "扫描班级库目录");
             }
             finally
             {
@@ -390,20 +391,21 @@ namespace ClassSeating.WinUI.Pages
                 {
                     if (Directory.Exists(folder)) folders.Add(folder);
                 }
-                catch
+                catch (Exception ex)
                 {
+                    CrashLog.Note("LibraryCollectFolders", ex.ToString());
                 }
             }
 
             if (!string.IsNullOrEmpty(_state.FilePath))
             {
                 try { Add(Path.GetDirectoryName(_state.FilePath)); }
-                catch { }
+                catch (Exception ex) { CrashLog.Note("LibraryCollectFolders.Current", ex.ToString()); }
             }
             try { Add(Path.GetDirectoryName(_state.Settings.GetAutoSavePath())); }
-            catch { }
+            catch (Exception ex) { CrashLog.Note("LibraryCollectFolders.AutoSave", ex.ToString()); }
             try { Add(_state.Settings.GetBackupDirectory()); }
-            catch { }
+            catch (Exception ex) { CrashLog.Note("LibraryCollectFolders.Backup", ex.ToString()); }
             foreach (string folder in _state.Settings.GetLibraryFolders()) Add(folder);
             return folders;
         }
@@ -618,7 +620,9 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("无法打开文件夹：" + ex.Message);
+                CrashLog.Note("LibraryReveal", ex.ToString());
+                _state.RaiseStatus("无法打开文件夹："
+                    + UserErrorText.Describe(ex, "打开文件夹", item?.Path));
             }
         }
 
@@ -718,7 +722,9 @@ namespace ClassSeating.WinUI.Pages
             }
             catch (Exception ex)
             {
-                _state.RaiseStatus("无法打开文件夹：" + ex.Message);
+                CrashLog.Note("LibraryOpenFolder", ex.ToString());
+                _state.RaiseStatus("无法打开文件夹："
+                    + UserErrorText.Describe(ex, "打开文件夹", dir));
             }
         }
 

@@ -29,7 +29,7 @@ namespace ClassSeating.WinUI.Helpers
         private PrintDocument _printDocument;
         private IPrintDocumentSource _documentSource;
 
-        /// <summary>最近一次打印失败的原始原因（成功为 null）。</summary>
+        /// <summary>最近一次打印失败的用户可读原因（成功为 null；完整异常写入诊断日志）。</summary>
         public string LastError { get; private set; }
 
         public async Task<bool> ShowPrintUIAsync()
@@ -56,7 +56,8 @@ namespace ClassSeating.WinUI.Helpers
             }
             catch (Exception ex)
             {
-                LastError = ex.Message;
+                CrashLog.Note("SeatingPrint.ShowPrintUI", ex.ToString());
+                LastError = UserErrorText.Describe(ex, "打开系统打印");
                 return false;
             }
         }
@@ -84,8 +85,10 @@ namespace ClassSeating.WinUI.Helpers
             }
             catch (Exception ex)
             {
-                LastError = ex.Message;
-                _printDocument.SetPreviewPage(e.PageNumber, BuildErrorPage(ex.Message));
+                CrashLog.Note("SeatingPrint.PreviewPage", ex.ToString());
+                string message = UserErrorText.Describe(ex, "生成打印预览");
+                LastError = message;
+                _printDocument.SetPreviewPage(e.PageNumber, BuildErrorPage(message));
             }
         }
 
@@ -100,8 +103,10 @@ namespace ClassSeating.WinUI.Helpers
                 }
                 catch (Exception ex)
                 {
-                    LastError = ex.Message;
-                    _printDocument.AddPage(BuildErrorPage(ex.Message));
+                    CrashLog.Note("SeatingPrint.AddPage", ex.ToString());
+                    string message = UserErrorText.Describe(ex, "生成打印页面");
+                    LastError = message;
+                    _printDocument.AddPage(BuildErrorPage(message));
                 }
             }
             _printDocument.AddPagesComplete();
