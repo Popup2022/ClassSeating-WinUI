@@ -2731,6 +2731,9 @@ namespace ClassSeating.Services
                     || type == RuleType.NotInFrontRows || type == RuleType.NotInBackRows
                     || type == RuleType.NotFixedPosition;
                 if (!positiveConstraint && !negativeConstraint) continue;
+                // “按所在区域”选择器的对象由最终座位布局动态决定，不能用排座前的当前座位
+                // 统计目标人数并推断容量冲突，否则可能误报“无法同时满足”；与诊断静态冲突口径一致跳过。
+                if (rule.StudentSelector == StudentSelectorType.ByArea) continue;
                 int matched = GetRuleTargetStudents(rule).Count;
                 if (matched == 0 || _classroom == null) continue;
                 int active = 0;

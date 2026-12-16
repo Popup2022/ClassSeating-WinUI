@@ -325,6 +325,7 @@ namespace ClassSeating.Services
                 result.Message = string.Format("学生数量({0})超过有效座位数量({1})", _students.Count, activeSeats.Count);
                 result.StopReason = SolveStopReason.InfeasibleCount;
                 result.Seed = _seed;
+                FillBoundaryRuleEvaluation(result);
                 sw.Stop();
                 result.ElapsedMilliseconds = sw.ElapsedMilliseconds;
                 ReportProgress("完成", 0, 0, sw, true, result.Message);
@@ -333,10 +334,11 @@ namespace ClassSeating.Services
 
             if (_students.Count == 0)
             {
-                result.IsSuccess = true;
                 result.Message = "班级里还没有学生";
                 result.StopReason = SolveStopReason.Completed;
                 result.Seed = _seed;
+                FillBoundaryRuleEvaluation(result);
+                result.IsSuccess = result.HardConstraintsSatisfied == result.HardConstraintsTotal;
                 sw.Stop();
                 result.ElapsedMilliseconds = sw.ElapsedMilliseconds;
                 ReportProgress("完成", 0, 0, sw, true, result.Message);
@@ -344,7 +346,6 @@ namespace ClassSeating.Services
             }
 
             result.PreflightMessages = _ruleEngine.CollectPreflightMessages();
-            result.SkipStats = _ruleEngine.CollectMissingFieldStats();
             _classroom.ClearAllAssignments();
             _ruleEngine.InvalidateCache();
 
@@ -678,6 +679,39 @@ namespace ClassSeating.Services
                 reheatingCount, temperature, stopReason);
         }
 
+        /// <summary>
+        /// 边界输入提前返回前补齐与正常收尾一致的规则统计、预检、违规与量化分析，
+        /// 避免结果报告显示“0/0、无违规、100% 满意”而统计页按同一布局给出不同口径。
+        /// 不改变 IsSuccess 与停止原因，由调用方保留边界语义。
+        /// </summary>
+        private void FillBoundaryRuleEvaluation(SeatingResult result)
+        {
+            if (result == null || _classroom == null) return;
+            _ruleEngine.InvalidateCache();
+            result.PreflightMessages = _ruleEngine.CollectPreflightMessages();
+            result.TotalScore = _ruleEngine.EvaluateAllRules(
+                out int hardSat, out int hardTotal, out int softSat, out int softTotal,
+                out List<string> violatedRules);
+            result.HardConstraintsSatisfied = hardSat;
+            result.HardConstraintsTotal = hardTotal;
+            result.SoftConstraintsSatisfied = softSat;
+            result.SoftConstraintsTotal = softTotal;
+            result.ViolatedRules = violatedRules;
+            result.Violations = _ruleEngine.CollectViolationsDetailed();
+            result.RuleAnalyses = [];
+            foreach (SeatingRule rule in _rules)
+            {
+                if (rule == null || !_ruleEngine.IsStandaloneRule(rule) || !_ruleEngine.IsScoredRule(rule)) continue;
+                result.RuleAnalyses.Add(_ruleEngine.AnalyzeRule(rule));
+            }
+            result.BestObjective = _ruleEngine.EvaluateObjective();
+            result.SkipStats = _ruleEngine.CollectMissingFieldStats();
+            result.HasHardConstraints = hardTotal > 0;
+            result.Evaluations = _ruleEngine.EvaluationCount;
+            result.FullEvaluations = _ruleEngine.FullEvaluationCount;
+            result.IncrementalEvaluations = _ruleEngine.IncrementalEvaluationCount;
+        }
+
         private SeatingResult FinalizeResult(SeatingResult result, Stopwatch sw, StudentSeatPair[] assignment,
             int iterations, int restartCount, int reheatingCount, double temperature,
             SolveStopReason stopReason, string messageOverride = null)
@@ -709,6 +743,9 @@ namespace ClassSeating.Services
                 if (rule == null || !_ruleEngine.IsStandaloneRule(rule) || !_ruleEngine.IsScoredRule(rule)) continue;
                 result.RuleAnalyses.Add(_ruleEngine.AnalyzeRule(rule));
             }
+            // 跳过字段统计必须基于最终布局（尤其按区域选择器会随座位变化），
+            // 不能沿用排座前旧座位上的匹配对象。
+            result.SkipStats = _ruleEngine.CollectMissingFieldStats();
             sw.Stop();
             result.ElapsedMilliseconds = sw.ElapsedMilliseconds;
             result.Iterations = iterations;

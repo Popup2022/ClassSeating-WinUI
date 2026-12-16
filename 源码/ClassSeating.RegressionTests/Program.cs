@@ -5606,6 +5606,65 @@ internal static class Program
         SeatingResult result = solver.Solve();
         Assert(result.IsSuccess, "动态ByArea硬规则被静态允许域误判为无解");
         Assert(new RuleEngine(room, [a, b], [rule]).EvaluateRule(rule), "最终布局未满足动态ByArea规则");
+
+        // 排座前两名学生都在“前2排”内时，不能用旧布局算出“2 人抢 1 个前排座位”的虚假容量冲突。
+        var crowded = new Classroom(3, 1);
+        var ca = Student("ca", "甲");
+        var cb = Student("cb", "乙");
+        crowded.Seats[0, 0].Student = ca;
+        crowded.Seats[1, 0].Student = cb;
+        var crowdedRule = new SeatingRule(RuleType.MustInSeatRange, "前两排学生坐第一排")
+        {
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "前2排",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        List<string> crowdedPreflight = new RuleEngine(crowded, [ca, cb], [crowdedRule]).CollectPreflightMessages();
+        Assert(!crowdedPreflight.Any(message => message.Contains("无法同时满足") || message.Contains("有效座位只有")),
+            "动态ByArea区域规则按排座前旧布局误报容量冲突：" + string.Join(" | ", crowdedPreflight));
+        SeatingResult crowdedResult = new SeatingSolver(crowded, [ca, cb], [crowdedRule])
+        {
+            Strength = SolveStrength.Low,
+            MaxSeconds = 1,
+            Seed = 20261217
+        }.Solve();
+        Assert(crowdedResult.IsSuccess, "动态ByArea区域硬规则应可调整座位后满足：" + crowdedResult.Message);
+        Assert(!crowdedResult.PreflightMessages.Any(message =>
+                message.Contains("无法同时满足") || message.Contains("有效座位只有")),
+            "动态ByArea结果预检仍含虚假容量冲突：" + string.Join(" | ", crowdedResult.PreflightMessages));
+
+        // 按区域跳过字段统计必须按最终布局计算，不能沿用排座前旧座位上的匹配对象。
+        var skipRoom = new Classroom(2, 1);
+        var sx = Student("sx", "丙"); sx.Vision = 4.8;
+        var sy = Student("sy", "丁"); // 缺视力
+        skipRoom.Seats[0, 0].Student = sx;
+        skipRoom.Seats[1, 0].Student = sy;
+        var areaVision = new SeatingRule(RuleType.VisionPriority, "区域视力排序")
+        {
+            StudentSelector = StudentSelectorType.ByArea,
+            StudentSelectorValue = "前1排",
+            Priority = RulePriority.Medium
+        };
+        var fixedSy = new SeatingRule(RuleType.FixedPosition, "固定丁")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["sy"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        SeatingResult skipResult = new SeatingSolver(skipRoom, [sx, sy], [areaVision, fixedSy])
+        {
+            Strength = SolveStrength.Low,
+            MaxSeconds = 1,
+            Seed = 20261217
+        }.Solve();
+        Assert(skipResult.IsSuccess, "按区域字段跳过测试用例应排座成功：" + skipResult.Message);
+        Assert(skipResult.SkipStats.TryGetValue("视力排序", out int skippedVision) && skippedVision == 1,
+            "按区域字段跳过统计未按最终布局计算：" + string.Join(",",
+                skipResult.SkipStats.Select(kv => kv.Key + "=" + kv.Value)));
     }
 
     private static void AllRuleTypesIncrementalMatch()
@@ -8106,15 +8165,41 @@ internal static class Program
         for (int r = 0; r < 2; r++)
             for (int c = 0; c < 2; c++)
                 Assert(emptyRoom.Seats[r, c].Student == null, "0 人班不应产生座位分配");
+        var emptyRule = new SeatingRule(RuleType.MustBeFrontRow, "空班前排")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Hard
+        };
+        emptyRule.SetParam(SeatingRule.ParamKeys.N, 1);
+        SeatingResult emptyWithRule = new SeatingSolver(new Classroom(2, 2), [], [emptyRule]).Solve();
+        Assert(emptyWithRule.IsSuccess && emptyWithRule.HasHardConstraints
+            && emptyWithRule.HardConstraintsTotal == 1 && emptyWithRule.HardConstraintsSatisfied == 1
+            && emptyWithRule.RuleAnalyses.Count == 1,
+            "0 人班边界结果缺少规则统计：" + emptyWithRule.HardConstraintsSatisfied + "/"
+            + emptyWithRule.HardConstraintsTotal + " analyses=" + emptyWithRule.RuleAnalyses.Count);
 
-        // 座位不足与全部停用：明确报告 InfeasibleCount，不抛异常。
+        // 座位不足与全部停用：明确报告 InfeasibleCount，不抛异常，并保留同口径规则评价。
         var tinyRoom = new Classroom(1, 1);
+        var shortFixed = new SeatingRule(RuleType.FixedPosition, "固定甲")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
         SeatingResult shortResult = new SeatingSolver(tinyRoom,
-            [Student("a", "甲"), Student("b", "乙")], []).Solve();
+            [Student("a", "甲"), Student("b", "乙")], [shortFixed]).Solve();
         Assert(shortResult != null && !shortResult.IsSuccess
             && shortResult.StopReason == SolveStopReason.InfeasibleCount
             && shortResult.Message.Contains("有效座位"),
             "座位不足应报告 InfeasibleCount：" + shortResult?.StopReason + " / " + shortResult?.Message);
+        Assert(shortResult.HasHardConstraints && shortResult.HardConstraintsTotal == 1
+            && shortResult.HardConstraintsSatisfied == 0 && shortResult.TotalScore > 0
+            && shortResult.Violations.Count == 1 && shortResult.RuleAnalyses.Count == 1,
+            "座位不足边界结果缺少规则评价统计：" + shortResult.HardConstraintsSatisfied + "/"
+            + shortResult.HardConstraintsTotal + " score=" + shortResult.TotalScore
+            + " violations=" + shortResult.Violations.Count);
 
         var disabledRoom = new Classroom(2, 2);
         for (int r = 0; r < 2; r++)
