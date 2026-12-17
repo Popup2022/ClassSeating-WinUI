@@ -7001,9 +7001,12 @@ internal static class Program
             {
                 Strength = SolveStrength.High,
                 MaxSeconds = 1,
-                Seed = 20261217
+                Seed = 20261217,
+                VerifyIncremental = true
             };
             SeatingResult result = solver.Solve();
+            Assert(solver.LastVerificationError == null,
+                "LNS 增量恢复缓存校验失败：" + solver.LastVerificationError);
             layout = FlattenLayout(room);
             return result;
         }
@@ -9244,16 +9247,30 @@ internal static class Program
 
     private static void FixedBenchmarkDeterministic()
     {
-        BenchmarkMetrics first = SeatingBenchmark.RunTightOverlapScenario();
-        BenchmarkMetrics second = SeatingBenchmark.RunTightOverlapScenario();
-        Assert(first.DeterministicKey == second.DeterministicKey,
+        BenchmarkMetrics tightFirst = SeatingBenchmark.RunTightOverlapScenario();
+        BenchmarkMetrics tightSecond = SeatingBenchmark.RunTightOverlapScenario();
+        Assert(tightFirst.DeterministicKey == tightSecond.DeterministicKey,
             "固定基准在相同种子与随机度下算法指标不一致");
-        Assert(first.IsSuccess && first.LnsAttempts == 240,
+        Assert(tightFirst.IsSuccess && tightFirst.LnsAttempts == 240,
             "固定基准未执行预期的完整 High LNS 尝试");
-        Assert(first.LnsBacktrackSearches > 0 && first.LnsRepairMoves > 0,
+        Assert(tightFirst.LnsBacktrackSearches > 0 && tightFirst.LnsRepairMoves > 0,
             "紧域固定基准未覆盖 LNS 轻量回溯修复");
-        Assert(first.LnsRebuildCompleted >= 230,
-            "紧域固定基准重建完成率异常偏低：" + first.LnsRebuildCompleted + "/" + first.LnsAttempts);
+        Assert(tightFirst.LnsRebuildCompleted >= 230,
+            "紧域固定基准重建完成率异常偏低：" + tightFirst.LnsRebuildCompleted + "/" + tightFirst.LnsAttempts);
+
+        BenchmarkMetrics fixedFirst = SeatingBenchmark.RunFixedScenario();
+        BenchmarkMetrics fixedSecond = SeatingBenchmark.RunFixedScenario();
+        Assert(fixedFirst.DeterministicKey == fixedSecond.DeterministicKey,
+            "fixed-high-30 在相同种子与随机度下算法指标不一致");
+        Assert(fixedFirst.IsSuccess && fixedFirst.LnsAttempts == 240,
+            "fixed-high-30 未执行预期的完整 High LNS 尝试");
+        Assert(fixedFirst.BestObjective[RulePriority.Low].UnmetCount <= 1
+            && fixedFirst.BestObjective[RulePriority.Low].DeviationSum <= 0.2 + 1e-9,
+            "fixed-high-30 低优先级层质量未达到优化后水平：未满足="
+            + fixedFirst.BestObjective[RulePriority.Low].UnmetCount + "，偏差和="
+            + fixedFirst.BestObjective[RulePriority.Low].DeviationSum);
+        Assert(fixedFirst.FullEvaluations <= 50,
+            "fixed-high-30 的 LNS/修复仍频繁整表失效重算：全量=" + fixedFirst.FullEvaluations);
     }
 
     private static void UndoSavePointTracksLatestSave()

@@ -137,7 +137,7 @@ namespace ClassSeating.Services
         private int CycleSourceLimit => Strength switch
         {
             SolveStrength.Low => 0,
-            _ => 4
+            _ => 7
         };
         private const int GaMinimumSliceMs = 120;
         private const int GaMaximumSliceMs = 750;
@@ -1634,7 +1634,6 @@ namespace ClassSeating.Services
                                     }
                                     a.Student = sa; b.Student = sb; c.Student = sc;
                                     _ruleEngine.NotifySeatChange(a, b, c);
-                                    _ruleEngine.InvalidateCache();
                                     if (cycleTaken) break cycleScan;
                                 }
                                 if (cycleTaken || sw.ElapsedMilliseconds >= levelDeadline) break;
@@ -1721,7 +1720,6 @@ namespace ClassSeating.Services
                         bestViolations, bestDeviationSums, bestWorstDeviations);
                     RestoreSegment(movable, start, end, buffer);
                     NotifySegmentChange(movable, start, end);
-                    _ruleEngine.InvalidateCache();
 
                     if (comparison < 0)
                     {
@@ -2067,14 +2065,19 @@ namespace ClassSeating.Services
                 _lnsLevelAttempts++;
                 ReportProgress("破坏重建", _repairProgressIterations, _initialTemperature, sw, false,
                     "LNS 第 " + attempts + " 次 · 目标层 " + _lnsTargetLevel);
-                RestoreAssignment(bestAssignment);
-                _ruleEngine.InvalidateCache();
-                _ruleEngine.FastEvaluateByPriority(_curPenalties, _curViolations,
-                    _curDeviationSums, _curWorstDeviations);
-                Array.Copy(_bestPenalties, _curPenalties, RuleEngine.PriorityLevelCount);
-                Array.Copy(_bestViolations, _curViolations, RuleEngine.PriorityLevelCount);
-                Array.Copy(_bestDeviationSums, _curDeviationSums, RuleEngine.PriorityLevelCount);
-                Array.Copy(_bestWorstDeviations, _curWorstDeviations, RuleEngine.PriorityLevelCount);
+                if (attempts == 1)
+                {
+                    // 首次进入 LNS 时同步当前最佳布局与目标缓存；后续每次尝试收尾已恢复并重算，
+                    // 无需在开头重复一次全量评价。
+                    RestoreAssignment(bestAssignment);
+                    _ruleEngine.InvalidateCache();
+                    _ruleEngine.FastEvaluateByPriority(_curPenalties, _curViolations,
+                        _curDeviationSums, _curWorstDeviations);
+                    Array.Copy(_bestPenalties, _curPenalties, RuleEngine.PriorityLevelCount);
+                    Array.Copy(_bestViolations, _curViolations, RuleEngine.PriorityLevelCount);
+                    Array.Copy(_bestDeviationSums, _curDeviationSums, RuleEngine.PriorityLevelCount);
+                    Array.Copy(_bestWorstDeviations, _curWorstDeviations, RuleEngine.PriorityLevelCount);
+                }
                 List<string> targetRules = _ruleEngine.GetViolatedRuleIds(_lnsTargetLevel);
                 _lnsTargetRuleId = targetRules.Count == 0
                     ? ""
@@ -2101,8 +2104,7 @@ namespace ClassSeating.Services
                     _ruleEngine.InvalidateCache();
                     throw;
                 }
-                RestoreAssignment(bestAssignment);
-                _ruleEngine.InvalidateCache();
+                RestoreAssignmentIncremental(bestAssignment);
                 _ruleEngine.FastEvaluateByPriority(_curPenalties, _curViolations,
                     _curDeviationSums, _curWorstDeviations);
                 Array.Copy(_bestPenalties, _curPenalties, RuleEngine.PriorityLevelCount);
@@ -2330,22 +2332,16 @@ namespace ClassSeating.Services
             if (complete) _lnsRebuildCompleted++;
             if (!complete || sw.ElapsedMilliseconds >= deadlineMs)
             {
-                RestoreAssignment(original);
-                _ruleEngine.InvalidateCache();
-                _ruleEngine.FastEvaluateByPriority(_curPenalties, _curViolations,
-                    _curDeviationSums, _curWorstDeviations);
+                // 增量恢复原布局并同步缓存；调用方随后只做一次增量最佳状态同步，避免重复全量评价。
+                RestoreAssignmentIncremental(original);
                 return false;
             }
-            _ruleEngine.InvalidateCache();
-            _ruleEngine.FastEvaluateByPriority(_curPenalties, _curViolations,
-                _curDeviationSums, _curWorstDeviations);
+            // 重建循环每次落座都已通过 NotifySeatChange 增量更新缓存并把结果写入 _cur，
+            // 这里直接使用当前增量结果与 _best 比较，无需再整表失效重算。
             int finalComparison = CompareScoreWithSoftTiebreak(_curViolations, _curDeviationSums, _curWorstDeviations,
                 _bestViolations, _bestDeviationSums, _bestWorstDeviations);
             if (finalComparison < 0) return true;
-            RestoreAssignment(original);
-            _ruleEngine.InvalidateCache();
-            _ruleEngine.FastEvaluateByPriority(_curPenalties, _curViolations,
-                _curDeviationSums, _curWorstDeviations);
+            RestoreAssignmentIncremental(original);
             return false;
         }
 
@@ -3331,6 +3327,44 @@ namespace ClassSeating.Services
                     _classroom.Seats[pair.Row, pair.Column].Student = studentDict[pair.StudentId];
                 }
             }
+        }
+
+        /// <summary>
+        /// 恢复到目标分配，只对实际变化的座位通知评价缓存失效；用于 LNS 尝试之间同步最佳布局，
+        /// 避免每次尝试都整表失效并全量重算规则。
+        /// </summary>
+        private void RestoreAssignmentIncremental(StudentSeatPair[] assignment)
+        {
+            Dictionary<string, Student> studentDict = [];
+            foreach (Student s in _students) studentDict[s.Id] = s;
+            Dictionary<int, Student> targets = [];
+            if (assignment != null)
+            {
+                int cols = _classroom.Columns;
+                foreach (StudentSeatPair pair in assignment)
+                {
+                    if (pair == null || pair.Row < 0 || pair.Row >= _classroom.Rows
+                        || pair.Column < 0 || pair.Column >= cols
+                        || string.IsNullOrEmpty(pair.StudentId)
+                        || !studentDict.TryGetValue(pair.StudentId, out Student target)) continue;
+                    targets[pair.Row * cols + pair.Column] = target;
+                }
+            }
+            List<Seat> changed = [];
+            int rows = _classroom.Rows;
+            int columns = _classroom.Columns;
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < columns; c++)
+                {
+                    Seat seat = _classroom.Seats[r, c];
+                    targets.TryGetValue(r * columns + c, out Student desired);
+                    if (ReferenceEquals(seat.Student, desired)) continue;
+                    seat.Student = desired;
+                    changed.Add(seat);
+                }
+            }
+            if (changed.Count > 0) _ruleEngine.NotifySeatChange(changed.ToArray());
         }
     }
 }
