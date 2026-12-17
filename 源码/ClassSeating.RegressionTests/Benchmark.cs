@@ -25,6 +25,7 @@ internal sealed class BenchmarkMetrics
     public int LnsRepairMoves { get; set; }
     public long ElapsedMilliseconds { get; set; }
     public string LayoutHash { get; set; }
+    public string VerificationError { get; set; }
 
     public string DeterministicKey =>
         string.Join("|",
@@ -1051,7 +1052,7 @@ internal static class SeatingBenchmark
     /// 窄硬域重叠场景：16 人满座，四组学生各自限制在 8 个座位的区域且区域互相重叠，
     /// 用于检验 LNS 贪婪重建遇到死路时的轻量回溯/换位修复能力。
     /// </summary>
-    public static BenchmarkMetrics RunTightOverlapScenario()
+    public static BenchmarkMetrics RunTightOverlapScenario(bool verifyIncremental = false)
     {
         Classroom room = new(4, 4)
         {
@@ -1174,7 +1175,8 @@ internal static class SeatingBenchmark
             Seed = FixedSeed,
             SearchRandomness = 0,
             UseGeneticAlgorithm = false,
-            UseParetoPopulation = false
+            UseParetoPopulation = false,
+            VerifyIncremental = verifyIncremental
         };
         solver.SetHistorySnapshots(history);
         Stopwatch watch = Stopwatch.StartNew();
@@ -1205,7 +1207,8 @@ internal static class SeatingBenchmark
             LnsBacktrackSearches = result.LnsBacktrackSearches,
             LnsRepairMoves = result.LnsRepairMoves,
             ElapsedMilliseconds = watch.ElapsedMilliseconds,
-            LayoutHash = hash
+            LayoutHash = hash,
+            VerificationError = solver.LastVerificationError
         };
     }
 

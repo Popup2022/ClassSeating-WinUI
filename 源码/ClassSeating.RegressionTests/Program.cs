@@ -9253,6 +9253,8 @@ internal static class Program
             "固定基准在相同种子与随机度下算法指标不一致");
         Assert(tightFirst.IsSuccess && tightFirst.LnsAttempts == 240,
             "固定基准未执行预期的完整 High LNS 尝试");
+        Assert(tightFirst.LayoutHash == "9714EDD6CE240E26",
+            "tight-overlap-16 基准指纹漂移：" + tightFirst.LayoutHash);
         Assert(tightFirst.LnsBacktrackSearches > 0 && tightFirst.LnsRepairMoves > 0,
             "紧域固定基准未覆盖 LNS 轻量回溯修复");
         Assert(tightFirst.LnsRebuildCompleted >= 230,
@@ -9264,6 +9266,8 @@ internal static class Program
             "fixed-high-30 在相同种子与随机度下算法指标不一致");
         Assert(fixedFirst.IsSuccess && fixedFirst.LnsAttempts == 240,
             "fixed-high-30 未执行预期的完整 High LNS 尝试");
+        Assert(fixedFirst.LayoutHash == "C9FA29EBF869B696",
+            "fixed-high-30 基准指纹漂移：" + fixedFirst.LayoutHash);
         Assert(fixedFirst.BestObjective[RulePriority.Low].UnmetCount <= 1
             && fixedFirst.BestObjective[RulePriority.Low].DeviationSum <= 0.2 + 1e-9,
             "fixed-high-30 低优先级层质量未达到优化后水平：未满足="
@@ -9271,6 +9275,12 @@ internal static class Program
             + fixedFirst.BestObjective[RulePriority.Low].DeviationSum);
         Assert(fixedFirst.FullEvaluations <= 50,
             "fixed-high-30 的 LNS/修复仍频繁整表失效重算：全量=" + fixedFirst.FullEvaluations);
+
+        BenchmarkMetrics tightVerified = SeatingBenchmark.RunTightOverlapScenario(verifyIncremental: true);
+        Assert(tightVerified.VerificationError == null,
+            "紧域固定基准增量评价一致性校验失败：" + tightVerified.VerificationError);
+        Assert(tightVerified.DeterministicKey == tightFirst.DeterministicKey,
+            "开启增量校验后紧域固定基准指标发生变化");
     }
 
     private static void UndoSavePointTracksLatestSave()

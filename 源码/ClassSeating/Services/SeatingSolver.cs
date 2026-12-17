@@ -254,10 +254,12 @@ namespace ClassSeating.Services
             _studentTokenIndex = null;
             try
             {
+                _ruleEngine.BeginSolveSelectionCache();
                 return SolveCore(token);
             }
             finally
             {
+                _ruleEngine.EndSolveSelectionCache();
                 _activeSeats = null;
                 _studentTokenIndex = null;
             }

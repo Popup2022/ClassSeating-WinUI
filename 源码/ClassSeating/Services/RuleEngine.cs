@@ -31,10 +31,12 @@ namespace ClassSeating.Services
         private Dictionary<string, bool> _isChildRule;
         private bool _graphDirty = true;
         private bool _dependenciesDirty = true;
+        private readonly List<KeyValuePair<SeatingRule, RuleEvaluation>> _evaluatedRulesBuffer = [];
 
         // 历史快照（统一按创建时间“新→旧”，避免调用方列表顺序影响“最近 N 轮”）
         private List<SeatingSnapshot> _historySnapshots = [];
         private List<SeatingSnapshot> _historyNewestFirst = [];
+        private Dictionary<SeatingRule, List<Student>> _solveMatchedStudents;
 
         // 两两判定时的学生上限，控制计算量；界面在“所有学生”两两规则处同步提示该上限。
         private const int MaxPairSubject = 30;
@@ -82,7 +84,19 @@ namespace ClassSeating.Services
         {
             _graphDirty = true;
             _dependenciesDirty = true;
+            _solveMatchedStudents = null;
             _evaluationCache.InvalidateGraph();
+        }
+
+        /// <summary>求解期间学生与规则不可变，缓存不依赖座位的选择器匹配结果。</summary>
+        internal void BeginSolveSelectionCache()
+        {
+            _solveMatchedStudents = new Dictionary<SeatingRule, List<Student>>();
+        }
+
+        internal void EndSolveSelectionCache()
+        {
+            _solveMatchedStudents = null;
         }
 
         private void RebuildCache()
@@ -624,7 +638,8 @@ namespace ClassSeating.Services
             else FullEvaluationCount++;
 
             SeatChangeInfo change = incremental ? _evaluationCache.TakePendingChange() : null;
-            List<KeyValuePair<SeatingRule, RuleEvaluation>> evaluated = [];
+            List<KeyValuePair<SeatingRule, RuleEvaluation>> evaluated = _evaluatedRulesBuffer;
+            evaluated.Clear();
             foreach (SeatingRule rule in _rules)
             {
                 if (!IsStandaloneRule(rule) || !IsScoredRule(rule)) continue;
@@ -3452,6 +3467,10 @@ namespace ClassSeating.Services
         /// </summary>
         private List<Student> GetMatchedStudents(SeatingRule rule)
         {
+            bool cacheable = _solveMatchedStudents != null && rule != null
+                && rule.StudentSelector != StudentSelectorType.ByArea;
+            if (cacheable && _solveMatchedStudents.TryGetValue(rule, out List<Student> cached))
+                return cached;
             List<Student> list = rule.StudentSelector == StudentSelectorType.All
                 ? new List<Student>(_students.Count) : [];
             bool byArea = rule.StudentSelector == StudentSelectorType.ByArea;
@@ -3475,6 +3494,7 @@ namespace ClassSeating.Services
                     list.Add(s);
                 }
             }
+            if (cacheable) _solveMatchedStudents[rule] = list;
             return list;
         }
 

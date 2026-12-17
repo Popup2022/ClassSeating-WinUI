@@ -71,6 +71,9 @@ namespace ClassSeating.Services
         private readonly Dictionary<string, RuleDependency> _dependencies = [];
         private readonly Dictionary<string, HashSet<string>> _parents = [];
         private readonly HashSet<string> _dirtyRuleIds = [];
+        private readonly HashSet<Seat> _notifyUniqueSeats = [];
+        private readonly HashSet<string> _notifyNewOccupants = [];
+        private readonly HashSet<string> _notifyChangedIds = [];
         private SeatChangeInfo _pendingChange = new();
 
         private bool _hasSeatState;
@@ -243,8 +246,12 @@ namespace ClassSeating.Services
                 return;
             }
 
-            HashSet<Seat> uniqueSeats = [];
-            HashSet<string> newOccupants = [];
+            HashSet<Seat> uniqueSeats = _notifyUniqueSeats;
+            HashSet<string> newOccupants = _notifyNewOccupants;
+            HashSet<string> changedIds = _notifyChangedIds;
+            uniqueSeats.Clear();
+            newOccupants.Clear();
+            changedIds.Clear();
             foreach (Seat seat in changedSeats)
             {
                 if (seat == null || !uniqueSeats.Add(seat))
@@ -280,7 +287,6 @@ namespace ClassSeating.Services
                     layoutChanged = true;
             }
 
-            HashSet<string> changedIds = [];
             foreach (Seat seat in uniqueSeats)
             {
                 string oldId = _seatStudents.TryGetValue(seat, out string cachedOld) ? cachedOld : null;
