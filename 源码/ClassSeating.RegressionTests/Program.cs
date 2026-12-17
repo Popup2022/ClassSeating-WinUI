@@ -6198,6 +6198,29 @@ internal static class Program
             "区域选择器全角/空白/倒序未规范化进签名");
         Assert(Sig(StudentSelectorType.All, "遗留忽略值") == Sig(StudentSelectorType.All, ""),
             "不读取取值的选择器签名仍受无关文本影响");
+
+        string RangeSig(SeatRangeType range, string value)
+        {
+            return new SeatingRule(RuleType.MustInSeatRange, "座位范围")
+            {
+                StudentSelector = StudentSelectorType.All,
+                SeatRange = range,
+                SeatRangeValue = value
+            }.GetSemanticSignature();
+        }
+        Assert(RangeSig(SeatRangeType.FrontRows, "２") == RangeSig(SeatRangeType.FrontRows, " 2 ")
+            && RangeSig(SeatRangeType.FrontRows, "2") != RangeSig(SeatRangeType.FrontRows, "3"),
+            "前N排全角/空白未规范化进签名");
+        Assert(RangeSig(SeatRangeType.RowList, "3, 1,３") == RangeSig(SeatRangeType.RowList, "1,3")
+            && RangeSig(SeatRangeType.ColumnList, "４，２") == RangeSig(SeatRangeType.ColumnList, "2,4"),
+            "多排/多列列表顺序/重复/全角未规范化进签名");
+        Assert(RangeSig(SeatRangeType.SingleSeat, "２ ， ３") == RangeSig(SeatRangeType.SingleSeat, "2,3"),
+            "单个座位全角/空白未规范化进签名");
+        Assert(RangeSig(SeatRangeType.AreaRange, "３，４－１，２") == RangeSig(SeatRangeType.AreaRange, "1,2-3,4")
+            && RangeSig(SeatRangeType.AreaRange, "1,4-3,2") == RangeSig(SeatRangeType.AreaRange, "1,2-3,4"),
+            "矩形区域全角/行列倒序未规范化进签名");
+        Assert(RangeSig(SeatRangeType.OddRows, "任意文本") == RangeSig(SeatRangeType.OddRows, ""),
+            "奇偶范围忽略取值但签名仍受文本影响");
     }
 
     private static void NonFiniteRuleParametersFallBack()
@@ -9328,7 +9351,7 @@ internal static class Program
             "fixed-high-30 未执行预期的完整 High LNS 尝试");
         Assert(fixedFirst.LayoutHash == "C9FA29EBF869B696",
             "fixed-high-30 基准指纹漂移：" + fixedFirst.LayoutHash);
-        Assert(fixedFirst.Evaluations == 15464,
+        Assert(fixedFirst.Evaluations == 15441,
             "fixed-high-30 评估次数偏离锁定值：" + fixedFirst.Evaluations);
         Assert(fixedFirst.BestObjective[RulePriority.Low].UnmetCount <= 1
             && fixedFirst.BestObjective[RulePriority.Low].DeviationSum <= 0.2 + 1e-9,

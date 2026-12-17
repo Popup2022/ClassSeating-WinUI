@@ -436,7 +436,7 @@ namespace ClassSeating.Models
             if (seatRangeRelevant)
             {
                 Add("seatRange", SeatRange.ToString());
-                Add("seatRangeValue", (SeatRangeValue ?? "").Trim());
+                Add("seatRangeValue", CanonicalSeatRangeValue(SeatRange, SeatRangeValue));
             }
             Add("polarity", IsNegativeDirection ? RulePolarity.Negative.ToString()
                 : RulePolarity.Positive.ToString());
@@ -521,6 +521,76 @@ namespace ClassSeating.Models
                     }
                 default:
                     return (raw ?? "").Trim();
+            }
+        }
+
+        /// <summary>
+        /// 座位范围取值的语义规范化：与 IsSeatInRange/校验共用全角、空白、倒序与列表集合口径，
+        /// 用于语义签名/判重；可选奇偶范围不读取取值，统一为空串。
+        /// </summary>
+        private static string CanonicalSeatRangeValue(SeatRangeType range, string raw)
+        {
+            if (RuleInput.IsSeatRangeOptional(range)) return "";
+            string text = RuleInput.NormalizeRangeSyntax(raw);
+            if (text.Length == 0) return "";
+            switch (range)
+            {
+                case SeatRangeType.SingleSeat:
+                    {
+                        string[] parts = text.Split(',');
+                        if (parts.Length == 2 && RuleInput.TryParseInt(parts[0], out int row)
+                            && RuleInput.TryParseInt(parts[1], out int col) && row > 0 && col > 0)
+                            return row.ToString(CultureInfo.InvariantCulture) + ","
+                                + col.ToString(CultureInfo.InvariantCulture);
+                        return text.Replace(" ", "");
+                    }
+                case SeatRangeType.SingleRow:
+                case SeatRangeType.SingleColumn:
+                case SeatRangeType.FrontRows:
+                case SeatRangeType.BackRows:
+                case SeatRangeType.LeftColumns:
+                case SeatRangeType.RightColumns:
+                    if (RuleInput.TryParseInt(text, out int single) && single > 0)
+                        return single.ToString(CultureInfo.InvariantCulture);
+                    return text.Replace(" ", "");
+                case SeatRangeType.RowList:
+                case SeatRangeType.ColumnList:
+                    {
+                        List<int> values = [];
+                        foreach (string part in text.Split(','))
+                        {
+                            if (!RuleInput.TryParseInt(part, out int value) || value <= 0)
+                                return text.Replace(" ", "");
+                            values.Add(value);
+                        }
+                        if (values.Count == 0) return "";
+                        values.Sort();
+                        for (int i = values.Count - 2; i >= 0; i--)
+                            if (values[i] == values[i + 1]) values.RemoveAt(i + 1);
+                        return string.Join(",", values.ConvertAll(v => v.ToString(CultureInfo.InvariantCulture)));
+                    }
+                case SeatRangeType.AreaRange:
+                    {
+                        string[] halves = text.Split('-');
+                        if (halves.Length == 2)
+                        {
+                            string[] start = halves[0].Split(',');
+                            string[] end = halves[1].Split(',');
+                            if (start.Length == 2 && end.Length == 2
+                                && RuleInput.TryParseInt(start[0], out int sr)
+                                && RuleInput.TryParseInt(start[1], out int sc)
+                                && RuleInput.TryParseInt(end[0], out int er)
+                                && RuleInput.TryParseInt(end[1], out int ec)
+                                && sr > 0 && sc > 0 && er > 0 && ec > 0)
+                                return Math.Min(sr, er).ToString(CultureInfo.InvariantCulture) + ","
+                                    + Math.Min(sc, ec).ToString(CultureInfo.InvariantCulture) + "-"
+                                    + Math.Max(sr, er).ToString(CultureInfo.InvariantCulture) + ","
+                                    + Math.Max(sc, ec).ToString(CultureInfo.InvariantCulture);
+                        }
+                        return text.Replace(" ", "");
+                    }
+                default:
+                    return text.Replace(" ", "");
             }
         }
 

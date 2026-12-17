@@ -145,6 +145,7 @@ namespace ClassSeating.Services
         private const int GaMaximumSliceMs = 750;
         private const double LnsBudgetRatio = 0.20;
         private const int LnsLevelRoundAttempts = 8;
+        private const int PolishCycleEvaluationCap = 3000;
 
         public static int ResolveMaxSeconds(int balancedSeconds, SolveStrength strength)
         {
@@ -1163,10 +1164,11 @@ namespace ClassSeating.Services
 
         private bool IsHardCycleValid(Seat a, Seat b, Seat c)
         {
+            // 调用方移动方向：a 的学生 -> b，b 的学生 -> c，c 的学生 -> a（原实现误校验了相反方向）。
             return a != null && b != null && c != null
                 && a != b && b != c && a != c
-                && IsHardMoveValid(a.Student, c) && IsHardMoveValid(b.Student, a)
-                && IsHardMoveValid(c.Student, b);
+                && IsHardMoveValid(a.Student, b) && IsHardMoveValid(b.Student, c)
+                && IsHardMoveValid(c.Student, a);
         }
 
         private bool IsHardRotationValid(List<Seat> seats, int start, int end)
@@ -1753,19 +1755,7 @@ namespace ClassSeating.Services
                         if (CompareComponentwiseImprovement(_newViolations, _newDeviationSums, _newWorstDeviations,
                                 _curViolations, _curDeviationSums, _curWorstDeviations) < 0)
                         {
-                            Array.Copy(_newPenalties, _curPenalties, RuleEngine.PriorityLevelCount);
-                            Array.Copy(_newViolations, _curViolations, RuleEngine.PriorityLevelCount);
-                            Array.Copy(_newDeviationSums, _curDeviationSums, RuleEngine.PriorityLevelCount);
-                            Array.Copy(_newWorstDeviations, _curWorstDeviations, RuleEngine.PriorityLevelCount);
-                            if (CompareExactScore(_curViolations, _curDeviationSums, _curWorstDeviations,
-                                    _bestViolations, _bestDeviationSums, _bestWorstDeviations) < 0)
-                            {
-                                Array.Copy(_curPenalties, _bestPenalties, RuleEngine.PriorityLevelCount);
-                                Array.Copy(_curViolations, _bestViolations, RuleEngine.PriorityLevelCount);
-                                Array.Copy(_curDeviationSums, _bestDeviationSums, RuleEngine.PriorityLevelCount);
-                                Array.Copy(_curWorstDeviations, _bestWorstDeviations, RuleEngine.PriorityLevelCount);
-                                bestAssignment = SaveAssignment();
-                            }
+                            AcceptPolishMove(ref bestAssignment);
                             moved = true;
                             break;
                         }
@@ -1776,7 +1766,79 @@ namespace ClassSeating.Services
                     }
                     if (moved || evaluated >= maxEvaluations) break;
                 }
+
+                // 两两交换无改进时，再尝试三循环（含正反两个方向），
+                // 处理需要三方轮换才能同时改善多个同桌/排序指标的局部最优平台。
+                if (!moved && evaluated < maxEvaluations && movable.Count >= 3)
+                {
+                    int cycleCap = Math.Min(maxEvaluations, evaluated + PolishCycleEvaluationCap);
+                    int count = movable.Count;
+                    for (int i = 0; i < count && !moved && evaluated < cycleCap; i++)
+                    {
+                        for (int j = i + 1; j < count && !moved && evaluated < cycleCap; j++)
+                        {
+                            for (int k = j + 1; k < count && !moved && evaluated < cycleCap; k++)
+                            {
+                                Seat a = movable[i], b = movable[j], c = movable[k];
+                                if (TryPolishCycle(a, b, c, ref evaluated, cycleCap, ref bestAssignment))
+                                {
+                                    moved = true;
+                                    break;
+                                }
+                                if (evaluated >= cycleCap) break;
+                                if (TryPolishCycle(a, c, b, ref evaluated, cycleCap, ref bestAssignment))
+                                {
+                                    moved = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!moved) break;
+            }
+        }
+
+        private bool TryPolishCycle(Seat a, Seat b, Seat c, ref int evaluated, int maxEvaluations,
+            ref StudentSeatPair[] bestAssignment)
+        {
+            if (!IsHardCycleValid(a, b, c) || evaluated >= maxEvaluations) return false;
+            Student sa = a.Student, sb = b.Student, sc = c.Student;
+            // 循环方向与 IsHardCycleValid 一致：a 的学生 -> b，b 的学生 -> c，c 的学生 -> a。
+            a.Student = sc;
+            b.Student = sa;
+            c.Student = sb;
+            _ruleEngine.NotifySeatChange(a, b, c);
+            _ruleEngine.FastEvaluateByPriority(_newPenalties, _newViolations,
+                _newDeviationSums, _newWorstDeviations);
+            evaluated++;
+            if (CompareComponentwiseImprovement(_newViolations, _newDeviationSums, _newWorstDeviations,
+                    _curViolations, _curDeviationSums, _curWorstDeviations) < 0)
+            {
+                AcceptPolishMove(ref bestAssignment);
+                return true;
+            }
+            a.Student = sa;
+            b.Student = sb;
+            c.Student = sc;
+            _ruleEngine.NotifySeatChange(a, b, c);
+            return false;
+        }
+
+        private void AcceptPolishMove(ref StudentSeatPair[] bestAssignment)
+        {
+            Array.Copy(_newPenalties, _curPenalties, RuleEngine.PriorityLevelCount);
+            Array.Copy(_newViolations, _curViolations, RuleEngine.PriorityLevelCount);
+            Array.Copy(_newDeviationSums, _curDeviationSums, RuleEngine.PriorityLevelCount);
+            Array.Copy(_newWorstDeviations, _curWorstDeviations, RuleEngine.PriorityLevelCount);
+            if (CompareExactScore(_curViolations, _curDeviationSums, _curWorstDeviations,
+                    _bestViolations, _bestDeviationSums, _bestWorstDeviations) < 0)
+            {
+                Array.Copy(_curPenalties, _bestPenalties, RuleEngine.PriorityLevelCount);
+                Array.Copy(_curViolations, _bestViolations, RuleEngine.PriorityLevelCount);
+                Array.Copy(_curDeviationSums, _bestDeviationSums, RuleEngine.PriorityLevelCount);
+                Array.Copy(_curWorstDeviations, _bestWorstDeviations, RuleEngine.PriorityLevelCount);
+                bestAssignment = SaveAssignment();
             }
         }
 
