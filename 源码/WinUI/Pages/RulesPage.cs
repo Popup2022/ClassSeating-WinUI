@@ -2714,6 +2714,15 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
 
+            SeatingRule duplicate = FindSemanticDuplicateRule(rules, rule);
+            if (duplicate != null)
+            {
+                bool proceed = await DialogHelper.ConfirmAsync(DialogRoot, "重复规则",
+                    "规则“" + SafeSentence(rule) + "”与已有规则“" + SafeSentence(duplicate)
+                    + "”的判定条件完全相同，会同时满足或同时未满足并重复统计。仍要保存吗？");
+                if (!proceed) return;
+            }
+
             if (rule.IsComposite)
             {
                 // 清理失效与会形成环路的子规则，保证规则链始终是有向无环的
@@ -2839,6 +2848,36 @@ namespace ClassSeating.WinUI.Pages
             RefreshRules();
             SelectRuleInList(rule);
             LoadRuleToEditor(rule);
+        }
+
+        /// <summary>
+        /// 编辑器保存前按统一的语义签名检查重复规则，与预检/诊断口径一致：
+        /// 只比较启用且独立生效的非组合、非自定义备注规则，避免同一判定条件被无意重复统计。
+        /// </summary>
+        private static SeatingRule FindSemanticDuplicateRule(List<SeatingRule> rules, SeatingRule candidate)
+        {
+            if (rules == null || candidate == null || candidate.IsComposite
+                || RuleTree.IsCompositeType(candidate.RuleType) || candidate.TypeUnknown)
+                return null;
+            if (IsCustomNoteRule(candidate)) return null;
+            string signature = candidate.GetSemanticSignature();
+            foreach (SeatingRule existing in rules)
+            {
+                if (existing == null || existing.Id == candidate.Id || !existing.IsEnabled) continue;
+                if (existing.Usage == RuleUsage.SubRuleOnly) continue;
+                if (existing.IsComposite || RuleTree.IsCompositeType(existing.RuleType) || existing.TypeUnknown) continue;
+                if (RuleTree.GetParentGroups(rules, existing.Id).Count > 0) continue;
+                if (IsCustomNoteRule(existing)) continue;
+                if (existing.GetSemanticSignature() == signature) return existing;
+            }
+            return null;
+        }
+
+        private static bool IsCustomNoteRule(SeatingRule rule)
+        {
+            return rule != null && rule.GetEffectiveType() == RuleType.Custom
+                && (rule.StudentSelector != StudentSelectorType.ByCustom
+                    || string.IsNullOrWhiteSpace(rule.StudentSelectorValue));
         }
 
         /// <summary>

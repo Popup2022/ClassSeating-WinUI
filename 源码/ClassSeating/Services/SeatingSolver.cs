@@ -146,6 +146,7 @@ namespace ClassSeating.Services
         private const double LnsBudgetRatio = 0.20;
         private const int LnsLevelRoundAttempts = 8;
         private const int PolishCycleEvaluationCap = 3000;
+        private const int PolishChainEvaluationCap = 6000;
 
         public static int ResolveMaxSeconds(int balancedSeconds, SolveStrength strength)
         {
@@ -1767,7 +1768,20 @@ namespace ClassSeating.Services
                     if (moved || evaluated >= maxEvaluations) break;
                 }
 
-                // 两两交换无改进时，再尝试三循环（含正反两个方向），
+                // 两两交换无改进时，按 Low 层违规座位优先尝试“两张同桌之间重新分配学生”
+                // （两桌共 4 座的全部排列，覆盖双交换/四循环等单步交换无法表达的协同改善）。
+                if (!moved && evaluated < maxEvaluations && movable.Count >= 4)
+                {
+                    moved = TryPolishDeskPairPermutations(movable, ref evaluated, maxEvaluations, ref bestAssignment);
+                }
+                // 再尝试三张同桌的链式双交换（中间桌分别与另两桌各交换 1 人），
+                // 处理需要跨 3 张同桌协同调整才能在不劣化其它层的前提下减少 Low 偏差的情况。
+                if (!moved && evaluated < maxEvaluations && movable.Count >= 6)
+                {
+                    int chainCap = Math.Min(maxEvaluations, evaluated + PolishChainEvaluationCap);
+                    moved = TryPolishDeskChainSwaps(movable, ref evaluated, chainCap, ref bestAssignment);
+                }
+                // 两两交换、整桌重排和链式双交换都无改进时，再尝试三循环（含正反两个方向），
                 // 处理需要三方轮换才能同时改善多个同桌/排序指标的局部最优平台。
                 if (!moved && evaluated < maxEvaluations && movable.Count >= 3)
                 {
@@ -1797,6 +1811,186 @@ namespace ClassSeating.Services
                 }
                 if (!moved) break;
             }
+        }
+
+        private List<List<Seat>> CollectPolishDesks(List<Seat> movable)
+        {
+            HashSet<Seat> movableSet = [.. movable];
+            HashSet<Seat> used = [];
+            List<List<Seat>> desks = [];
+            foreach (Seat seat in movable)
+            {
+                if (!used.Add(seat)) continue;
+                List<Seat> group = [seat];
+                foreach (Seat deskmate in _classroom.GetDeskmateSeats(seat))
+                {
+                    if (deskmate != null && deskmate.IsActive && deskmate.Student != null
+                        && movableSet.Contains(deskmate) && used.Add(deskmate))
+                        group.Add(deskmate);
+                }
+                if (group.Count >= 2) desks.Add(group);
+            }
+            return desks;
+        }
+
+        private List<List<Seat>> CollectLowOffenderDesks(List<List<Seat>> desks)
+        {
+            HashSet<int> offenderKeys = CollectOffenderSeats(RuleEngine.PriorityLevelCount - 1);
+            List<List<Seat>> offenderDesks = [];
+            if (offenderKeys.Count == 0) return offenderDesks;
+            foreach (List<Seat> desk in desks)
+            {
+                foreach (Seat seat in desk)
+                {
+                    if (offenderKeys.Contains(seat.Row * 1000 + seat.Column))
+                    {
+                        offenderDesks.Add(desk);
+                        break;
+                    }
+                }
+            }
+            return offenderDesks;
+        }
+
+        private bool TryPolishDeskPairPermutations(List<Seat> movable, ref int evaluated,
+            int maxEvaluations, ref StudentSeatPair[] bestAssignment)
+        {
+            List<List<Seat>> desks = CollectPolishDesks(movable);
+            if (desks.Count < 2) return false;
+            // Low 层违规座位所在的同桌优先参与重排，再用剩余同桌补足扫描范围。
+            List<List<Seat>> offenderDesks = CollectLowOffenderDesks(desks);
+            List<List<Seat>> orderedDesks = [.. offenderDesks];
+            foreach (List<Seat> desk in desks)
+                if (!orderedDesks.Contains(desk)) orderedDesks.Add(desk);
+
+            int deskCount = orderedDesks.Count;
+            for (int i = 0; i < deskCount && evaluated < maxEvaluations; i++)
+            {
+                for (int j = i + 1; j < deskCount && evaluated < maxEvaluations; j++)
+                {
+                    List<Seat> seats = [.. orderedDesks[i], .. orderedDesks[j]];
+                    int count = seats.Count;
+                    if (count < 3 || count > 4) continue;
+                    Student[] original = new Student[count];
+                    for (int s = 0; s < count; s++) original[s] = seats[s].Student;
+
+                    int[] perm = new int[count];
+                    for (int s = 0; s < count; s++) perm[s] = s;
+                    if (TryPolishPermutations(seats, original, perm, 0, ref evaluated, maxEvaluations,
+                            ref bestAssignment))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private bool TryPolishDeskChainSwaps(List<Seat> movable, ref int evaluated,
+            int maxEvaluations, ref StudentSeatPair[] bestAssignment)
+        {
+            List<List<Seat>> desks = CollectLowOffenderDesks(CollectPolishDesks(movable));
+            if (desks.Count < 3) return false;
+            int deskCount = desks.Count;
+            for (int i = 0; i < deskCount && evaluated < maxEvaluations; i++)
+            {
+                for (int j = i + 1; j < deskCount && evaluated < maxEvaluations; j++)
+                {
+                    for (int k = j + 1; k < deskCount && evaluated < maxEvaluations; k++)
+                    {
+                        List<Seat>[] triple = [desks[i], desks[j], desks[k]];
+                        for (int shared = 0; shared < 3; shared++)
+                        {
+                            List<Seat> sharedDesk = triple[shared];
+                            List<Seat> otherA = triple[(shared + 1) % 3];
+                            List<Seat> otherB = triple[(shared + 2) % 3];
+                            for (int a = 0; a < sharedDesk.Count && evaluated < maxEvaluations; a++)
+                            {
+                                for (int b = 0; b < sharedDesk.Count && evaluated < maxEvaluations; b++)
+                                {
+                                    if (a == b) continue;
+                                    Seat s1 = sharedDesk[a], s2 = sharedDesk[b];
+                                    foreach (Seat o1 in otherA)
+                                    {
+                                        if (evaluated >= maxEvaluations) break;
+                                        foreach (Seat o2 in otherB)
+                                        {
+                                            if (evaluated >= maxEvaluations) break;
+                                            if (_hardAllowedSeats.Count > 0
+                                                && (!IsSeatAllowed(s1.Student, o1)
+                                                    || !IsSeatAllowed(o1.Student, s1)
+                                                    || !IsSeatAllowed(s2.Student, o2)
+                                                    || !IsSeatAllowed(o2.Student, s2)))
+                                                continue;
+                                            Student a1 = s1.Student, b1 = o1.Student;
+                                            Student a2 = s2.Student, b2 = o2.Student;
+                                            s1.Student = b1; o1.Student = a1;
+                                            s2.Student = b2; o2.Student = a2;
+                                            _ruleEngine.NotifySeatChange(new[] { s1, o1, s2, o2 });
+                                            _ruleEngine.FastEvaluateByPriority(_newPenalties, _newViolations,
+                                                _newDeviationSums, _newWorstDeviations);
+                                            evaluated++;
+                                            if (CompareComponentwiseImprovement(_newViolations, _newDeviationSums,
+                                                    _newWorstDeviations, _curViolations, _curDeviationSums,
+                                                    _curWorstDeviations) < 0)
+                                            {
+                                                AcceptPolishMove(ref bestAssignment);
+                                                return true;
+                                            }
+                                            s1.Student = a1; o1.Student = b1;
+                                            s2.Student = a2; o2.Student = b2;
+                                            _ruleEngine.NotifySeatChange(new[] { s1, o1, s2, o2 });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private bool TryPolishPermutations(List<Seat> seats, Student[] original, int[] perm, int position,
+            ref int evaluated, int maxEvaluations, ref StudentSeatPair[] bestAssignment)
+        {
+            if (evaluated >= maxEvaluations) return false;
+            int count = perm.Length;
+            if (position == count)
+            {
+                bool identity = true;
+                for (int s = 0; s < count; s++)
+                {
+                    if (perm[s] != s) { identity = false; break; }
+                }
+                if (identity) return false;
+                if (_hardAllowedSeats.Count > 0)
+                {
+                    for (int s = 0; s < count; s++)
+                        if (!IsSeatAllowed(original[perm[s]], seats[s])) return false;
+                }
+                for (int s = 0; s < count; s++) seats[s].Student = original[perm[s]];
+                _ruleEngine.NotifySeatChange(seats.ToArray());
+                _ruleEngine.FastEvaluateByPriority(_newPenalties, _newViolations,
+                    _newDeviationSums, _newWorstDeviations);
+                evaluated++;
+                if (CompareComponentwiseImprovement(_newViolations, _newDeviationSums, _newWorstDeviations,
+                        _curViolations, _curDeviationSums, _curWorstDeviations) < 0)
+                {
+                    AcceptPolishMove(ref bestAssignment);
+                    return true;
+                }
+                for (int s = 0; s < count; s++) seats[s].Student = original[s];
+                _ruleEngine.NotifySeatChange(seats.ToArray());
+                return false;
+            }
+            for (int i = position; i < count; i++)
+            {
+                (perm[position], perm[i]) = (perm[i], perm[position]);
+                if (TryPolishPermutations(seats, original, perm, position + 1, ref evaluated,
+                        maxEvaluations, ref bestAssignment))
+                    return true;
+                (perm[position], perm[i]) = (perm[i], perm[position]);
+            }
+            return false;
         }
 
         private bool TryPolishCycle(Seat a, Seat b, Seat c, ref int evaluated, int maxEvaluations,

@@ -6214,6 +6214,14 @@ internal static class Program
         Assert(RangeSig(SeatRangeType.RowList, "3, 1,３") == RangeSig(SeatRangeType.RowList, "1,3")
             && RangeSig(SeatRangeType.ColumnList, "４，２") == RangeSig(SeatRangeType.ColumnList, "2,4"),
             "多排/多列列表顺序/重复/全角未规范化进签名");
+        Assert(RangeSig(SeatRangeType.RowList, "3, x, 0, 3") == RangeSig(SeatRangeType.RowList, "3")
+            && RangeSig(SeatRangeType.ColumnList, "2, 0, 2") == RangeSig(SeatRangeType.ColumnList, "2"),
+            "多排/多列列表中的非法项未按实际匹配口径忽略");
+        Assert(RangeSig(SeatRangeType.RowList, "ｘ, y") == RangeSig(SeatRangeType.RowList, "x,y")
+            && RangeSig(SeatRangeType.RowList, "x,y") != RangeSig(SeatRangeType.RowList, "1")
+            && RangeSig(SeatRangeType.SingleSeat, "１,２,３") == RangeSig(SeatRangeType.SingleSeat, "1,2,3")
+            && RangeSig(SeatRangeType.SingleSeat, "1,2,3") != RangeSig(SeatRangeType.SingleSeat, "1,2"),
+            "座位范围解析失败回退路径未保持全角/空白规范化或误并入合法值");
         Assert(RangeSig(SeatRangeType.SingleSeat, "２ ， ３") == RangeSig(SeatRangeType.SingleSeat, "2,3"),
             "单个座位全角/空白未规范化进签名");
         Assert(RangeSig(SeatRangeType.AreaRange, "３，４－１，２") == RangeSig(SeatRangeType.AreaRange, "1,2-3,4")

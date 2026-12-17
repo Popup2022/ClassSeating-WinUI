@@ -559,11 +559,10 @@ namespace ClassSeating.Models
                         List<int> values = [];
                         foreach (string part in text.Split(','))
                         {
-                            if (!RuleInput.TryParseInt(part, out int value) || value <= 0)
-                                return text.Replace(" ", "");
-                            values.Add(value);
+                            if (RuleInput.TryParseInt(part, out int value) && value > 0)
+                                values.Add(value);
                         }
-                        if (values.Count == 0) return "";
+                        if (values.Count == 0) return text.Replace(" ", "");
                         values.Sort();
                         for (int i = values.Count - 2; i >= 0; i--)
                             if (values[i] == values[i + 1]) values.RemoveAt(i + 1);
