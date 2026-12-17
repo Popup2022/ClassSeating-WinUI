@@ -139,6 +139,8 @@ namespace ClassSeating.Services
             SolveStrength.Low => 0,
             _ => 7
         };
+        // 多场景固定种子诊断显示确定性核心的 LNS 改进均在前 120 次内出现，继续空转只增加评估与耗时。
+        private const int DeterministicLnsAttemptLimit = 120;
         private const int GaMinimumSliceMs = 120;
         private const int GaMaximumSliceMs = 750;
         private const double LnsBudgetRatio = 0.20;
@@ -657,7 +659,7 @@ namespace ClassSeating.Services
                 int lnsLegacyIterations = 0;
                 int lnsLegacyRestarts = 0;
                 RunLargeNeighborhoodSearch(sw, token, movableSeats, lnsEndDeadlineMs,
-                    TimeLimitSeconds > 0 && !deterministicCore ? int.MaxValue : 240, ref bestAssignment,
+                    TimeLimitSeconds > 0 && !deterministicCore ? int.MaxValue : DeterministicLnsAttemptLimit, ref bestAssignment,
                     ref lnsLegacyIterations, ref lnsLegacyRestarts);
                 if (lnsEndDeadlineMs != long.MaxValue && sw.ElapsedMilliseconds >= lnsEndDeadlineMs)
                     reachedStageDeadline = true;

@@ -7020,7 +7020,7 @@ internal static class Program
             + first.StopReason + "/" + second.StopReason);
         Assert(first.StopReason == second.StopReason && firstLayout == secondLayout,
             "强档小规模确定性实例固定种子结果不一致");
-        Assert(first.LnsAttempts <= 240 && second.LnsAttempts <= 240,
+        Assert(first.LnsAttempts <= 120 && second.LnsAttempts <= 120,
             "确定性LNS尝试次数超过固定上限：" + first.LnsAttempts + "/" + second.LnsAttempts);
     }
 
@@ -9251,23 +9251,27 @@ internal static class Program
         BenchmarkMetrics tightSecond = SeatingBenchmark.RunTightOverlapScenario();
         Assert(tightFirst.DeterministicKey == tightSecond.DeterministicKey,
             "固定基准在相同种子与随机度下算法指标不一致");
-        Assert(tightFirst.IsSuccess && tightFirst.LnsAttempts == 240,
+        Assert(tightFirst.IsSuccess && tightFirst.LnsAttempts == 120,
             "固定基准未执行预期的完整 High LNS 尝试");
         Assert(tightFirst.LayoutHash == "9714EDD6CE240E26",
             "tight-overlap-16 基准指纹漂移：" + tightFirst.LayoutHash);
+        Assert(tightFirst.Evaluations == 10503,
+            "tight-overlap-16 评估次数偏离锁定值：" + tightFirst.Evaluations);
         Assert(tightFirst.LnsBacktrackSearches > 0 && tightFirst.LnsRepairMoves > 0,
             "紧域固定基准未覆盖 LNS 轻量回溯修复");
-        Assert(tightFirst.LnsRebuildCompleted >= 230,
+        Assert(tightFirst.LnsRebuildCompleted >= 115,
             "紧域固定基准重建完成率异常偏低：" + tightFirst.LnsRebuildCompleted + "/" + tightFirst.LnsAttempts);
 
         BenchmarkMetrics fixedFirst = SeatingBenchmark.RunFixedScenario();
         BenchmarkMetrics fixedSecond = SeatingBenchmark.RunFixedScenario();
         Assert(fixedFirst.DeterministicKey == fixedSecond.DeterministicKey,
             "fixed-high-30 在相同种子与随机度下算法指标不一致");
-        Assert(fixedFirst.IsSuccess && fixedFirst.LnsAttempts == 240,
+        Assert(fixedFirst.IsSuccess && fixedFirst.LnsAttempts == 120,
             "fixed-high-30 未执行预期的完整 High LNS 尝试");
         Assert(fixedFirst.LayoutHash == "C9FA29EBF869B696",
             "fixed-high-30 基准指纹漂移：" + fixedFirst.LayoutHash);
+        Assert(fixedFirst.Evaluations == 15464,
+            "fixed-high-30 评估次数偏离锁定值：" + fixedFirst.Evaluations);
         Assert(fixedFirst.BestObjective[RulePriority.Low].UnmetCount <= 1
             && fixedFirst.BestObjective[RulePriority.Low].DeviationSum <= 0.2 + 1e-9,
             "fixed-high-30 低优先级层质量未达到优化后水平：未满足="
