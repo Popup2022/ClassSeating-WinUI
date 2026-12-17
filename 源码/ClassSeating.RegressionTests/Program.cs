@@ -121,6 +121,9 @@ internal static class Program
             Test("旧连续后排规则迁移为座位范围规则", LegacyConsecutiveRulesMigrateToSeatRange),
             Test("旧反向别名规范为正向加禁止出现", LegacyAliasesNormalizeToPositivePolarity),
             Test("规则子预设与连续坐角映射", RuleSubPresetsNormalizeContinuousSpecials),
+            Test("前后排规则折叠为座位范围并统一偏差", LegacyFrontBackFoldUnifiesEvaluation),
+            Test("距离规则正反动作归一化与子预设", DistanceLegacyAliasesNormalizeAndSubPresets),
+            Test("历史边角旧动作隐藏但兼容读取", HistoryEdgeCornerHiddenButCompatible),
             Test("硬且固定锁死而硬或不锁死", HardAndFixedPositionLocksButHardOrDoesNot),
             Test("增量评价随机交换三循环旋转一致", IncrementalEvaluationMatchesFullAfterRandomMoves),
             Test("组合历史快照增量一致与异常回退", CompositeHistoryIncrementalAndFallback),
@@ -2396,14 +2399,36 @@ internal static class Program
             .Select(i => i.Type).ToList();
         foreach (RuleType required in new[]
         {
-            RuleType.FixedPosition, RuleType.MustInSeatRange,
-            RuleType.MustBeFrontRow, RuleType.MustBeBackRow, RuleType.Custom
+            RuleType.FixedPosition, RuleType.MustInSeatRange, RuleType.Custom
         })
         {
             Assert(seatTypes.Contains(required), "座位位置分类缺少正向动作：" + required);
         }
         Assert(!seatTypes.Contains(RuleType.NotInSeatRange)
             && !seatTypes.Contains(RuleType.NotFixedPosition), "座位位置分类重复显示反向别名");
+        Assert(!seatTypes.Contains(RuleType.MustBeFrontRow)
+            && !seatTypes.Contains(RuleType.MustBeBackRow),
+            "前后排特例已折叠为座位范围子预设，不应再作为顶级动作显示");
+        Assert(RuleCatalog.Get(RuleType.MustBeFrontRow) != null
+            && RuleCatalog.Get(RuleType.MustBeBackRow) != null,
+            "旧前后排规则类型条目应保留用于读取兼容");
+        Assert(RuleCatalog.IsLegacySpecialType(RuleType.MustBeFrontRow)
+            && RuleCatalog.IsLegacySpecialType(RuleType.MustBeBackRow)
+            && RuleCatalog.IsLegacySpecialType(RuleType.SameEdgeAsPrev)
+            && RuleCatalog.IsLegacySpecialType(RuleType.SameCornerAsPrev),
+            "历史特例类型标记不完整");
+        List<RuleType> historyTypes = RuleCatalog.ByCategory(RuleCatalog.CatHistory)
+            .Select(i => i.Type).ToList();
+        Assert(!historyTypes.Contains(RuleType.SameEdgeAsPrev)
+            && !historyTypes.Contains(RuleType.SameCornerAsPrev)
+            && !historyTypes.Contains(RuleType.NotSameEdgeAsPrev)
+            && !historyTypes.Contains(RuleType.NotSameCornerAsPrev),
+            "历史边角旧动作不应再作为顶级动作显示");
+        Assert(RuleCatalog.Get(RuleType.SameEdgeAsPrev) != null
+            && RuleCatalog.Get(RuleType.SameCornerAsPrev) != null
+            && RuleCatalog.Get(RuleType.NotSameEdgeAsPrev) != null
+            && RuleCatalog.Get(RuleType.NotSameCornerAsPrev) != null,
+            "历史边角旧类型条目应保留用于读取兼容");
         Assert(!RuleCatalog.IsNegativeOnlyType(RuleType.Custom), "自定义规则被误判为反向别名");
 
         foreach (RuleTypeInfo info in RuleCatalog.All)
@@ -3345,18 +3370,29 @@ internal static class Program
     {
         RulePreset preset = RulePresets.All().Find(p => p.Name == "区域轮换");
         Assert(preset != null, "缺少区域轮换预设");
-        SeatingRule area = preset.Rules.Find(r => r.RuleType == RuleType.NotSameAreaAsPrev);
+        SeatingRule area = preset.Rules.Find(r => r.RuleType == RuleType.SameAreaAsPrev
+            && r.Polarity == RulePolarity.Negative);
         Assert(area != null, "区域轮换预设缺少历史区域规则");
+        Assert(area.GetEffectiveType() == RuleType.NotSameAreaAsPrev,
+            "区域轮换预设的区域规则应按规范正反方向表达禁止语义");
         Assert(area.GetParamInt(SeatingRule.ParamKeys.Distance, 0) == 3,
             "区域轮换预设应包含区域半径 Distance=3 的历史区域规则");
         Assert(area.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2,
             "区域轮换预设的区域规则应对比最近 2 轮");
-        SeatingRule edge = preset.Rules.Find(r => r.RuleType == RuleType.NotSameEdgeAsPrev);
-        Assert(edge != null && edge.GetParamString(SeatingRule.ParamKeys.Edges, "") == "四条边",
+        SeatingRule edge = preset.Rules.Find(r => r.RuleType == RuleType.SameEdgeAsPrev
+            && r.Polarity == RulePolarity.Negative);
+        Assert(edge != null && edge.GetEffectiveType() == RuleType.NotSameEdgeAsPrev
+            && edge.GetParamString(SeatingRule.ParamKeys.Edges, "") == "四条边",
             "区域轮换预设应包含四条边的连续坐边规则");
         SeatingRule rowComp = preset.Rules.Find(r => r.RuleType == RuleType.RowCompensation);
         Assert(rowComp != null && rowComp.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 3,
             "区域轮换预设的后排补偿应统计最近 3 轮");
+        RulePreset vision = RulePresets.All().Find(p => p.Name == "视力保护");
+        SeatingRule visionFront = vision?.Rules.Find(r => r.Name == "视力较弱坐前两排");
+        Assert(visionFront != null && visionFront.RuleType == RuleType.MustInSeatRange
+            && visionFront.SeatRange == SeatRangeType.FrontRows
+            && visionFront.SeatRangeValue == "2",
+            "视力保护预设应使用通用座位范围动作（前2排）");
     }
 
     private static void DisciplinePresetUsesUnifiedConsecutiveRule()
@@ -3503,14 +3539,46 @@ internal static class Program
                 "旧别名基线语义异常：" + alias);
 
             RuleDefaults.Apply(legacy);
-            Assert(legacy.RuleType == positive.Type && legacy.Polarity == RulePolarity.Negative,
-                "旧反向别名未规范为正向动作 + 禁止出现：" + alias);
-            Assert(legacy.GetEffectiveType() == effectiveBefore,
-                "规范化改变了实际生效类型：" + alias);
-            Assert(legacy.GetDisplayType() == displayBefore && legacy.IsNegativeDirection,
-                "规范化改变了展示动作或方向：" + alias);
-            Assert(legacy.GetSemanticSignature() == signatureBefore,
-                "规范化改变了规则语义签名：" + alias);
+            bool foldsFrontBack = positive.Type == RuleType.MustBeFrontRow
+                || positive.Type == RuleType.MustBeBackRow;
+            if (foldsFrontBack)
+            {
+                SeatRangeType expectedRange = positive.Type == RuleType.MustBeFrontRow
+                    ? SeatRangeType.FrontRows : SeatRangeType.BackRows;
+                Assert(legacy.RuleType == RuleType.MustInSeatRange
+                    && legacy.Polarity == RulePolarity.Negative,
+                    "旧前后排别名应折叠为座位范围 + 禁止出现：" + alias);
+                Assert(legacy.SeatRange == expectedRange && legacy.SeatRangeValue == "2"
+                    && !legacy.HasParam(SeatingRule.ParamKeys.N),
+                    "旧前后排别名折叠后座位范围或参数残留异常：" + alias);
+                Assert(legacy.GetEffectiveType() == RuleType.NotInSeatRange
+                    && legacy.GetDisplayType() == RuleType.MustInSeatRange
+                    && legacy.IsNegativeDirection,
+                    "旧前后排别名折叠后的有效类型/显示/方向异常：" + alias);
+                var canonical = new SeatingRule(RuleType.MustInSeatRange, "旧别名规则")
+                {
+                    Polarity = RulePolarity.Negative,
+                    StudentSelector = StudentSelectorType.Individual,
+                    StudentIds = ["a"],
+                    HistoryCompareCount = 2,
+                    SeatRange = expectedRange,
+                    SeatRangeValue = "2"
+                };
+                canonical.ApplyCatalogDefaults();
+                Assert(legacy.GetSemanticSignature() == canonical.GetSemanticSignature(),
+                    "旧前后排别名折叠后应与通用座位范围规则语义签名一致：" + alias);
+            }
+            else
+            {
+                Assert(legacy.RuleType == positive.Type && legacy.Polarity == RulePolarity.Negative,
+                    "旧反向别名未规范为正向动作 + 禁止出现：" + alias);
+                Assert(legacy.GetEffectiveType() == effectiveBefore,
+                    "规范化改变了实际生效类型：" + alias);
+                Assert(legacy.GetDisplayType() == displayBefore && legacy.IsNegativeDirection,
+                    "规范化改变了展示动作或方向：" + alias);
+                Assert(legacy.GetSemanticSignature() == signatureBefore,
+                    "规范化改变了规则语义签名：" + alias);
+            }
             checkedAliases++;
         }
         Assert(checkedAliases >= 15, "反向别名覆盖数量不足：" + checkedAliases);
@@ -3544,7 +3612,7 @@ internal static class Program
             "RuleCatalog.UsesSeatRange 口径异常");
 
         IReadOnlyList<RuleSubPreset> presets = RuleSubPresetCatalog.All;
-        Assert(presets.Count >= 6, "规则子预设数量不足：" + presets.Count);
+        Assert(presets.Count >= 13, "规则子预设数量不足：" + presets.Count);
         HashSet<string> ids = new(StringComparer.Ordinal);
         foreach (RuleSubPreset preset in presets)
         {
@@ -3553,8 +3621,12 @@ internal static class Program
                 "规则子预设引用了不存在的规则类型：" + preset.Id);
             Assert(!RuleCatalog.IsNegativeOnlyType(preset.TargetType),
                 "规则子预设目标不能是隐藏的反向别名：" + preset.Id);
-            Assert(preset.ParentType == RuleType.NotConsecutiveInSeatRange,
-                "首批子预设应挂在通用的座位范围连续规则下：" + preset.Id);
+            bool knownParent = preset.ParentType == RuleType.NotConsecutiveInSeatRange
+                || preset.ParentType == RuleType.MustInSeatRange
+                || preset.ParentType == RuleType.DistanceLessThan
+                || preset.ParentType == RuleType.DistanceGreaterThan;
+            Assert(knownParent,
+                "规则子预设应挂在通用座位范围/距离规则下：" + preset.Id);
 
             SeatingRule built = preset.CreateRule();
             Assert(built.RuleType == preset.TargetType && built.Polarity == preset.Polarity,
@@ -3631,6 +3703,389 @@ internal static class Program
             && draft.GetParamString(SeatingRule.ParamKeys.Corners, "") == "四角"
             && draft.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2,
             "子预设应用到草稿后动作/方向/参数不正确");
+    }
+
+    /// <summary>
+    /// 旧“坐前/后N排、不能坐前/后N排”加载时折叠为 MustInSeatRange（+ 正反方向），
+    /// 评价结果与偏差同通用座位范围规则完全一致；旧 .seat 往返不再写回特例类型。
+    /// </summary>
+    private static void LegacyFrontBackFoldUnifiesEvaluation()
+    {
+        (RuleType Legacy, bool Front, bool Negative)[] cases =
+        [
+            (RuleType.MustBeFrontRow, true, false),
+            (RuleType.MustBeBackRow, false, false),
+            (RuleType.NotInFrontRows, true, true),
+            (RuleType.NotInBackRows, false, true)
+        ];
+        var room = new Classroom(4, 3);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        List<Student> students = [a, b];
+        foreach ((RuleType legacyType, bool front, bool negative) in cases)
+        {
+            SeatingRule legacy = new(legacyType, "旧规则")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Polarity = RulePolarity.Positive
+            };
+            legacy.SetParam(SeatingRule.ParamKeys.N, "2");
+            SeatingRule migrated = new(legacyType, "旧规则")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Polarity = RulePolarity.Positive
+            };
+            migrated.SetParam(SeatingRule.ParamKeys.N, "2");
+            RuleDefaults.Apply(migrated);
+            SeatRangeType expectedRange = front ? SeatRangeType.FrontRows : SeatRangeType.BackRows;
+            RulePolarity expectedPolarity = negative ? RulePolarity.Negative : RulePolarity.Positive;
+            Assert(migrated.RuleType == RuleType.MustInSeatRange
+                && migrated.Polarity == expectedPolarity
+                && migrated.SeatRange == expectedRange
+                && migrated.SeatRangeValue == "2"
+                && !migrated.HasParam(SeatingRule.ParamKeys.N),
+                "旧前后排规则未折叠为通用座位范围：" + legacyType);
+
+            var canonical = new SeatingRule(RuleType.MustInSeatRange, "通用规则")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Polarity = expectedPolarity,
+                SeatRange = expectedRange,
+                SeatRangeValue = "2"
+            };
+            Assert(migrated.GetSemanticSignature() == canonical.GetSemanticSignature(),
+                "折叠后的语义签名应与通用座位范围一致：" + legacyType);
+            Assert(migrated.GetEffectiveType() == canonical.GetEffectiveType(),
+                "折叠后的有效类型应与通用座位范围一致：" + legacyType);
+
+            var engine = new RuleEngine(room, students, [legacy, migrated, canonical]);
+            int[] layouts = [0, 1, 2, 3];
+            foreach (int row in layouts)
+            {
+                room.Seats[0, 0].Student = null;
+                room.Seats[1, 0].Student = null;
+                room.Seats[2, 0].Student = null;
+                room.Seats[3, 0].Student = null;
+                room.Seats[row, 0].Student = a;
+                room.Seats[3 - row, 1].Student = b;
+                engine.InvalidateCache();
+                RuleAnalysis legacyResult = engine.AnalyzeRule(legacy);
+                RuleAnalysis migratedResult = engine.AnalyzeRule(migrated);
+                RuleAnalysis canonicalResult = engine.AnalyzeRule(canonical);
+                Assert(legacyResult.IsSatisfied == migratedResult.IsSatisfied
+                    && migratedResult.IsSatisfied == canonicalResult.IsSatisfied,
+                    "前后排折叠改变了满足判定：" + legacyType + " row=" + row);
+                Assert(Math.Abs(legacyResult.Deviation - migratedResult.Deviation) < 1e-12
+                    && Math.Abs(migratedResult.Deviation - canonicalResult.Deviation) < 1e-12,
+                    "前后排折叠未统一偏差口径：" + legacyType + " row=" + row);
+            }
+        }
+
+        // 四个前后排子预设均挂在 MustInSeatRange 下，并等价于旧专用规则语义。
+        RuleSubPreset frontPreset = RuleSubPresetCatalog.Find("front-rows");
+        RuleSubPreset backPreset = RuleSubPresetCatalog.Find("back-rows");
+        RuleSubPreset notFrontPreset = RuleSubPresetCatalog.Find("not-front-rows");
+        RuleSubPreset notBackPreset = RuleSubPresetCatalog.Find("not-back-rows");
+        Assert(frontPreset != null && backPreset != null && notFrontPreset != null && notBackPreset != null
+            && frontPreset.ParentType == RuleType.MustInSeatRange
+            && backPreset.ParentType == RuleType.MustInSeatRange
+            && notFrontPreset.ParentType == RuleType.MustInSeatRange
+            && notBackPreset.ParentType == RuleType.MustInSeatRange,
+            "缺少前后排通用座位范围子预设");
+        Assert(notFrontPreset.Polarity == RulePolarity.Negative
+            && notFrontPreset.SeatRange == SeatRangeType.FrontRows
+            && notBackPreset.Polarity == RulePolarity.Negative
+            && notBackPreset.SeatRange == SeatRangeType.BackRows,
+            "禁止前后排子预设方向或范围错误");
+        foreach ((RuleSubPreset preset, RuleType legacyType) in new[]
+        {
+            (frontPreset, RuleType.MustBeFrontRow),
+            (backPreset, RuleType.MustBeBackRow),
+            (notFrontPreset, RuleType.NotInFrontRows),
+            (notBackPreset, RuleType.NotInBackRows)
+        })
+        {
+            SeatingRule oldRule = new(legacyType, "旧规则")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Polarity = RulePolarity.Positive
+            };
+            oldRule.SetParam(SeatingRule.ParamKeys.N, "2");
+            RuleDefaults.Apply(oldRule);
+            Assert(preset.CreateRule().GetSemanticSignature() == oldRule.GetSemanticSignature(),
+                "前后排子预设应与旧规则折叠后语义一致：" + preset.Id);
+        }
+
+        // 旧版双重反向（别名 + 禁止出现）仍迁移为正向座位范围。
+        var doubleLegacy = new SeatingRule(RuleType.NotInBackRows, "旧双重反向")
+        {
+            Polarity = RulePolarity.Negative,
+            StudentSelector = StudentSelectorType.All
+        };
+        doubleLegacy.SetParam(SeatingRule.ParamKeys.N, "2");
+        RuleDefaults.Apply(doubleLegacy);
+        Assert(doubleLegacy.RuleType == RuleType.MustInSeatRange
+            && doubleLegacy.Polarity == RulePolarity.Positive
+            && doubleLegacy.SeatRange == SeatRangeType.BackRows
+            && doubleLegacy.SeatRangeValue == "2",
+            "旧双重反向前后排规则迁移异常");
+
+        string path = TempFile("legacy-front-back.seat");
+        WriteLegacyRuleFile(path,
+            "Rule=Id=f|Type=MustBeFrontRow|Name=前2|Priority=Medium|Selector=All|Params=N=2|Description=",
+            "Rule=Id=nf|Type=NotInFrontRows|Name=不前1|Priority=Medium|Selector=All|Params=N=1|Description=");
+        ClassGroup loaded = ClassFileService.Load(path);
+        SeatingRule f = loaded.Rules.Find(rule => rule.Id == "f");
+        SeatingRule nf = loaded.Rules.Find(rule => rule.Id == "nf");
+        Assert(f != null && f.RuleType == RuleType.MustInSeatRange
+            && f.Polarity == RulePolarity.Positive
+            && f.SeatRange == SeatRangeType.FrontRows && f.SeatRangeValue == "2",
+            "旧 .seat 的前排规则未折叠为通用座位范围");
+        Assert(nf != null && nf.RuleType == RuleType.MustInSeatRange
+            && nf.Polarity == RulePolarity.Negative
+            && nf.GetEffectiveType() == RuleType.NotInSeatRange
+            && nf.SeatRange == SeatRangeType.FrontRows && nf.SeatRangeValue == "1",
+            "旧 .seat 的禁止前排规则未折叠为通用座位范围 + 禁止出现");
+        string roundTrip = TempFile("legacy-front-back-roundtrip.seat");
+        ClassFileService.Save(loaded, roundTrip);
+        string savedText = File.ReadAllText(roundTrip);
+        Assert(savedText.Contains("Type=MustInSeatRange")
+            && !savedText.Contains("Type=MustBeFrontRow")
+            && !savedText.Contains("Type=NotInFrontRows"),
+            "旧前后排规则保存后仍写回特例类型");
+        ClassGroup reloaded = ClassFileService.Load(roundTrip);
+        Assert(reloaded.Rules.Count == 2
+            && reloaded.Rules.TrueForAll(rule => rule.RuleType == RuleType.MustInSeatRange
+                && !rule.HasParam(SeatingRule.ParamKeys.N)),
+            "前后排折叠保存/重载不幂等");
+    }
+
+    /// <summary>
+    /// 距离类统一为“正向小于/大于 + 禁止出现”表达“至少/至多”，
+    /// 旧反向别名加载规范化、评价/偏差一致，并提供同义子预设。
+    /// </summary>
+    private static void DistanceLegacyAliasesNormalizeAndSubPresets()
+    {
+        List<RuleType> pairTypes = RuleCatalog.ByCategory(RuleCatalog.CatPair)
+            .Select(info => info.Type).ToList();
+        Assert(pairTypes.Contains(RuleType.DistanceLessThan)
+            && pairTypes.Contains(RuleType.DistanceGreaterThan)
+            && !pairTypes.Contains(RuleType.DistanceAtLeast)
+            && !pairTypes.Contains(RuleType.DistanceAtMost),
+            "两人关系分类应只显示距离正向上限/下限动作");
+
+        RuleSubPreset atLeastPreset = RuleSubPresetCatalog.Find("distance-at-least");
+        RuleSubPreset atMostPreset = RuleSubPresetCatalog.Find("distance-at-most");
+        Assert(atLeastPreset != null && atLeastPreset.ParentType == RuleType.DistanceLessThan
+            && atLeastPreset.Polarity == RulePolarity.Negative
+            && atMostPreset != null && atMostPreset.ParentType == RuleType.DistanceGreaterThan
+            && atMostPreset.Polarity == RulePolarity.Negative,
+            "距离反向子预设定义异常");
+
+        SeatingRule canonicalAtLeast = new(RuleType.DistanceLessThan, "至少2")
+        {
+            Polarity = RulePolarity.Negative,
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        canonicalAtLeast.SetParam(SeatingRule.ParamKeys.Distance, "2");
+        SeatingRule canonicalAtMost = new(RuleType.DistanceGreaterThan, "至多2")
+        {
+            Polarity = RulePolarity.Negative,
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        canonicalAtMost.SetParam(SeatingRule.ParamKeys.Distance, "2");
+
+        SeatingRule legacyAtLeast = new(RuleType.DistanceAtLeast, "至少2")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        legacyAtLeast.SetParam(SeatingRule.ParamKeys.Distance, "2");
+        RuleType atLeastEffectiveBefore = legacyAtLeast.GetEffectiveType();
+        bool atLeastNegativeBefore = legacyAtLeast.IsNegativeDirection;
+        RuleDefaults.Apply(legacyAtLeast);
+        Assert(atLeastEffectiveBefore == RuleType.DistanceAtLeast && atLeastNegativeBefore,
+            "旧“距离至少”别名基线语义异常");
+        Assert(legacyAtLeast.RuleType == RuleType.DistanceLessThan
+            && legacyAtLeast.Polarity == RulePolarity.Negative
+            && legacyAtLeast.GetEffectiveType() == RuleType.DistanceAtLeast
+            && legacyAtLeast.GetDisplayType() == RuleType.DistanceLessThan
+            && legacyAtLeast.GetSemanticSignature() == canonicalAtLeast.GetSemanticSignature(),
+            "旧“距离至少”未规范为“距离小于 + 禁止出现”");
+
+        SeatingRule legacyAtMost = new(RuleType.DistanceAtMost, "至多2")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        legacyAtMost.SetParam(SeatingRule.ParamKeys.Distance, "2");
+        RuleDefaults.Apply(legacyAtMost);
+        Assert(legacyAtMost.RuleType == RuleType.DistanceGreaterThan
+            && legacyAtMost.Polarity == RulePolarity.Negative
+            && legacyAtMost.GetEffectiveType() == RuleType.DistanceAtMost
+            && legacyAtMost.GetDisplayType() == RuleType.DistanceGreaterThan
+            && legacyAtMost.GetSemanticSignature() == canonicalAtMost.GetSemanticSignature(),
+            "旧“距离至多”未规范为“距离大于 + 禁止出现”");
+
+        // 旧双重反向（别名 + 禁止出现）迁移回正向动作。
+        var doubleLegacy = new SeatingRule(RuleType.DistanceAtLeast, "旧双重距离")
+        {
+            Polarity = RulePolarity.Negative,
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"]
+        };
+        doubleLegacy.SetParam(SeatingRule.ParamKeys.Distance, "2");
+        RuleDefaults.Apply(doubleLegacy);
+        Assert(doubleLegacy.RuleType == RuleType.DistanceLessThan
+            && doubleLegacy.Polarity == RulePolarity.Positive
+            && doubleLegacy.GetEffectiveType() == RuleType.DistanceLessThan,
+            "旧双重反向距离规则迁移异常");
+
+        SeatingRule presetLeastRule = atLeastPreset.CreateRule();
+        SeatingRule presetMostRule = atMostPreset.CreateRule();
+        presetLeastRule.StudentSelector = StudentSelectorType.Individual;
+        presetLeastRule.StudentIds = ["a", "b"];
+        presetLeastRule.SetParam(SeatingRule.ParamKeys.Distance, "2");
+        presetMostRule.StudentSelector = StudentSelectorType.Individual;
+        presetMostRule.StudentIds = ["a", "b"];
+        presetMostRule.SetParam(SeatingRule.ParamKeys.Distance, "2");
+        Assert(presetLeastRule.GetSemanticSignature() == canonicalAtLeast.GetSemanticSignature()
+            && presetMostRule.GetSemanticSignature() == canonicalAtMost.GetSemanticSignature(),
+            "距离子预设应与规范正反规则语义一致");
+
+        // 评价与偏差一致：旧别名直用、规范化规则、子预设规则在边界各距离上同判定同偏差。
+        var room = new Classroom(1, 4);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        List<Student> students = [a, b];
+        var presetLeast = presetLeastRule;
+        var presetMost = presetMostRule;
+        room.Seats[0, 0].Student = a;
+        var engine = new RuleEngine(room, students, [legacyAtLeast, presetLeast, legacyAtMost, presetMost]);
+        for (int col = 1; col < 4; col++)
+        {
+            room.Seats[0, 1].Student = null;
+            room.Seats[0, 2].Student = null;
+            room.Seats[0, 3].Student = null;
+            room.Seats[0, col].Student = b;
+            engine.InvalidateCache();
+            RuleAnalysis leastLegacy = engine.AnalyzeRule(legacyAtLeast);
+            RuleAnalysis leastPreset = engine.AnalyzeRule(presetLeast);
+            Assert(leastLegacy.IsSatisfied == leastPreset.IsSatisfied
+                && Math.Abs(leastLegacy.Deviation - leastPreset.Deviation) < 1e-12,
+                "距离至少别名与子预设评价/偏差不一致 col=" + col);
+            RuleAnalysis mostLegacy = engine.AnalyzeRule(legacyAtMost);
+            RuleAnalysis mostPreset = engine.AnalyzeRule(presetMost);
+            Assert(mostLegacy.IsSatisfied == mostPreset.IsSatisfied
+                && Math.Abs(mostLegacy.Deviation - mostPreset.Deviation) < 1e-12,
+                "距离至多别名与子预设评价/偏差不一致 col=" + col);
+        }
+
+        string path = TempFile("legacy-distance-alias.seat");
+        WriteLegacyRuleFile(path,
+            "Rule=Id=least|Type=DistanceAtLeast|Name=至少2|Priority=Medium|Selector=Individual|Students=a,b|Params=Distance=2|Description=",
+            "Rule=Id=most|Type=DistanceAtMost|Name=至多2|Priority=Medium|Selector=Individual|Students=a,b|Params=Distance=2|Description=");
+        ClassGroup loaded = ClassFileService.Load(path);
+        SeatingRule least = loaded.Rules.Find(rule => rule.Id == "least");
+        SeatingRule most = loaded.Rules.Find(rule => rule.Id == "most");
+        Assert(least != null && least.RuleType == RuleType.DistanceLessThan
+            && least.Polarity == RulePolarity.Negative
+            && most != null && most.RuleType == RuleType.DistanceGreaterThan
+            && most.Polarity == RulePolarity.Negative,
+            "旧 .seat 的距离别名未规范为正向动作 + 禁止出现");
+        string roundTrip = TempFile("legacy-distance-alias-roundtrip.seat");
+        ClassFileService.Save(loaded, roundTrip);
+        string savedText = File.ReadAllText(roundTrip);
+        Assert(!savedText.Contains("Type=DistanceAtLeast")
+            && !savedText.Contains("Type=DistanceAtMost"),
+            "距离旧别名保存后仍写回别名类型");
+        ClassGroup reloaded = ClassFileService.Load(roundTrip);
+        Assert(reloaded.Rules.Count == 2
+            && reloaded.Rules.TrueForAll(rule => rule.RuleType == RuleType.DistanceLessThan
+                || rule.RuleType == RuleType.DistanceGreaterThan),
+            "距离规范化保存/重载不幂等");
+    }
+
+    /// <summary>
+    /// 历史边角旧动作（正向与旧别名）从顶级动作列表隐藏，仅通过连续范围子预设进入；
+    /// 旧 .seat 仍可读取并迁移为规范“正向 + 禁止出现”。
+    /// </summary>
+    private static void HistoryEdgeCornerHiddenButCompatible()
+    {
+        foreach (RuleType type in new[]
+        {
+            RuleType.SameEdgeAsPrev, RuleType.SameCornerAsPrev,
+            RuleType.NotSameEdgeAsPrev, RuleType.NotSameCornerAsPrev
+        })
+        {
+            Assert(RuleCatalog.Get(type) != null, "历史边角旧类型目录条目被删除：" + type);
+            Assert(!RuleCatalog.ByCategory(null).Exists(info => info.Type == type)
+                && !RuleCatalog.ByCategory(RuleCatalog.CatHistory).Exists(info => info.Type == type),
+                "历史边角旧动作仍出现在顶级动作列表：" + type);
+        }
+        Assert(RuleCatalog.IsLegacySpecialType(RuleType.SameEdgeAsPrev)
+            && RuleCatalog.IsLegacySpecialType(RuleType.SameCornerAsPrev)
+            && !RuleCatalog.IsLegacySpecialType(RuleType.SameSeatAsPrev),
+            "历史边角特殊类型标记异常");
+
+        string path = TempFile("legacy-history-special.seat");
+        WriteLegacyRuleFile(path,
+            "Rule=Id=edge|Type=SameEdgeAsPrev|Name=同边|Priority=Low|Selector=All|Params=Count=1;Edges=四条边;All=True|Description=",
+            "Rule=Id=not-edge|Type=NotSameEdgeAsPrev|Name=不连续边|Priority=Low|Selector=All|Params=Count=1;Edges=四条边;All=True|Description=",
+            "Rule=Id=corner|Type=SameCornerAsPrev|Name=同角|Priority=Low|Selector=All|Params=Count=1;Corners=四角;All=True|Description=",
+            "Rule=Id=not-corner|Type=NotSameCornerAsPrev|Name=不连续角|Priority=Low|Selector=All|Params=Count=1;Corners=四角;All=True|Description=");
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Rules.Count == 4, "旧历史边角文件规则数量异常");
+        SeatingRule edge = loaded.Rules.Find(rule => rule.Id == "edge");
+        SeatingRule notEdge = loaded.Rules.Find(rule => rule.Id == "not-edge");
+        SeatingRule corner = loaded.Rules.Find(rule => rule.Id == "corner");
+        SeatingRule notCorner = loaded.Rules.Find(rule => rule.Id == "not-corner");
+        Assert(edge != null && edge.RuleType == RuleType.SameEdgeAsPrev
+            && edge.Polarity == RulePolarity.Positive
+            && corner != null && corner.RuleType == RuleType.SameCornerAsPrev
+            && corner.Polarity == RulePolarity.Positive,
+            "旧历史边角正向规则读取异常");
+        Assert(notEdge != null && notEdge.RuleType == RuleType.SameEdgeAsPrev
+            && notEdge.Polarity == RulePolarity.Negative
+            && notEdge.GetEffectiveType() == RuleType.NotSameEdgeAsPrev
+            && notCorner != null && notCorner.RuleType == RuleType.SameCornerAsPrev
+            && notCorner.Polarity == RulePolarity.Negative
+            && notCorner.GetEffectiveType() == RuleType.NotSameCornerAsPrev,
+            "旧历史边角反向别名未迁移为正向 + 禁止出现");
+        Assert(notEdge.GetParamString(SeatingRule.ParamKeys.Edges, "") == "四条边"
+            && notEdge.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 1
+            && notCorner.GetParamString(SeatingRule.ParamKeys.Corners, "") == "四角"
+            && notCorner.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 1,
+            "旧历史边角参数迁移丢失");
+
+        RuleSubPreset cornersPreset = RuleSubPresetCatalog.Find("continuous-corners");
+        Assert(cornersPreset != null
+            && cornersPreset.CreateRule().GetSemanticSignature() != notCorner.GetSemanticSignature(),
+            "子预设默认参数（Count=2/全部）应与旧文件 Count=1 保持各自语义");
+        SeatingRule oldDefaultCorner = new(RuleType.NotSameCornerAsPrev, "旧默认")
+        {
+            StudentSelector = StudentSelectorType.All,
+            HistoryCompareCount = 2
+        };
+        RuleDefaults.Apply(oldDefaultCorner);
+        Assert(cornersPreset.CreateRule().GetSemanticSignature() == oldDefaultCorner.GetSemanticSignature(),
+            "不连续坐角子预设应与旧别名（两次对比）语义一致");
+
+        string roundTrip = TempFile("legacy-history-special-roundtrip.seat");
+        ClassFileService.Save(loaded, roundTrip);
+        string savedText = File.ReadAllText(roundTrip);
+        Assert(!savedText.Contains("Type=NotSameEdgeAsPrev")
+            && !savedText.Contains("Type=NotSameCornerAsPrev"),
+            "历史边角反向别名保存后仍写回别名类型");
+        ClassGroup reloaded = ClassFileService.Load(roundTrip);
+        Assert(reloaded.Rules.Count == 4
+            && reloaded.Rules.Find(rule => rule.Id == "not-edge").RuleType == RuleType.SameEdgeAsPrev
+            && reloaded.Rules.Find(rule => rule.Id == "not-edge").Polarity == RulePolarity.Negative
+            && reloaded.Rules.Find(rule => rule.Id == "not-corner").RuleType == RuleType.SameCornerAsPrev
+            && reloaded.Rules.Find(rule => rule.Id == "not-corner").Polarity == RulePolarity.Negative,
+            "历史边角兼容读取保存/重载不幂等");
     }
 
     /// <summary>
@@ -4060,8 +4515,9 @@ internal static class Program
         frontB.SetParam(SeatingRule.ParamKeys.N, "1");
         ObjectiveVector objective = new RuleEngine(room, [a, b, c], [frontA, frontB]).EvaluateObjective();
         ObjectiveLevelSummary high = objective[RulePriority.High];
-        Assert(high.UnmetCount == 2 && Math.Abs(high.DeviationSum - 1.0) < 1e-9
-            && Math.Abs(high.WorstDeviation - 2.0 / 3.0) < 1e-9,
+        // 前后排特例与通用座位范围统一口径后，偏差按“违规人数/已入座人数”计算。
+        Assert(high.UnmetCount == 2 && Math.Abs(high.DeviationSum - 2.0) < 1e-9
+            && Math.Abs(high.WorstDeviation - 1.0) < 1e-9,
             "目标向量未按归一化偏差聚合最坏值：" + high.DeviationSum + "/" + high.WorstDeviation);
 
         MethodInfo compare = typeof(SeatingSolver).GetMethod("CompareScoreWithSoftTiebreak", BindingFlags.Static | BindingFlags.NonPublic);
@@ -5320,15 +5776,24 @@ internal static class Program
         SeatingRule frontRule = loaded.Rules.Find(rule => rule.Id == "front");
         SeatingRule historyRule = loaded.Rules.Find(rule => rule.Id == "history");
         Assert(fixedRule.TargetRow == 1 && fixedRule.TargetColumn == 2, "旧TargetRow/TargetCol未迁移");
-        Assert(frontRule.GetParamInt(SeatingRule.ParamKeys.N, 0) == 1, "旧Numeric未迁移到前排行数");
+        Assert(frontRule.RuleType == RuleType.MustInSeatRange
+            && frontRule.Polarity == RulePolarity.Positive
+            && frontRule.SeatRange == SeatRangeType.FrontRows
+            && frontRule.SeatRangeValue == "1"
+            && !frontRule.HasParam(SeatingRule.ParamKeys.N),
+            "旧Numeric未迁移并折叠为前1排座位范围规则");
         Assert(historyRule.HistoryCompareCount == 3 && !historyRule.HistoryCompareAll,
             "旧HistoryCount/HistoryAll未迁移");
 
         string roundTrip = TempFile("legacy-raw-fields-roundtrip.seat");
         ClassFileService.Save(loaded, roundTrip);
         ClassGroup reloaded = ClassFileService.Load(roundTrip);
+        SeatingRule reloadedFront = reloaded.Rules.Find(rule => rule.Id == "front");
         Assert(reloaded.Rules.Find(rule => rule.Id == "fixed").TargetRow == 1
-            && reloaded.Rules.Find(rule => rule.Id == "front").GetParamInt(SeatingRule.ParamKeys.N, 0) == 1
+            && reloadedFront.RuleType == RuleType.MustInSeatRange
+            && reloadedFront.SeatRange == SeatRangeType.FrontRows
+            && reloadedFront.SeatRangeValue == "1"
+            && !reloadedFront.HasParam(SeatingRule.ParamKeys.N)
             && reloaded.Rules.Find(rule => rule.Id == "history").HistoryCompareCount == 3,
             "旧字段迁移后保存/重载不幂等");
     }

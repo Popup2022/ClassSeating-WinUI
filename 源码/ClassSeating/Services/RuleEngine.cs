@@ -3573,35 +3573,25 @@ namespace ClassSeating.Services
 
         private bool EvalFrontBackRow(SeatingRule rule, bool front, out double deviation)
         {
-            deviation = 1.0;
-            int n = rule.GetParamInt(SeatingRule.ParamKeys.N, 3);
-            if (n <= 0) n = 1;
-            List<Student> students = GetMatchedStudents(rule);
-            if (students.Count == 0) { deviation = 0; return true; }
+            // 旧“坐前/后N排”特例折叠后与 MustInSeatRange 使用同一评价与偏差口径。
+            int n = GetLegacyFrontBackN(rule);
+            return EvalSeatRangeCore(rule, front ? SeatRangeType.FrontRows : SeatRangeType.BackRows,
+                n.ToString(System.Globalization.CultureInfo.InvariantCulture), false, out deviation);
+        }
 
-            double badSum = 0;
-            int badCount = 0;
-            int placed = 0;
-            foreach (Student s in students)
-            {
-                Seat seat = GetStudentSeatCached(s);
-                // 未入座的学生无法判断“坐在前/后 N 排”，不算违规。
-                if (seat == null) continue;
-                placed++;
-                bool ok = front ? (seat.Row < n) : (seat.Row >= _classroom.Rows - n);
-                if (!ok)
-                {
-                    badCount++;
-                    // 超出几排
-                    double over = front ? (seat.Row - n + 1) : ((_classroom.Rows - n) - seat.Row);
-                    badSum += Math.Min(1.0, over / Math.Max(1, (double)_classroom.Rows));
-                }
-            }
-            deviation = placed == 0 ? 0 : badSum / placed;
-            return badCount == 0;
+        private static int GetLegacyFrontBackN(SeatingRule rule)
+        {
+            int n = rule.GetParamInt(SeatingRule.ParamKeys.N, 3);
+            return n > 0 ? n : 1;
         }
 
         private bool EvalSeatRangeConstraint(SeatingRule rule, bool forbidden, out double deviation)
+        {
+            return EvalSeatRangeCore(rule, rule.SeatRange, rule.SeatRangeValue, forbidden, out deviation);
+        }
+
+        private bool EvalSeatRangeCore(SeatingRule rule, SeatRangeType range, string rangeValue,
+            bool forbidden, out double deviation)
         {
             deviation = 0;
             List<Student> students = GetMatchedStudents(rule);
@@ -3612,10 +3602,10 @@ namespace ClassSeating.Services
             {
                 Seat seat = GetStudentSeatCached(s);
                 // 未入座的学生不构成“坐在/不坐在某范围”的违规，分母只统计已入座者，
-                // 与前后排规则保持一致，避免部分入座时偏差被未入座人数稀释。
+                // 避免部分入座时偏差被未入座人数稀释。
                 if (seat == null) continue;
                 placed++;
-                bool inRange = SeatingRule.IsSeatInRange(rule.SeatRange, rule.SeatRangeValue,
+                bool inRange = SeatingRule.IsSeatInRange(range, rangeValue,
                     seat.Row, seat.Column, _classroom.Rows, _classroom.Columns);
                 bool satisfied = forbidden ? !inRange : inRange;
                 if (!satisfied) badCount++;
@@ -4876,23 +4866,9 @@ namespace ClassSeating.Services
 
         private bool EvalFrontBackRowExclude(SeatingRule rule, bool front, out double deviation)
         {
-            deviation = 0;
-            int n = rule.GetParamInt(SeatingRule.ParamKeys.N, 3);
-            if (n <= 0) n = 1;
-            List<Student> students = GetMatchedStudents(rule);
-            if (students.Count == 0) return true;
-
-            int placed = 0, bad = 0;
-            foreach (Student s in students)
-            {
-                Seat seat = GetStudentSeatCached(s);
-                if (seat == null) continue;
-                placed++;
-                bool inRange = front ? (seat.Row < n) : (seat.Row >= _classroom.Rows - n);
-                if (inRange) bad++;
-            }
-            deviation = placed == 0 ? 0 : (double)bad / placed;
-            return bad == 0;
+            int n = GetLegacyFrontBackN(rule);
+            return EvalSeatRangeCore(rule, front ? SeatRangeType.FrontRows : SeatRangeType.BackRows,
+                n.ToString(System.Globalization.CultureInfo.InvariantCulture), true, out deviation);
         }
 
         private bool EvalDistanceBound(SeatingRule rule, bool atLeast, out double deviation)

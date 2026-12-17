@@ -103,6 +103,47 @@ namespace ClassSeating.Models
         {
             List<RuleSubPreset> list = [];
 
+            // “坐在座位范围”是通用动作：旧版“坐在前N排/后N排”与“不能坐在前N排/后N排”
+            // 完全等价于前N排/后N排范围（后者选方向“禁止出现”即 NotInSeatRange），
+            // 收拢为子预设；旧 .seat 加载时也由 RuleDefaults 折叠为同一形态。
+            list.Add(new RuleSubPreset(
+                "front-rows",
+                RuleType.MustInSeatRange,
+                RuleType.MustInSeatRange,
+                "坐在前N排",
+                "坐在最靠近讲台的前 N 排（默认前 2 排）；方向选“禁止出现”即不能坐在前 N 排。",
+                seatRange: SeatRangeType.FrontRows,
+                seatRangeValue: "2"));
+
+            list.Add(new RuleSubPreset(
+                "back-rows",
+                RuleType.MustInSeatRange,
+                RuleType.MustInSeatRange,
+                "坐在后N排",
+                "坐在教室后 N 排（默认后 2 排）；方向选“禁止出现”即不能坐在后 N 排。",
+                seatRange: SeatRangeType.BackRows,
+                seatRangeValue: "2"));
+
+            list.Add(new RuleSubPreset(
+                "not-front-rows",
+                RuleType.MustInSeatRange,
+                RuleType.MustInSeatRange,
+                "不能坐在前N排",
+                "不能待在最靠近讲台的前 N 排（默认前 2 排，等价于“坐在前N排”+ 禁止出现）。",
+                polarity: RulePolarity.Negative,
+                seatRange: SeatRangeType.FrontRows,
+                seatRangeValue: "2"));
+
+            list.Add(new RuleSubPreset(
+                "not-back-rows",
+                RuleType.MustInSeatRange,
+                RuleType.MustInSeatRange,
+                "不能坐在后N排",
+                "不能待在教室后 N 排（默认后 2 排，等价于“坐在后N排”+ 禁止出现）。",
+                polarity: RulePolarity.Negative,
+                seatRange: SeatRangeType.BackRows,
+                seatRangeValue: "2"));
+
             // “座位范围连续次数上限”是通用动作：后排/前排/列范围由座位范围参数决定，
             // 历史边角（不连续坐边/不连续坐角）作为常用特例收拢为子预设。
             list.Add(new RuleSubPreset(
@@ -198,6 +239,32 @@ namespace ClassSeating.Models
                     [SeatingRule.ParamKeys.Count] = "2",
                     [SeatingRule.ParamKeys.Corners] = "四角",
                     [SeatingRule.ParamKeys.All] = "True"
+                }));
+
+            // 距离类统一为“正向动作（小于/大于）+ 禁止出现”表达“至少/至多”反向别名；
+            // 旧 .seat 的 DistanceAtLeast/DistanceAtMost 由 RuleDefaults 统一规范化。
+            list.Add(new RuleSubPreset(
+                "distance-at-least",
+                RuleType.DistanceLessThan,
+                RuleType.DistanceLessThan,
+                "两人距离至少N",
+                "两人座位距离大于等于 N（即“两人距离小于N”方向选“禁止出现”）。",
+                polarity: RulePolarity.Negative,
+                parameters: new Dictionary<string, string>
+                {
+                    [SeatingRule.ParamKeys.Distance] = "2"
+                }));
+
+            list.Add(new RuleSubPreset(
+                "distance-at-most",
+                RuleType.DistanceGreaterThan,
+                RuleType.DistanceGreaterThan,
+                "两人距离至多N",
+                "两人座位距离小于等于 N（即“两人距离大于N”方向选“禁止出现”）。",
+                polarity: RulePolarity.Negative,
+                parameters: new Dictionary<string, string>
+                {
+                    [SeatingRule.ParamKeys.Distance] = "2"
                 }));
 
             return list;

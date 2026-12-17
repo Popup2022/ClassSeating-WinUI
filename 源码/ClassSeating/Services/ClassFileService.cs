@@ -1844,6 +1844,7 @@ namespace ClassSeating.Services
             NormalizeLegacyDoubleNegative(rule);
             NormalizeLegacyConsecutiveType(rule);
             NormalizeLegacyAlias(rule);
+            NormalizeLegacyFrontBackType(rule);
             // 目录是默认值的唯一来源，避免读取、新建和语义签名各自维护一份默认值。
             rule.ApplyCatalogDefaults();
         }
@@ -1861,6 +1862,38 @@ namespace ClassSeating.Services
             if (positive == null) return;
             rule.RuleType = positive.Value;
             rule.Polarity = RulePolarity.Negative;
+        }
+
+        /// <summary>
+        /// 旧版“坐在前/后N排”“不能坐在前/后N排”与通用的“坐在座位范围”
+        /// （前N排/后N排，方向“禁止出现”即 NotInSeatRange）判定完全一致，
+        /// 加载时折叠为 MustInSeatRange（+ Polarity）并保留原 N 为座位范围取值。
+        /// </summary>
+        public static void NormalizeLegacyFrontBackType(SeatingRule rule)
+        {
+            if (rule == null) return;
+            if (rule.RuleType != RuleType.MustBeFrontRow
+                && rule.RuleType != RuleType.MustBeBackRow) return;
+
+            bool front = rule.RuleType == RuleType.MustBeFrontRow;
+            int n = ResolveLegacyFrontBackN(rule);
+            rule.RuleType = RuleType.MustInSeatRange;
+            rule.SeatRange = front ? SeatRangeType.FrontRows : SeatRangeType.BackRows;
+            rule.SeatRangeValue = n.ToString(CultureInfo.InvariantCulture);
+            rule.Parameters ??= [];
+            rule.Parameters.Remove(SeatingRule.ParamKeys.N);
+            rule.Parameters.Remove(SeatingRule.ParamKeys.Count);
+        }
+
+        // 旧文件若缺省 N，ApplyCatalogDefaults 原本会补目录默认值 2；
+        // 非数字值由旧引擎按回退 3 处理，0/负数按旧引擎钳制为 1。
+        private static int ResolveLegacyFrontBackN(SeatingRule rule)
+        {
+            string raw = rule.GetParamString(SeatingRule.ParamKeys.N, "");
+            if (string.IsNullOrWhiteSpace(raw)) return 2;
+            if (!int.TryParse(raw.Trim(), NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out int n)) return 3;
+            return n > 0 ? n : 1;
         }
 
         /// <summary>

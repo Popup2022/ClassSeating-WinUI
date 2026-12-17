@@ -717,8 +717,8 @@ namespace ClassSeating.Models
             List<RuleTypeInfo> list = [];
             foreach (RuleTypeInfo info in All)
             {
-                // 反向等价类型不作为独立动作重复出现
-                if (IsNegativeOnlyType(info.Type)) continue;
+                // 反向等价类型与已折叠的历史特例不作为独立动作重复出现
+                if (IsNegativeOnlyType(info.Type) || IsLegacySpecialType(info.Type)) continue;
                 if (category == null || info.Category == category)
                     list.Add(info);
             }
@@ -745,6 +745,16 @@ namespace ClassSeating.Models
                 CatComposite => "组合规则：按“全部满足 / 至少一条满足 / 恰好一条满足 / 全部不满足”的结构判定，不按罚分是否接近零判断。",
                 _ => "按规则参数给出的明确条件判定：所有涉及对象都满足才算满足。",
             };
+        }
+
+        /// <summary>
+        /// 已折叠进通用动作/子预设的历史特例类型（如坐在前N排/后N排、历史同处边/角）。
+        /// 目录条目与评价逻辑继续保留用于旧 .seat 读取兼容，但不再作为顶级可选动作显示。
+        /// </summary>
+        public static bool IsLegacySpecialType(RuleType type)
+        {
+            return type == RuleType.MustBeFrontRow || type == RuleType.MustBeBackRow
+                || type == RuleType.SameEdgeAsPrev || type == RuleType.SameCornerAsPrev;
         }
 
         /// <summary>
