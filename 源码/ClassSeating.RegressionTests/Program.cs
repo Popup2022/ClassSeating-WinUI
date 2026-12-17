@@ -20,6 +20,8 @@ internal static class Program
     {
         if (args.Length > 0 && string.Equals(args[0], "--benchmark", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunCli(args);
+        if (args.Length > 0 && string.Equals(args[0], "--diagnose-quality", StringComparison.OrdinalIgnoreCase))
+            return SeatingQualityDiagnostics.Run();
         if (args.Length > 0 && string.Equals(args[0], "--benchmark-60x60", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunFull60Cli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-sort-60x60", StringComparison.OrdinalIgnoreCase))

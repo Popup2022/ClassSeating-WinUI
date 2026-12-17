@@ -670,9 +670,10 @@ namespace ClassSeating.Services
                 long finalRepairDeadlineMs = deterministicCore || overallDeadlineMs == long.MaxValue
                     ? long.MaxValue
                     : Math.Max(0, overallDeadlineMs - finalizationReserveMs);
+                // 多场景固定种子诊断显示 3000 次后最终补刀仍能持续降低 Medium/Low 偏差和，确定性核心放宽到 4000 次。
                 RepairByPriorityUntil(sw, token, RuleEngine.PriorityLevelCount - 1,
                     FinalRepairBudgetMs, 10, CycleSourceLimit, finalRepairDeadlineMs,
-                    deterministicRepair, 3000);
+                    deterministicRepair, 4000);
                 CaptureCurrentIfBetterExact(ref bestAssignment);
                 if (finalRepairDeadlineMs != long.MaxValue && sw.ElapsedMilliseconds >= finalRepairDeadlineMs)
                     reachedStageDeadline = true;
