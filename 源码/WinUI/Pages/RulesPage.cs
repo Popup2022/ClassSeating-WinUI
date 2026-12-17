@@ -1535,7 +1535,72 @@ namespace ClassSeating.WinUI.Pages
 
             LblTypeHelp.Text = info.Help + "\n判定口径：" + RuleCatalog.GetCriteria(info);
             UpdateSeatRangeVisibility();
+            RebuildSubPresets(info);
             UpdateChainPreview();
+        }
+
+        private void RebuildSubPresets(RuleTypeInfo info)
+        {
+            SubPresetButtons.Children.Clear();
+            List<RuleSubPreset> presets = info == null || RuleTree.IsCompositeType(info.Type)
+                ? [] : RuleSubPresetCatalog.ForType(info.Type);
+            SubPresetHost.Visibility = presets.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (presets.Count == 0)
+            {
+                LblSubPresetHint.Text = "";
+                return;
+            }
+            LblSubPresetHint.Text = "子预设是通用动作下的常用特例；点击仅填入动作与参数，再点“应用”才会写入规则。";
+            foreach (RuleSubPreset preset in presets)
+            {
+                RuleSubPreset captured = preset;
+                Button button = new()
+                {
+                    Content = preset.Name,
+                    Tag = preset.Id
+                };
+                if (!string.IsNullOrEmpty(preset.Description))
+                    ToolTipService.SetToolTip(button, preset.Description);
+                AutomationProperties.SetName(button, "应用子预设：" + preset.Name);
+                button.Click += (_, _) => ApplySubPreset(captured);
+                SubPresetButtons.Children.Add(button);
+            }
+        }
+
+        private void ApplySubPreset(RuleSubPreset preset)
+        {
+            if (preset == null || _suppress) return;
+            RuleTypeInfo info = CurrentTypeInfo();
+            if (info == null || info.Type != preset.ParentType) return;
+            SeatingRule draft = BuildDraft();
+            if (draft == null) return;
+
+            string previousName = (TxtName.Text ?? "").Trim();
+            bool usePresetName = _editing == null || previousName.Length == 0
+                || previousName == info.Name;
+            bool typeChanged = preset.TargetType != info.Type;
+            preset.Apply(draft);
+            draft.NormalizeLegacyParameters();
+
+            bool wasSuppress = _suppress;
+            _suppress = true;
+            try
+            {
+                if (typeChanged) _typeSelectionChanged = true;
+                SelectRuleType(preset.TargetType);
+                if (draft.Polarity == RulePolarity.Negative) RdoNegative.IsChecked = true;
+                else RdoPositive.IsChecked = true;
+                CboSeatRangeType.SelectedIndex = (int)draft.SeatRange;
+                TxtSeatRangeValue.Text = draft.SeatRangeValue ?? "";
+                if (usePresetName) TxtName.Text = preset.Name;
+                RebuildForCurrentType(draft);
+            }
+            finally
+            {
+                _suppress = wasSuppress;
+            }
+            MarkEditorDirty();
+            _state.RaiseStatus("已填入子预设：" + preset.Name + "（点击应用后生效）");
         }
 
         private void RebuildParams(RuleTypeInfo info, SeatingRule seed)
@@ -2200,8 +2265,7 @@ namespace ClassSeating.WinUI.Pages
 
         private static bool NeedsSeatRange(RuleType type)
         {
-            return type == RuleType.MustInSeatRange || type == RuleType.NotInSeatRange
-                || type == RuleType.NotConsecutiveInSeatRange || type == RuleType.Custom;
+            return RuleCatalog.UsesSeatRange(type);
         }
 
         #endregion

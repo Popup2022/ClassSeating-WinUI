@@ -1843,8 +1843,24 @@ namespace ClassSeating.Services
 
             NormalizeLegacyDoubleNegative(rule);
             NormalizeLegacyConsecutiveType(rule);
+            NormalizeLegacyAlias(rule);
             // 目录是默认值的唯一来源，避免读取、新建和语义签名各自维护一份默认值。
             rule.ApplyCatalogDefaults();
+        }
+
+        /// <summary>
+        /// 把旧文件里“直接存反向别名”的规则统一规范为“正向动作 + 禁止出现”：
+        /// 例如 NotSameCornerAsPrev/NotInSeatRange 等只保留读取兼容，加载后统一由
+        /// 正向 RuleType + Polarity.Negative 表达，GetEffectiveType/判定/语义签名与原规则一致。
+        /// 旧版双重反向别名已先由 NormalizeLegacyDoubleNegative 迁移成正向，不会被这里再次改回。
+        /// </summary>
+        public static void NormalizeLegacyAlias(SeatingRule rule)
+        {
+            if (rule == null || rule.TypeUnknown) return;
+            RuleType? positive = RuleCatalog.GetPositiveEquivalent(rule.RuleType);
+            if (positive == null) return;
+            rule.RuleType = positive.Value;
+            rule.Polarity = RulePolarity.Negative;
         }
 
         /// <summary>

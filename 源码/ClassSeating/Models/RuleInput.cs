@@ -99,9 +99,7 @@ namespace ClassSeating.Models
         /// <summary>该规则类型是否使用 SeatRange/SeatRangeValue 控件。</summary>
         public static bool UsesSeatRange(RuleType type)
         {
-            return type == RuleType.MustInSeatRange || type == RuleType.NotInSeatRange
-                || type == RuleType.Custom || type == RuleType.GroupLeaderRequired
-                || type == RuleType.NotConsecutiveInSeatRange;
+            return RuleCatalog.UsesSeatRange(type);
         }
 
         public static bool IsSeatRangeOptional(SeatRangeType type)

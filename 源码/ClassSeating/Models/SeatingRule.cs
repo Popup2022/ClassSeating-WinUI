@@ -397,7 +397,7 @@ namespace ClassSeating.Models
                     Add("pairAll", PairAllRequired ? "1" : "0");
             }
 
-            bool seatRangeRelevant = UsesSeatRange(effectiveType)
+            bool seatRangeRelevant = RuleCatalog.UsesSeatRange(effectiveType)
                 && (effectiveType != RuleType.Custom
                     || (StudentSelector == StudentSelectorType.ByCustom
                         && !string.IsNullOrWhiteSpace(StudentSelectorValue)));
@@ -444,13 +444,6 @@ namespace ClassSeating.Models
                 default:
                     return value.Trim();
             }
-        }
-
-        private static bool UsesSeatRange(RuleType type)
-        {
-            return type == RuleType.MustInSeatRange || type == RuleType.NotInSeatRange
-                || type == RuleType.Custom || type == RuleType.GroupLeaderRequired
-                || type == RuleType.NotConsecutiveInSeatRange;
         }
 
         /// <summary>

@@ -570,7 +570,7 @@ namespace ClassSeating.Models
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Distance, "距离上限N", ParamValueType.Int, "2", 1, 20, 1, "格",
                     "按“排差 + 列差”计算，填 2 表示最多隔一列或隔一排。")));
 
-            Add(new RuleTypeInfo(RuleType.GenderAvoidMix, "同桌同性优先", CatSort,
+            Add(new RuleTypeInfo(RuleType.GenderAvoidMix, "同桌同性优先", CatDeskmate,
                 RuleSubjectKind.StudentSet,
                 "“同桌男女搭配”的反向写法：同桌尽量为同一性别，比例表示希望达到的同性同桌比例。",
                 "所有学生 · 同桌同性优先")
@@ -578,7 +578,7 @@ namespace ClassSeating.Models
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Ratio, "同性比例", ParamValueType.Double, "0.5", 0, 1, 0.05, "",
                     "0~1 之间的小数：0.5 表示一半左右同桌为同性，1.0 表示尽量全部同性。")));
 
-            Add(new RuleTypeInfo(RuleType.GroupConcentrate, "同组连坐", CatSort,
+            Add(new RuleTypeInfo(RuleType.GroupConcentrate, "同组连坐", CatDistribution,
                 RuleSubjectKind.StudentSet,
                 "“小组分散就坐”的反向写法：同一小组尽量坐在一起，组内平均距离越小越好。",
                 "所有学生 · 同组连坐")
@@ -586,7 +586,7 @@ namespace ClassSeating.Models
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Distance, "目标平均距离", ParamValueType.Int, "3", 1, 15, 1, "格",
                     "同组成员的平均座位距离希望不超过的格数，越小越集中。")));
 
-            Add(new RuleTypeInfo(RuleType.LeaderAvoidRows, "班干部避开前排", CatSort,
+            Add(new RuleTypeInfo(RuleType.LeaderAvoidRows, "班干部避开前排", CatDistribution,
                 RuleSubjectKind.StudentSet,
                 "“班干部坐前排”的反向写法：班干部尽量不坐在前 N 排。",
                 "班干部 · 班干部避开前排")
@@ -666,6 +666,17 @@ namespace ClassSeating.Models
             if (_map == null) Build();
             if (_map.ContainsKey(type)) return _map[type];
             return null;
+        }
+
+        /// <summary>
+        /// 该动作是否使用规则的“座位范围”选择器（编辑、校验、签名、规则引擎共用同一口径）。
+        /// 仅表示 SeatRange/SeatRangeValue 字段有意义；具体规则是否把范围当作唯一对象由调用方结合 Subject 判断。
+        /// </summary>
+        public static bool UsesSeatRange(RuleType type)
+        {
+            return type == RuleType.MustInSeatRange || type == RuleType.NotInSeatRange
+                || type == RuleType.Custom || type == RuleType.GroupLeaderRequired
+                || type == RuleType.NotConsecutiveInSeatRange;
         }
 
         /// <summary>

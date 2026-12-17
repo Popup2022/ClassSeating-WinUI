@@ -119,6 +119,8 @@ internal static class Program
             Test("规则预设补齐目录默认参数", PresetRulesSeedCatalogDefaults),
             Test("区域轮换预设参数完整", AreaRotationPresetHasCompleteParams),
             Test("旧连续后排规则迁移为座位范围规则", LegacyConsecutiveRulesMigrateToSeatRange),
+            Test("旧反向别名规范为正向加禁止出现", LegacyAliasesNormalizeToPositivePolarity),
+            Test("规则子预设与连续坐角映射", RuleSubPresetsNormalizeContinuousSpecials),
             Test("硬且固定锁死而硬或不锁死", HardAndFixedPositionLocksButHardOrDoesNot),
             Test("增量评价随机交换三循环旋转一致", IncrementalEvaluationMatchesFullAfterRandomMoves),
             Test("组合历史快照增量一致与异常回退", CompositeHistoryIncrementalAndFallback),
@@ -2449,14 +2451,17 @@ internal static class Program
         Assert(legacyRange.RuleType == RuleType.MustInSeatRange
             && legacyRange.Polarity == RulePolarity.Positive, "旧版双重反向的座位范围规则未迁移");
 
-        // 旧引擎里本来就没有反向映射的历史别名，不能因“别名 + 禁止出现”被误迁移成正向。
+        // 旧引擎里本来就没有反向映射的历史别名，不能因“别名 + 禁止出现”被误迁移成正向；
+        // 加载时统一规范为“正向动作 + 禁止出现”，有效语义与显示方向保持不变。
         var keepNegative = new SeatingRule(RuleType.NotSameCornerAsPrev, "旧轮换")
         {
             Polarity = RulePolarity.Negative
         };
         RuleDefaults.Apply(keepNegative);
-        Assert(keepNegative.RuleType == RuleType.NotSameCornerAsPrev
-            && keepNegative.Polarity == RulePolarity.Negative, "非双重反向的别名被误迁移");
+        Assert(keepNegative.RuleType == RuleType.SameCornerAsPrev
+            && keepNegative.Polarity == RulePolarity.Negative
+            && keepNegative.GetEffectiveType() == RuleType.NotSameCornerAsPrev
+            && keepNegative.IsNegativeDirection, "非双重反向的历史别名未规范为正向加禁止出现");
     }
 
     private static void MultiRelationRules()
@@ -3460,6 +3465,172 @@ internal static class Program
             && explicitN.SeatRange == SeatRangeType.FrontRows
             && explicitN.GetParamInt(SeatingRule.ParamKeys.Count, -1) == 3,
             "旧 N 上限未在合并迁移中保留");
+    }
+
+    /// <summary>
+    /// 旧文件里直接保存的反向别名（NotSameCornerAsPrev/NotInSeatRange 等）统一规范为
+    /// “正向动作 + 禁止出现”；GetEffectiveType、方向、显示动作与语义签名必须保持一致。
+    /// </summary>
+    private static void LegacyAliasesNormalizeToPositivePolarity()
+    {
+        int checkedAliases = 0;
+        foreach (RuleTypeInfo positive in RuleCatalog.All)
+        {
+            if (positive.NegativeEquivalent == null) continue;
+            RuleType alias = positive.NegativeEquivalent.Value;
+            RuleTypeInfo aliasInfo = RuleCatalog.Get(alias);
+            Assert(aliasInfo != null && aliasInfo.Category == positive.Category,
+                "反向别名缺少目录条目或分类与正向动作不一致：" + alias);
+            Assert(RuleCatalog.IsNegativeOnlyType(alias),
+                "反向别名未从可选动作中隐藏：" + alias);
+
+            var legacy = new SeatingRule(positive.Type, "旧别名规则")
+            {
+                RuleType = alias,
+                Polarity = RulePolarity.Positive,
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"],
+                HistoryCompareCount = 2,
+                SeatRange = SeatRangeType.FrontRows,
+                SeatRangeValue = "2"
+            };
+            legacy.ApplyCatalogDefaults();
+            string signatureBefore = legacy.GetSemanticSignature();
+            RuleType effectiveBefore = legacy.GetEffectiveType();
+            RuleType displayBefore = legacy.GetDisplayType();
+            bool negativeBefore = legacy.IsNegativeDirection;
+            Assert(negativeBefore && displayBefore == positive.Type && effectiveBefore == alias,
+                "旧别名基线语义异常：" + alias);
+
+            RuleDefaults.Apply(legacy);
+            Assert(legacy.RuleType == positive.Type && legacy.Polarity == RulePolarity.Negative,
+                "旧反向别名未规范为正向动作 + 禁止出现：" + alias);
+            Assert(legacy.GetEffectiveType() == effectiveBefore,
+                "规范化改变了实际生效类型：" + alias);
+            Assert(legacy.GetDisplayType() == displayBefore && legacy.IsNegativeDirection,
+                "规范化改变了展示动作或方向：" + alias);
+            Assert(legacy.GetSemanticSignature() == signatureBefore,
+                "规范化改变了规则语义签名：" + alias);
+            checkedAliases++;
+        }
+        Assert(checkedAliases >= 15, "反向别名覆盖数量不足：" + checkedAliases);
+
+        // 旧版双重反向（别名 + 禁止出现）仍按原行为迁移回正向 + 必须，不被普通规范化覆盖。
+        var legacyDouble = new SeatingRule(RuleType.NotInSeatRange, "旧双重反向")
+        {
+            Polarity = RulePolarity.Negative,
+            SeatRange = SeatRangeType.BackRows,
+            SeatRangeValue = "1"
+        };
+        RuleDefaults.Apply(legacyDouble);
+        Assert(legacyDouble.RuleType == RuleType.MustInSeatRange
+            && legacyDouble.Polarity == RulePolarity.Positive
+            && legacyDouble.GetEffectiveType() == RuleType.MustInSeatRange,
+            "旧双重反向别名被普通规范化重新反转");
+    }
+
+    /// <summary>
+    /// 子预设挂在通用规则下（如“座位范围连续次数上限”下的不连续坐角/坐边），
+    /// 只做参数映射与默认填充；必须等价于现有规则，且不改变引擎评价或旧文件兼容。
+    /// </summary>
+    private static void RuleSubPresetsNormalizeContinuousSpecials()
+    {
+        foreach (RuleType type in Enum.GetValues(typeof(RuleType)))
+            Assert(RuleInput.UsesSeatRange(type) == RuleCatalog.UsesSeatRange(type),
+                "座位范围能力口径不一致：" + type);
+        Assert(RuleCatalog.UsesSeatRange(RuleType.GroupLeaderRequired)
+            && RuleCatalog.UsesSeatRange(RuleType.NotConsecutiveInSeatRange)
+            && !RuleCatalog.UsesSeatRange(RuleType.FixedPosition),
+            "RuleCatalog.UsesSeatRange 口径异常");
+
+        IReadOnlyList<RuleSubPreset> presets = RuleSubPresetCatalog.All;
+        Assert(presets.Count >= 6, "规则子预设数量不足：" + presets.Count);
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        foreach (RuleSubPreset preset in presets)
+        {
+            Assert(ids.Add(preset.Id), "规则子预设 Id 重复：" + preset.Id);
+            Assert(RuleCatalog.Get(preset.ParentType) != null && RuleCatalog.Get(preset.TargetType) != null,
+                "规则子预设引用了不存在的规则类型：" + preset.Id);
+            Assert(!RuleCatalog.IsNegativeOnlyType(preset.TargetType),
+                "规则子预设目标不能是隐藏的反向别名：" + preset.Id);
+            Assert(preset.ParentType == RuleType.NotConsecutiveInSeatRange,
+                "首批子预设应挂在通用的座位范围连续规则下：" + preset.Id);
+
+            SeatingRule built = preset.CreateRule();
+            Assert(built.RuleType == preset.TargetType && built.Polarity == preset.Polarity,
+                "子预设生成规则的动作或方向错误：" + preset.Id);
+            Assert(RuleInput.ValidateParams(built, out string paramProblem),
+                "子预设生成规则参数校验失败：" + preset.Id + " " + paramProblem);
+            foreach (KeyValuePair<string, string> kv in preset.Parameters)
+                Assert(built.GetParamString(kv.Key, "") == kv.Value,
+                    "子预设参数未写入：" + preset.Id + " " + kv.Key);
+            if (preset.SeatRange.HasValue)
+                Assert(built.SeatRange == preset.SeatRange.Value
+                    && built.SeatRangeValue == preset.SeatRangeValue,
+                    "子预设座位范围未写入：" + preset.Id);
+            RuleDefaults.Apply(built);
+            Assert(built.RuleType == preset.TargetType && built.Polarity == preset.Polarity,
+                "子预设生成规则不应依赖旧别名类型：" + preset.Id);
+        }
+
+        RuleSubPreset backOne = RuleSubPresetCatalog.Find("continuous-back-1");
+        Assert(backOne != null, "缺少连续后排子预设");
+        RulePreset discipline = RulePresets.All().Find(p => p.Name == "纪律优先");
+        SeatingRule disciplineRule = discipline?.Rules.Find(r => r.RuleType == RuleType.NotConsecutiveInSeatRange);
+        Assert(disciplineRule != null
+            && backOne.CreateRule().GetSemanticSignature() == disciplineRule.GetSemanticSignature(),
+            "连续后排子预设应与“纪律优先”中的通用连续规则语义一致");
+
+        RuleSubPreset corners = RuleSubPresetCatalog.Find("continuous-corners");
+        Assert(corners != null && corners.ChangesRuleType
+            && corners.TargetType == RuleType.SameCornerAsPrev
+            && corners.Polarity == RulePolarity.Negative,
+            "不连续坐角子预设应映射到正向边角动作 + 禁止出现");
+        SeatingRule presetCornerRule = corners.CreateRule();
+        var legacyCorner = new SeatingRule(RuleType.NotSameCornerAsPrev, "旧不连续坐角")
+        {
+            StudentSelector = StudentSelectorType.All,
+            HistoryCompareCount = 2
+        };
+        RuleDefaults.Apply(legacyCorner);
+        Assert(presetCornerRule.GetSemanticSignature() == legacyCorner.GetSemanticSignature(),
+            "不连续坐角子预设应与旧 NotSameCornerAsPrev 别名语义一致");
+
+        // 评价结果等价：当前与最近快照都在角落时不允许，换到中间座位后满足。
+        var room = new Classroom(3, 3);
+        var a = Student("a", "甲");
+        room.Seats[0, 0].Student = a;
+        var snapshot = new SeatingSnapshot { Rows = 3, Columns = 3 };
+        snapshot.Assignments.Add(Pair("a", 0, 0));
+        var engine = new RuleEngine(room, [a], [presetCornerRule, legacyCorner]);
+        engine.SetHistorySnapshots([snapshot]);
+        Assert(!engine.EvaluateRule(presetCornerRule) && !engine.EvaluateRule(legacyCorner),
+            "当前与历史连续坐角时子预设与旧别名均应判定未满足");
+        room.Seats[0, 0].Student = null;
+        room.Seats[1, 1].Student = a;
+        engine.InvalidateCache();
+        Assert(engine.EvaluateRule(presetCornerRule) && engine.EvaluateRule(legacyCorner),
+            "离开角落时子预设与旧别名均应满足");
+
+        // 应用到编辑器草稿时保留 Id/名称/优先级/作用对象/说明，只更新动作与参数映射。
+        var draft = new SeatingRule(RuleType.NotConsecutiveInSeatRange, "我的连续规则")
+        {
+            Id = "keep-id",
+            Priority = RulePriority.Hard,
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Description = "保留说明"
+        };
+        corners.Apply(draft);
+        Assert(draft.Id == "keep-id" && draft.Name == "我的连续规则"
+            && draft.Priority == RulePriority.Hard && draft.Description == "保留说明"
+            && draft.StudentSelector == StudentSelectorType.Individual
+            && draft.StudentIds.Count == 1 && draft.StudentIds[0] == "a",
+            "子预设应用不应丢失草稿既有字段");
+        Assert(draft.RuleType == RuleType.SameCornerAsPrev && draft.Polarity == RulePolarity.Negative
+            && draft.GetParamString(SeatingRule.ParamKeys.Corners, "") == "四角"
+            && draft.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2,
+            "子预设应用到草稿后动作/方向/参数不正确");
     }
 
     /// <summary>
