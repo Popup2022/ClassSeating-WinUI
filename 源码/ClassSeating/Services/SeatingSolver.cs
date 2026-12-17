@@ -334,6 +334,9 @@ namespace ClassSeating.Services
 
             if (_students.Count == 0)
             {
+                // 学生列表为空时座位网格可能残留已移除学生的旧引用；先清理再做边界规则评价。
+                _classroom.ClearAllAssignments();
+                _ruleEngine.InvalidateCache();
                 result.Message = "班级里还没有学生";
                 result.StopReason = SolveStopReason.Completed;
                 result.Seed = _seed;
@@ -417,6 +420,7 @@ namespace ClassSeating.Services
                 coreDeadlineMs = long.MaxValue;
                 prefixDeadlineMs = long.MaxValue;
                 finalPhaseDeadlineMs = long.MaxValue;
+                lnsEndDeadlineMs = long.MaxValue;
             }
             int coreIterationLimit = deterministicCore ? Math.Min(IterationLimit, 2000) : IterationLimit;
 
@@ -651,7 +655,7 @@ namespace ClassSeating.Services
                 int lnsLegacyIterations = 0;
                 int lnsLegacyRestarts = 0;
                 RunLargeNeighborhoodSearch(sw, token, movableSeats, lnsEndDeadlineMs,
-                    TimeLimitSeconds > 0 ? int.MaxValue : 240, ref bestAssignment,
+                    TimeLimitSeconds > 0 && !deterministicCore ? int.MaxValue : 240, ref bestAssignment,
                     ref lnsLegacyIterations, ref lnsLegacyRestarts);
                 if (lnsEndDeadlineMs != long.MaxValue && sw.ElapsedMilliseconds >= lnsEndDeadlineMs)
                     reachedStageDeadline = true;
@@ -659,7 +663,7 @@ namespace ClassSeating.Services
 
                 ReportProgress("修复", iterations, temperature, sw, false, "破坏重建结束，执行最终补刀");
                 _repairProgressIterations = iterations;
-                long finalRepairDeadlineMs = overallDeadlineMs == long.MaxValue
+                long finalRepairDeadlineMs = deterministicCore || overallDeadlineMs == long.MaxValue
                     ? long.MaxValue
                     : Math.Max(0, overallDeadlineMs - finalizationReserveMs);
                 RepairByPriorityUntil(sw, token, RuleEngine.PriorityLevelCount - 1,
@@ -2016,6 +2020,18 @@ namespace ClassSeating.Services
                 RestoreAssignment(bestAssignment);
                 _ruleEngine.InvalidateCache();
             }
+            // Pareto 以“当前物理布局 + 目标向量”成对记录；收尾统一恢复到 bestAssignment 并重算目标，
+            // 避免 GA 最佳基因组与 best 比较容差/平局不一致时写入错配条目。
+            RestoreAssignment(bestAssignment);
+            _ruleEngine.InvalidateCache();
+            _ruleEngine.FastEvaluateByPriority(_curPenalties, _curViolations,
+                _curDeviationSums, _curWorstDeviations);
+            Array.Copy(_curPenalties, _bestPenalties, RuleEngine.PriorityLevelCount);
+            Array.Copy(_curViolations, _bestViolations, RuleEngine.PriorityLevelCount);
+            Array.Copy(_curDeviationSums, _bestDeviationSums, RuleEngine.PriorityLevelCount);
+            Array.Copy(_curWorstDeviations, _bestWorstDeviations, RuleEngine.PriorityLevelCount);
+            RememberHardFeasibleAssignment();
+            if (_bestViolations[0] == 0) _hardFeasibleAssignment = bestAssignment;
             AdmitBestToPareto();
         }
 

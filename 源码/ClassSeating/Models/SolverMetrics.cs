@@ -80,9 +80,15 @@ namespace ClassSeating.Models
         {
             if (ReferenceEquals(this, other)) return 0;
             if (other == null) return 1;
+            // Hard 层必须与求解器 CompareScoreWithSoftTiebreak 一致按精确字典序比较，
+            // 不能被软层的容差规则反向压过；软层仍使用容差比较并用精确比较防止中性漂移。
+            int hard = CompareLevelSummariesExact(
+                FindLevel(this, RulePriority.Hard), FindLevel(other, RulePriority.Hard));
+            if (hard != 0) return hard;
             int deferredSign = 0;
             foreach (RulePriority priority in PriorityOrder)
             {
+                if (priority == RulePriority.Hard) continue;
                 ObjectiveLevelSummary left = FindLevel(this, priority);
                 ObjectiveLevelSummary right = FindLevel(other, priority);
                 int result = CompareLevelSummaries(left, right);

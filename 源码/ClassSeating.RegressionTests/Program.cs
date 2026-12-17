@@ -273,6 +273,9 @@ internal static class Program
             Test("可打印座位表停用学生与文件名清洗", PrintableHtmlKeepsInactiveOccupants),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
+            Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
+            Test("零人班求解清理残留座位引用", ZeroStudentSolveClearsResidualSeatReferences),
+            Test("Hard层严格优先不受偏差容差抵消", HardPriorityCannotYieldToSoftTolerance),
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
@@ -6967,6 +6970,100 @@ internal static class Program
         SeatingResult bigResult = bigSolver.Solve();
         Assert(bigResult.StopReason == SolveStopReason.TimeLimit,
             "超过确定性阈值的实例应报告 TimeLimit，实际：" + bigResult.StopReason);
+    }
+
+    private static void HighDeterministicSmallInstanceIgnoresWallClockBudget()
+    {
+        static SeatingResult Run(out string layout)
+        {
+            var room = new Classroom(2, 3);
+            List<Student> students = [];
+            for (int i = 0; i < 6; i++)
+            {
+                var student = Student("s" + i, "学生" + i);
+                student.Vision = 4.0 + i * 0.1;
+                student.Height = 180 - i * 5;
+                students.Add(student);
+            }
+            var heightSort = new SeatingRule(RuleType.HeightSort, "身高")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Medium
+            };
+            var impossibleDistance = new SeatingRule(RuleType.DistanceGreaterThan, "超远距离")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["s0", "s1"],
+                Priority = RulePriority.Low
+            };
+            impossibleDistance.SetParam(SeatingRule.ParamKeys.Distance, 20);
+            var solver = new SeatingSolver(room, students, [heightSort, impossibleDistance])
+            {
+                Strength = SolveStrength.High,
+                MaxSeconds = 1,
+                Seed = 20261217
+            };
+            SeatingResult result = solver.Solve();
+            layout = FlattenLayout(room);
+            return result;
+        }
+
+        SeatingResult first = Run(out string firstLayout);
+        SeatingResult second = Run(out string secondLayout);
+        Assert(first.IsSuccess && second.IsSuccess, "强档小规模确定性实例求解失败");
+        Assert(first.StopReason != SolveStopReason.TimeLimit
+            && second.StopReason != SolveStopReason.TimeLimit,
+            "强档小规模确定性实例不应因墙钟阶段截止误报超时："
+            + first.StopReason + "/" + second.StopReason);
+        Assert(first.StopReason == second.StopReason && firstLayout == secondLayout,
+            "强档小规模确定性实例固定种子结果不一致");
+        Assert(first.LnsAttempts <= 240 && second.LnsAttempts <= 240,
+            "确定性LNS尝试次数超过固定上限：" + first.LnsAttempts + "/" + second.LnsAttempts);
+    }
+
+    private static void ZeroStudentSolveClearsResidualSeatReferences()
+    {
+        var room = new Classroom(2, 2);
+        Student ghost = Student("ghost", "幽灵");
+        room.Seats[0, 0].Student = ghost;
+        room.Seats[1, 1].Student = ghost;
+        SeatingResult result = new SeatingSolver(room, [], []).Solve();
+        Assert(result != null && result.IsSuccess && result.StopReason == SolveStopReason.Completed,
+            "零人班求解状态异常：" + result?.StopReason);
+        Assert(room.GetActiveSeats().All(seat => seat.Student == null),
+            "零人班求解后仍残留旧学生座位引用");
+    }
+
+    private static void HardPriorityCannotYieldToSoftTolerance()
+    {
+        ObjectiveVector hardBetter = new();
+        hardBetter[RulePriority.Hard].UnmetCount = 1;
+        hardBetter[RulePriority.Hard].DeviationSum = 0.5;
+        hardBetter[RulePriority.Hard].WorstDeviation = 0.5;
+        hardBetter[RulePriority.High].UnmetCount = 1;
+        ObjectiveVector hardWorse = new();
+        hardWorse[RulePriority.Hard].UnmetCount = 1;
+        hardWorse[RulePriority.Hard].DeviationSum = 0.5005;
+        hardWorse[RulePriority.Hard].WorstDeviation = 0.5005;
+        hardWorse[RulePriority.High].UnmetCount = 0;
+        Assert(hardBetter.CompareTo(hardWorse) < 0,
+            "Hard层小于容差的偏差劣化不应被High层改善抵消");
+
+        var population = new ParetoPopulation(4);
+        Assert(population.Add([0, 1, 2, 3], hardBetter.Clone(), hardBetter),
+            "Pareto未接纳Hard基准全局最佳解");
+        Assert(!population.Add([1, 0, 2, 3], hardWorse.Clone(), hardBetter),
+            "Pareto接纳了Hard层轻微劣化解");
+
+        GeneticSearchResult ga = GeneticSeatingSearch.Run(
+            4, 4, [new[] { 0, 1, 2, 3 }, new[] { 1, 0, 2, 3 }], hardBetter.Clone(),
+            genome => genome[0] == 0 ? hardBetter.Clone() : hardWorse.Clone(),
+            genome => true,
+            () => Array.Empty<int>(),
+            source => Enumerable.Range(0, 4).Where(index => index != source).ToArray(),
+            0, new Random(20261217), 2, 8, () => true, null, CancellationToken.None);
+        Assert(ga.BestGenome == null || ga.BestGenome[0] == 0,
+            "GA将Hard层轻微劣化解选为最佳个体");
     }
 
     private static void LibraryFocusPolicyStateMachine()

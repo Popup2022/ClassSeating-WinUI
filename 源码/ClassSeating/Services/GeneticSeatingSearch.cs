@@ -211,7 +211,8 @@ namespace ClassSeating.Services
         private static bool IsHardNotWorse(ObjectiveVector candidate, ObjectiveVector best)
         {
             if (best == null) return true;
-            return ObjectiveVector.CompareLevelSummaries(candidate[0], best[0]) <= 0;
+            // Hard 层精确比较：不允许以小于 ComparisonTolerance 的偏差劣化进入 GA 最佳候选。
+            return ObjectiveVector.CompareLevelSummariesExact(candidate[0], best[0]) <= 0;
         }
 
         private static bool Chance(Random random, double probability, int randomness)

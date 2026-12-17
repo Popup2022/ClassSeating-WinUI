@@ -183,7 +183,8 @@ namespace ClassSeating.Services
         private bool IsCompatible(ObjectiveVector objective, ObjectiveVector globalBest)
         {
             if (globalBest == null) return true;
-            if (CompareLevel(objective[0], globalBest[0]) > 0) return false;
+            // Hard 层严格精确比较，容差只用于软层同层非支配。
+            if (ObjectiveVector.CompareLevelSummariesExact(objective[0], globalBest[0]) > 0) return false;
             int focus = FocusLevel(globalBest);
             for (int level = 0; level < focus; level++)
                 if (CompareLevel(objective[level], globalBest[level]) != 0) return false;
