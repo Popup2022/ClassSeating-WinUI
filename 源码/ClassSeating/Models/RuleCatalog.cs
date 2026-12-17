@@ -464,6 +464,7 @@ namespace ClassSeating.Models
                 "统计最近若干份快照，控制同一对学生成为同桌的累计次数，用于长期轮换。",
                 "所有学生 · 同桌重复 上限3轮2次")
                 .AsGraded()
+                .WithCriteria("取最近若干份快照，按当前同桌逐人统计与同一人同桌的累计次数；任一同桌组合次数超过“最大重复次数”即该学生未满足，偏差按超出次数占统计轮数的比例累计。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Count, "统计轮数", ParamValueType.Int, "3", 1, 20, 1, "轮",
                     "往前统计多少份快照，默认 3 轮。"))
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.MaxRepeat, "最大重复次数", ParamValueType.Int, "2", 1, 10, 1, "次",
@@ -611,6 +612,7 @@ namespace ClassSeating.Models
                 "同一张桌子的身高差不超过设定值，避免高矮悬殊影响视线或交流。",
                 "所有学生 · 同桌身高差不超过 10cm")
                 .AsGraded()
+                .WithCriteria("逐张同桌比较已入座且填写身高的同桌学生身高差；每张同桌的最大身高差不超过“最大身高差”才算达标，未填写身高者跳过；偏差为不达标同桌数占有效同桌数的比例。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.N, "最大身高差", ParamValueType.Int, "10", 0, 50, 1, "cm",
                     "同桌之间允许的最大身高差，填 10 表示相差不超过 10 厘米。")));
 
@@ -619,6 +621,7 @@ namespace ClassSeating.Models
                 "让同桌之间的成绩保持一定差距，便于以强带弱、互补互助。",
                 "所有学生 · 同桌成绩互补 15分")
                 .AsGraded()
+                .WithCriteria("逐张同桌比较已填写成绩的同桌学生成绩差；每张同桌的最大与最小成绩差达到“最小成绩差”才算达标，未填写成绩者跳过；偏差为不达标同桌数占有效同桌数的比例。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.N, "最小成绩差", ParamValueType.Int, "15", 0, 100, 1, "分",
                     "同桌之间希望达到的最小成绩差，填 15 表示至少相差 15 分。")));
 

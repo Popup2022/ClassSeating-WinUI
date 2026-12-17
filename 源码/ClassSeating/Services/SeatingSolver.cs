@@ -2935,7 +2935,12 @@ namespace ClassSeating.Services
             bool hasIds = rule.StudentIds != null && rule.StudentIds.Count > 0;
             // 固定座位按显式名单；禁止座位仅在“指定学生”或旧版“所有学生+名单”时按名单，
             // “所有学生排除…”的名单是排除项，不能限制被排除的学生。
+            // 两人/多人关系与引擎 GetPairSeats 同口径：旧版“所有学生+至少 2 个名单”按显式名单取人。
+            bool pairExplicitIds = rule.StudentSelector == StudentSelectorType.All
+                && rule.StudentIds != null && rule.StudentIds.Count >= 2
+                && RuleCatalog.Get(type)?.Subject == RuleSubjectKind.StudentPair;
             bool explicitIds = hasIds && (type == RuleType.FixedPosition
+                || pairExplicitIds
                 || rule.StudentSelector == StudentSelectorType.Individual
                 || (type == RuleType.NotFixedPosition && rule.StudentSelector == StudentSelectorType.All));
             if (explicitIds)

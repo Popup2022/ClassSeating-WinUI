@@ -3069,6 +3069,16 @@ internal static class Program
         Assert(height.Criteria.Contains("最小差异"), "身高排序的判定口径未说明最小差异");
         Assert(height.Params.Any(p => p.Key == SeatingRule.ParamKeys.MinGap),
             "身高排序缺少最小差异参数");
+
+        RuleTypeInfo heightLimit = RuleCatalog.Get(RuleType.DeskmateHeightLimit);
+        Assert(heightLimit.Criteria.Contains("最大身高差") && !heightLimit.Criteria.Contains("比例参数"),
+            "同桌身高差的判定口径被错误套用比例口径");
+        RuleTypeInfo gradeBalance = RuleCatalog.Get(RuleType.DeskmateGradeBalance);
+        Assert(gradeBalance.Criteria.Contains("最小成绩差") && !gradeBalance.Criteria.Contains("比例参数"),
+            "同桌成绩互补的判定口径被错误套用比例口径");
+        RuleTypeInfo repeatLimit = RuleCatalog.Get(RuleType.DeskmateRepeatLimit);
+        Assert(repeatLimit.Criteria.Contains("最大重复次数") && !repeatLimit.Criteria.Contains("全部/任一"),
+            "同桌重复次数上限的判定口径被错误套用全部/任一口径");
     }
 
     private static void MandatoryHardFixedRules()
@@ -5313,6 +5323,21 @@ internal static class Program
         SeatingResult result = solver.Solve();
         Assert(result.PreflightMessages.Any(message => message.Contains("不存在任何可行组合")),
             "成对硬约束冲突未在预检预警");
+
+        // 旧版“所有学生 + 显式名单”两人关系规则：求解器与引擎 GetPairSeats 一样按名单取人，
+        // 不能因为选择器是“所有学生”就退回全班学生而跳过成对硬约束可行性预警。
+        var c = Student("c", "丙");
+        var legacyPair = new SeatingRule(RuleType.DeskmatePair, "旧版全体加名单")
+        {
+            Id = "legacy-pair",
+            StudentSelector = StudentSelectorType.All, StudentIds = ["a", "b"],
+            Priority = RulePriority.Hard
+        };
+        var legacySolver = new SeatingSolver(room, [a, b, c], [fixedA, fixedB, legacyPair])
+        { Seed = 20261126 };
+        SeatingResult legacyResult = legacySolver.Solve();
+        Assert(legacyResult.PreflightMessages.Any(message => message.Contains("不存在任何可行组合")),
+            "旧版“所有学生+显式名单”成对硬约束未在求解预检中按名单预警");
     }
 
     private static void SoftTiebreakActiveWhenHardUnmet()
@@ -10253,6 +10278,34 @@ internal static class Program
             "超界座位范围未出现在诊断：" + string.Join(" | ", diagnosis));
         Assert(SeatingRule.IsSeatInRange(SeatRangeType.FrontRows, "9", 2, 0, 3, 2),
             "超大前N排的历史判定语义不应被解析改动破坏");
+
+        var badParam = new SeatingRule(RuleType.GenderMix, "越界比例")
+        {
+            Id = "bad-param",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        badParam.SetParam(SeatingRule.ParamKeys.Ratio, "1.5");
+        Assert(!RuleInput.ValidateParams(badParam, out string paramProblem)
+            && paramProblem.Contains("搭配比例"), "越界比例参数未被校验识别");
+        preflight = new RuleEngine(room, students, [badParam]).CollectPreflightMessages();
+        Assert(preflight.Any(m => m.Contains("规则参数输入有误") && m.Contains("搭配比例")),
+            "越界参数未出现在求解预检：" + string.Join(" | ", preflight));
+        cls.Rules.Clear();
+        cls.Rules.Add(badParam);
+        diagnosis = SeatingDiagnosis.Build(new SeatingResult(), cls, false);
+        Assert(diagnosis.Any(m => m.Contains("规则输入有误") && m.Contains("搭配比例")),
+            "越界参数未出现在诊断：" + string.Join(" | ", diagnosis));
+
+        var emptyParam = new SeatingRule(RuleType.AvoidOcclusion, "空参数")
+        {
+            Id = "empty-param",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        emptyParam.SetParam(SeatingRule.ParamKeys.N, "");
+        Assert(!RuleInput.ValidateParams(emptyParam, out string emptyProblem)
+            && emptyProblem.Contains("不能为空"), "空参数值未被校验识别");
 
         var badHeight = new SeatingRule(RuleType.MustBeFrontRow, "身高下限")
         {

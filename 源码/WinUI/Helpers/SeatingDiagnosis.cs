@@ -170,6 +170,8 @@ namespace ClassSeating.WinUI.Helpers
                     messages.Add("规则输入有误：两人关系规则至少需要 2 名不同学生（规则："
                         + RuleTree.DisplayName(rule) + "）");
                 }
+                if (!RuleInput.ValidateParams(rule, out string paramIssue))
+                    messages.Add("规则输入有误：" + paramIssue + "（规则：" + RuleTree.DisplayName(rule) + "）");
                 if (!RuleInput.UsesSeatRange(type)) continue;
                 if (!RuleInput.ValidateSeatRange(rule.SeatRange, rule.SeatRangeValue, room.Rows, room.Columns,
                     out string seatRangeIssue))

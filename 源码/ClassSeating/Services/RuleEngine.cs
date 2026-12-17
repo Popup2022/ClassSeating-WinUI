@@ -2619,6 +2619,8 @@ namespace ClassSeating.Services
                         messages.Add("座位范围输入有误（" + seatRangeProblem + "）：" + SafeSentence(rule));
                     }
                 }
+                if (!composite && !RuleInput.ValidateParams(rule, out string paramProblem))
+                    messages.Add("规则参数输入有误（" + paramProblem + "）：" + SafeSentence(rule));
 
                 if (rule.StudentSelector == StudentSelectorType.Individual)
                 {
