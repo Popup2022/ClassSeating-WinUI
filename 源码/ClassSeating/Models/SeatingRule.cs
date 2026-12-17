@@ -275,6 +275,7 @@ namespace ClassSeating.Models
             string v = GetParamString(key, null);
             if (v != null && int.TryParse(v.Trim(), NumberStyles.Integer,
                 CultureInfo.InvariantCulture, out int result)) return result;
+            if (string.IsNullOrWhiteSpace(v)) return GetCatalogDefaultInt(key, fallback);
             return fallback;
         }
 
@@ -283,6 +284,7 @@ namespace ClassSeating.Models
             string v = GetParamString(key, null);
             if (v != null && double.TryParse(v.Trim(), NumberStyles.Float,
                 CultureInfo.InvariantCulture, out double result) && double.IsFinite(result)) return result;
+            if (string.IsNullOrWhiteSpace(v)) return GetCatalogDefaultDouble(key, fallback);
             return fallback;
         }
 
@@ -290,7 +292,37 @@ namespace ClassSeating.Models
         {
             string v = GetParamString(key, null);
             if (v != null && bool.TryParse(v.Trim(), out bool result)) return result;
+            if (string.IsNullOrWhiteSpace(v)) return GetCatalogDefaultBool(key, fallback);
             return fallback;
+        }
+
+        private RuleParamSpec FindCatalogParamSpec(string key)
+        {
+            RuleTypeInfo info = RuleCatalog.Get(GetEffectiveType()) ?? RuleCatalog.Get(RuleType);
+            if (info?.Params == null) return null;
+            foreach (RuleParamSpec spec in info.Params)
+                if (spec != null && spec.Key == key) return spec;
+            return null;
+        }
+
+        private int GetCatalogDefaultInt(string key, int fallback)
+        {
+            string raw = FindCatalogParamSpec(key)?.DefaultValue;
+            return int.TryParse(raw?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture,
+                out int value) ? value : fallback;
+        }
+
+        private double GetCatalogDefaultDouble(string key, double fallback)
+        {
+            string raw = FindCatalogParamSpec(key)?.DefaultValue;
+            return double.TryParse(raw?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture,
+                out double value) && double.IsFinite(value) ? value : fallback;
+        }
+
+        private bool GetCatalogDefaultBool(string key, bool fallback)
+        {
+            string raw = FindCatalogParamSpec(key)?.DefaultValue;
+            return bool.TryParse(raw?.Trim(), out bool value) ? value : fallback;
         }
 
         /// <summary>
@@ -385,7 +417,7 @@ namespace ClassSeating.Models
             }
 
             Add("selector", StudentSelector.ToString());
-            Add("selectorValue", (StudentSelectorValue ?? "").Trim());
+            Add("selectorValue", CanonicalSelectorValue(StudentSelector, StudentSelectorValue));
             Add("students", string.Join("\u001f", GetSortedDistinctIds(StudentIds)));
 
             RuleTypeInfo info = RuleCatalog.Get(effectiveType);
@@ -409,6 +441,87 @@ namespace ClassSeating.Models
             Add("polarity", IsNegativeDirection ? RulePolarity.Negative.ToString()
                 : RulePolarity.Positive.ToString());
             return signature.ToString();
+        }
+
+        /// <summary>
+        /// 选择器取值的语义规范化：与 IsStudentMatch/校验共用全角、大小写与别名口径，
+        /// 用于语义签名/判重，避免“男”与“Male”、“１７５～１５０”与“150-175”被误判为不同规则。
+        /// </summary>
+        private static string CanonicalSelectorValue(StudentSelectorType selector, string raw)
+        {
+            switch (selector)
+            {
+                case StudentSelectorType.All:
+                case StudentSelectorType.Individual:
+                case StudentSelectorType.AllExcept:
+                case StudentSelectorType.ByNotLeader:
+                    return "";
+                case StudentSelectorType.ByGender:
+                    {
+                        string value = RuleInput.NormalizeSyntax(raw);
+                        if (Enum.TryParse(value, true, out Gender gender) && Enum.IsDefined(typeof(Gender), gender))
+                            return gender.ToString();
+                        if (value == "男" || value == "男生") return Gender.Male.ToString();
+                        if (value == "女" || value == "女生") return Gender.Female.ToString();
+                        if (value == "其他") return Gender.Other.ToString();
+                        return value;
+                    }
+                case StudentSelectorType.ByGroup:
+                    return RuleInput.NormalizeSyntax(raw);
+                case StudentSelectorType.ByLeader:
+                    {
+                        if (bool.TryParse(raw, out bool parsedLeader))
+                            return parsedLeader ? "True" : "False";
+                        string value = RuleInput.NormalizeSyntax(raw);
+                        if (value == "是" || value == "班干部") return "True";
+                        if (value == "否" || value == "非班干部") return "False";
+                        return value;
+                    }
+                case StudentSelectorType.ByVisionRange:
+                    {
+                        if (VisionHelper.TryParseRange(raw, out double min, out double max))
+                            return min.ToString("R", CultureInfo.InvariantCulture) + "-"
+                                + max.ToString("R", CultureInfo.InvariantCulture);
+                        return RuleInput.NormalizeRangeSyntax(raw);
+                    }
+                case StudentSelectorType.ByGradeRange:
+                case StudentSelectorType.ByHeightRange:
+                    {
+                        if (TryParseIntRange(raw, out int min, out int max))
+                            return min.ToString(CultureInfo.InvariantCulture) + "-"
+                                + max.ToString(CultureInfo.InvariantCulture);
+                        return RuleInput.NormalizeRangeSyntax(raw);
+                    }
+                case StudentSelectorType.ByCustom:
+                    return (raw ?? "").Trim();
+                case StudentSelectorType.ByArea:
+                    {
+                        string value = RuleInput.NormalizeRangeSyntax(raw).Replace(" ", "");
+                        if (value.StartsWith("前") || value.StartsWith("后"))
+                        {
+                            string body = value[1..];
+                            if (body.EndsWith("排")) body = body[..^1];
+                            if (RuleInput.TryParseInt(body, out int n) && n > 0)
+                                return value[0] + n.ToString(CultureInfo.InvariantCulture) + "排";
+                            return value;
+                        }
+                        if (value.StartsWith("第"))
+                        {
+                            string body = value[1..];
+                            if (body.EndsWith("排")) body = body[..^1];
+                            string[] parts = body.Split('-');
+                            if (parts.Length == 2
+                                && RuleInput.TryParseInt(parts[0], out int a) && a > 0
+                                && RuleInput.TryParseInt(parts[1], out int b) && b > 0)
+                                return "第" + Math.Min(a, b).ToString(CultureInfo.InvariantCulture)
+                                    + "-" + Math.Max(a, b).ToString(CultureInfo.InvariantCulture) + "排";
+                            return value;
+                        }
+                        return value;
+                    }
+                default:
+                    return (raw ?? "").Trim();
+            }
         }
 
         private static List<string> GetSortedDistinctIds(List<string> ids)

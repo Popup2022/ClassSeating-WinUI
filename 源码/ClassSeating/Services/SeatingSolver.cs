@@ -675,6 +675,15 @@ namespace ClassSeating.Services
                     FinalRepairBudgetMs, 10, CycleSourceLimit, finalRepairDeadlineMs,
                     deterministicRepair, 4000);
                 CaptureCurrentIfBetterExact(ref bestAssignment);
+                // 仅在“同桌成绩互补”仍为显著低优先级偏差（Low 层偏差和 ≥0.5）时做一次确定性首次改进补刀：
+                // 该指标按不达标同桌比例计偏差、缺少幅度梯度，单步陡降容易停在局部最优；
+                // 固定基准与低偏差尾部场景保持原有评估轨迹与评估次数不变。
+                if (deterministicRepair && HasActiveDeskmateGradeBalanceRule()
+                    && _curDeviationSums[RuleEngine.PriorityLevelCount - 1] >= 0.5)
+                {
+                    PolishFirstImprovement(token, 20000, ref bestAssignment);
+                    CaptureCurrentIfBetterExact(ref bestAssignment);
+                }
                 if (finalRepairDeadlineMs != long.MaxValue && sw.ElapsedMilliseconds >= finalRepairDeadlineMs)
                     reachedStageDeadline = true;
             }
@@ -1689,6 +1698,119 @@ namespace ClassSeating.Services
                 }
             }
             return changed;
+        }
+
+        private bool HasActiveDeskmateGradeBalanceRule()
+        {
+            foreach (SeatingRule rule in _rules)
+            {
+                if (!_ruleEngine.IsStandaloneRule(rule) || !_ruleEngine.IsScoredRule(rule)) continue;
+                if (rule.GetEffectiveType() == RuleType.DeskmateGradeBalance) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 确定性首次改进补刀：按座位顺序枚举可移动学生与所有有效座位的两两交换，
+        /// 仅接受“所有优先级层均不劣化且至少一项严格改善”的移动（不引入容差折扣），
+        /// 用于跳出粗粒度同桌指标（成绩互补按不达标同桌比例计偏差）的局部最优平台。
+        /// </summary>
+        private void PolishFirstImprovement(CancellationToken token, int maxEvaluations,
+            ref StudentSeatPair[] bestAssignment)
+        {
+            if (maxEvaluations <= 0) return;
+            List<Seat> movable = CollectMovableSeats();
+            if (movable.Count < 2) return;
+            HashSet<string> movableIds = [];
+            foreach (Seat seat in movable) movableIds.Add(seat.Student.Id);
+            List<Seat> allSeats = GetActiveSeatsCached();
+            if (allSeats.Count < 2) return;
+
+            int evaluated = 0;
+            while (evaluated < maxEvaluations)
+            {
+                token.ThrowIfCancellationRequested();
+                bool moved = false;
+                foreach (Seat a in movable)
+                {
+                    Student studentA = a.Student;
+                    if (studentA == null) continue;
+                    foreach (Seat b in allSeats)
+                    {
+                        if (ReferenceEquals(a, b)) continue;
+                        Student studentB = b.Student;
+                        if (studentB != null && !movableIds.Contains(studentB.Id)) continue;
+                        if (_hardAllowedSeats.Count > 0
+                            && (!IsSeatAllowed(studentA, b)
+                                || (studentB != null && !IsSeatAllowed(studentB, a))))
+                            continue;
+                        evaluated++;
+                        a.Student = studentB;
+                        b.Student = studentA;
+                        _ruleEngine.NotifySeatChange(a, b);
+                        _ruleEngine.FastEvaluateByPriority(_newPenalties, _newViolations,
+                            _newDeviationSums, _newWorstDeviations);
+                        if (CompareComponentwiseImprovement(_newViolations, _newDeviationSums, _newWorstDeviations,
+                                _curViolations, _curDeviationSums, _curWorstDeviations) < 0)
+                        {
+                            Array.Copy(_newPenalties, _curPenalties, RuleEngine.PriorityLevelCount);
+                            Array.Copy(_newViolations, _curViolations, RuleEngine.PriorityLevelCount);
+                            Array.Copy(_newDeviationSums, _curDeviationSums, RuleEngine.PriorityLevelCount);
+                            Array.Copy(_newWorstDeviations, _curWorstDeviations, RuleEngine.PriorityLevelCount);
+                            if (CompareExactScore(_curViolations, _curDeviationSums, _curWorstDeviations,
+                                    _bestViolations, _bestDeviationSums, _bestWorstDeviations) < 0)
+                            {
+                                Array.Copy(_curPenalties, _bestPenalties, RuleEngine.PriorityLevelCount);
+                                Array.Copy(_curViolations, _bestViolations, RuleEngine.PriorityLevelCount);
+                                Array.Copy(_curDeviationSums, _bestDeviationSums, RuleEngine.PriorityLevelCount);
+                                Array.Copy(_curWorstDeviations, _bestWorstDeviations, RuleEngine.PriorityLevelCount);
+                                bestAssignment = SaveAssignment();
+                            }
+                            moved = true;
+                            break;
+                        }
+                        a.Student = studentA;
+                        b.Student = studentB;
+                        _ruleEngine.NotifySeatChange(a, b);
+                        if (evaluated >= maxEvaluations) break;
+                    }
+                    if (moved || evaluated >= maxEvaluations) break;
+                }
+                if (!moved) break;
+            }
+        }
+
+        private static int CompareExactScore(int[] leftViolations, double[] leftDeviationSums,
+            double[] leftWorstDeviations, int[] rightViolations, double[] rightDeviationSums,
+            double[] rightWorstDeviations)
+        {
+            for (int level = 0; level < RuleEngine.PriorityLevelCount; level++)
+            {
+                int comparison = CompareLevelExact(level, leftViolations, leftDeviationSums,
+                    leftWorstDeviations, rightViolations, rightDeviationSums, rightWorstDeviations);
+                if (comparison != 0) return comparison;
+            }
+            return 0;
+        }
+
+        /// <summary>逐层逐项（未满足数、偏差和、最坏偏差）比较：任一项变差即拒绝，至少一项严格改善才接受。</summary>
+        private static int CompareComponentwiseImprovement(int[] leftViolations, double[] leftDeviationSums,
+            double[] leftWorstDeviations, int[] rightViolations, double[] rightDeviationSums,
+            double[] rightWorstDeviations)
+        {
+            bool anyBetter = false;
+            for (int level = 0; level < RuleEngine.PriorityLevelCount; level++)
+            {
+                if (leftViolations[level] > rightViolations[level]) return 1;
+                if (leftViolations[level] < rightViolations[level]) anyBetter = true;
+                int sumComparison = CompareExactValue(leftDeviationSums[level], rightDeviationSums[level]);
+                if (sumComparison > 0) return 1;
+                if (sumComparison < 0) anyBetter = true;
+                int worstComparison = CompareExactValue(leftWorstDeviations[level], rightWorstDeviations[level]);
+                if (worstComparison > 0) return 1;
+                if (worstComparison < 0) anyBetter = true;
+            }
+            return anyBetter ? -1 : 0;
         }
 
         private bool TryImproveByRotation(Stopwatch sw, CancellationToken token,

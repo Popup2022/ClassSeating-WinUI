@@ -6167,6 +6167,37 @@ internal static class Program
         };
         Assert(pairAll.GetSemanticSignature() != pairAny.GetSemanticSignature(),
             "PairAllRequired未进入关系规则语义签名");
+
+        string Sig(StudentSelectorType selector, string value, RuleType type = RuleType.VisionPriority)
+        {
+            return new SeatingRule(type, "选择器值")
+            {
+                StudentSelector = selector,
+                StudentSelectorValue = value
+            }.GetSemanticSignature();
+        }
+        Assert(Sig(StudentSelectorType.ByGender, "男") == Sig(StudentSelectorType.ByGender, "Male")
+            && Sig(StudentSelectorType.ByGender, "女生") == Sig(StudentSelectorType.ByGender, "ｆｅｍａｌｅ")
+            && Sig(StudentSelectorType.ByGender, "男") != Sig(StudentSelectorType.ByGender, "女"),
+            "性别选择器别名/全角/大小写未按同一语义规范化进签名");
+        Assert(Sig(StudentSelectorType.ByGroup, "一组") == Sig(StudentSelectorType.ByGroup, " 一组　")
+            && Sig(StudentSelectorType.ByGroup, "一组") != Sig(StudentSelectorType.ByGroup, "二组"),
+            "小组选择器空白/全角未规范化进签名");
+        Assert(Sig(StudentSelectorType.ByLeader, "是") == Sig(StudentSelectorType.ByLeader, "True")
+            && Sig(StudentSelectorType.ByLeader, "非班干部") == Sig(StudentSelectorType.ByLeader, "false"),
+            "班干部选择器别名未规范化进签名");
+        Assert(Sig(StudentSelectorType.ByGradeRange, "９０～８０") == Sig(StudentSelectorType.ByGradeRange, "80-90")
+            && Sig(StudentSelectorType.ByHeightRange, " １７５ — １５０ ") == Sig(StudentSelectorType.ByHeightRange, "150-175")
+            && Sig(StudentSelectorType.ByGradeRange, "80-90") != Sig(StudentSelectorType.ByGradeRange, "80"),
+            "成绩/身高范围选择器全角/倒序/单值未规范化进签名");
+        Assert(Sig(StudentSelectorType.ByVisionRange, "４．６～４．９") == Sig(StudentSelectorType.ByVisionRange, "4.9-4.6"),
+            "视力范围选择器全角/倒序未规范化进签名");
+        Assert(Sig(StudentSelectorType.ByArea, "第 3 - 1 排") == Sig(StudentSelectorType.ByArea, "第1-3排")
+            && Sig(StudentSelectorType.ByArea, "前 ２ 排") == Sig(StudentSelectorType.ByArea, "前2排")
+            && Sig(StudentSelectorType.ByArea, "前2排") != Sig(StudentSelectorType.ByArea, "后2排"),
+            "区域选择器全角/空白/倒序未规范化进签名");
+        Assert(Sig(StudentSelectorType.All, "遗留忽略值") == Sig(StudentSelectorType.All, ""),
+            "不读取取值的选择器签名仍受无关文本影响");
     }
 
     private static void NonFiniteRuleParametersFallBack()
@@ -11729,7 +11760,39 @@ internal static class Program
             SeatingRule seeded = new(info.Type, info.Name);
             Assert(RuleInput.ValidateParams(seeded, out string seedProblem),
                 "规则目录默认参数未通过校验：" + info.Type + " · " + seedProblem);
+            foreach (RuleParamSpec spec in info.Params)
+            {
+                var bare = new SeatingRule { RuleType = info.Type };
+                if (spec.Type == ParamValueType.Int)
+                {
+                    int expected = int.Parse(spec.DefaultValue, System.Globalization.CultureInfo.InvariantCulture);
+                    Assert(bare.GetParamInt(spec.Key, -999) == expected,
+                        "缺参整数回退与目录默认不一致：" + info.Type + "." + spec.Key);
+                }
+                else if (spec.Type == ParamValueType.Double)
+                {
+                    double expected = double.Parse(spec.DefaultValue, System.Globalization.CultureInfo.InvariantCulture);
+                    Assert(Math.Abs(bare.GetParamDouble(spec.Key, -999) - expected) < 1e-9,
+                        "缺参小数回退与目录默认不一致：" + info.Type + "." + spec.Key);
+                }
+                else if (spec.Type == ParamValueType.Bool)
+                {
+                    bool expected = bool.Parse(spec.DefaultValue);
+                    Assert(bare.GetParamBool(spec.Key, !expected) == expected,
+                        "缺参布尔回退与目录默认不一致：" + info.Type + "." + spec.Key);
+                }
+            }
         }
+        var bareDistance = new SeatingRule { RuleType = RuleType.DistanceLessThan, StudentSelector = StudentSelectorType.All };
+        Assert(bareDistance.GetSentence([]).Contains("距离 < 2 格"), "缺参距离描述未按目录默认值 2 显示");
+        var bareMultiApart = new SeatingRule { RuleType = RuleType.MultiApart, StudentSelector = StudentSelectorType.All };
+        Assert(bareMultiApart.GetSentence([]).Contains("距离 ≥ 3 格"), "缺参多人分散描述未按目录默认值 3 显示");
+        var bareLeader = new SeatingRule { RuleType = RuleType.LeaderPosition, StudentSelector = StudentSelectorType.All };
+        Assert(bareLeader.GetSentence([]).Contains("前2排"), "缺参班干部前排描述未按目录默认值 2 显示");
+        var bareConsecutive = new SeatingRule { RuleType = RuleType.NotConsecutiveInSeatRange, StudentSelector = StudentSelectorType.All };
+        Assert(bareConsecutive.GetSentence([]).Contains("连续 ≤ 2 次"), "缺参连续次数描述未按目录默认值 2 显示");
+        var bareHistory = new SeatingRule { RuleType = RuleType.FrontBackBalance, StudentSelector = StudentSelectorType.All };
+        Assert(bareHistory.HistoryCompareCount == 5, "缺参前后排均衡统计轮数未按目录默认值 5 回退");
 
         RuleTypeInfo fixedInfo = RuleCatalog.Get(RuleType.FixedPosition);
         RuleParamSpec rowSpec = fixedInfo.Params.Find(p => p.Key == SeatingRule.ParamKeys.Row);
