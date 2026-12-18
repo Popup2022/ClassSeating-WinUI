@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
+using System.Threading;
 
 namespace ClassSeating.Services
 {
@@ -33,20 +35,21 @@ namespace ClassSeating.Services
         /// <param name="seatCount">有效座位总数。</param>
         public static SolutionSpaceEstimate Estimate(IReadOnlyList<List<int>> domains, int seatCount, Random random)
         {
-            return EstimateCore(domains, seatCount, random, false);
+            return EstimateCore(domains, seatCount, random, false, CancellationToken.None);
         }
 
         /// <summary>
         /// 调用方保证每个域非空、无重复且下标都在 0 ~ seatCount-1 内时跳过去重清洗，
         /// 避免大教室满座时重复复制千万级下标。
         /// </summary>
-        internal static SolutionSpaceEstimate EstimateClean(IReadOnlyList<List<int>> domains, int seatCount, Random random)
+        internal static SolutionSpaceEstimate EstimateClean(IReadOnlyList<List<int>> domains, int seatCount, Random random,
+            CancellationToken token = default)
         {
-            return EstimateCore(domains, seatCount, random, true);
+            return EstimateCore(domains, seatCount, random, true, token);
         }
 
         private static SolutionSpaceEstimate EstimateCore(IReadOnlyList<List<int>> domains, int seatCount,
-            Random random, bool alreadyClean)
+            Random random, bool alreadyClean, CancellationToken token = default)
         {
             SolutionSpaceEstimate estimate = new();
             int n = domains?.Count ?? 0;
@@ -135,17 +138,26 @@ namespace ClassSeating.Services
             }
             else
             {
+                // 大班硬约束域通常按座位下标升序排列：用位图统计可选座位并按位序选择，
+                // 保持随机数调用次数/顺序与逐项扫描完全一致，避免 O(样本×人数×域大小) 扫描。
+                ulong[][] domainMasks = BuildSortedDomainMasks(cleaned, restrictedIndexes, seatCount);
+                // 超大受限图（如数千人同时受硬域限制）降低样本数，避免可行性预检吞掉全部求解限时；
+                // 小规模实例保持 256 次采样，确定性诊断与既有测试口径不变。
+                int sampleWalks = (long)restrictedIndexes.Count * seatCount > 500000 ? 32 : SampleWalks;
                 double logSum = double.NegativeInfinity;
-                for (int walk = 0; walk < SampleWalks; walk++)
+                for (int walk = 0; walk < sampleWalks; walk++)
                 {
-                    double sampleLog = SampleKnuthLog10(cleaned, restrictedIndexes, flexibleCount, seatCount, random);
+                    token.ThrowIfCancellationRequested();
+                    double sampleLog = domainMasks != null
+                        ? SampleKnuthLog10ByMask(domainMasks, flexibleCount, seatCount, random)
+                        : SampleKnuthLog10(cleaned, restrictedIndexes, flexibleCount, seatCount, random);
                     // 走不通的随机游走对应 0 个方案，必须计入分母，否则估计值会被系统性高估。
                     if (!double.IsNegativeInfinity(sampleLog))
                         logSum = AddLog10(logSum, sampleLog);
                 }
                 log10Count = double.IsNegativeInfinity(logSum)
                     ? double.NegativeInfinity
-                    : logSum - Math.Log10(SampleWalks);
+                    : logSum - Math.Log10(sampleWalks);
             }
 
             estimate.Success = true;
@@ -227,6 +239,75 @@ namespace ClassSeating.Services
             double max = Math.Max(logA, logB);
             double min = Math.Min(logA, logB);
             return max + Math.Log10(1.0 + Math.Pow(10.0, min - max));
+        }
+
+
+        /// <summary>
+        /// 为升序排列的受限学生域构建座位位图；仅当全部受限域严格递增时启用快速路径，
+        /// 其余（乱序域）仍走原始逐项扫描，保证估算结果与随机序列不变。
+        /// </summary>
+        private static ulong[][] BuildSortedDomainMasks(IReadOnlyList<List<int>> domains,
+            List<int> restricted, int seatCount)
+        {
+            if (restricted == null || restricted.Count == 0) return null;
+            int words = (seatCount + 63) / 64;
+            ulong[][] masks = new ulong[restricted.Count][];
+            for (int depth = 0; depth < restricted.Count; depth++)
+            {
+                List<int> domain = domains[restricted[depth]];
+                ulong[] mask = new ulong[words];
+                int previous = -1;
+                foreach (int seat in domain)
+                {
+                    if (seat <= previous || seat < 0 || seat >= seatCount) return null;
+                    previous = seat;
+                    mask[seat >> 6] |= 1UL << (seat & 63);
+                }
+                masks[depth] = mask;
+            }
+            return masks;
+        }
+
+        /// <summary>
+        /// 位图版 Knuth 采样：每个深度仍只调用一次 random.Next(available)，选取域顺序中
+        /// 第 pickIndex 个未使用座位，和 SampleKnuthLog10 的输出逐位一致。
+        /// </summary>
+        private static double SampleKnuthLog10ByMask(ulong[][] domainMasks, int flexibleCount,
+            int seatCount, Random random)
+        {
+            int words = (seatCount + 63) / 64;
+            ulong[] used = new ulong[words];
+            double log = 0;
+            for (int depth = 0; depth < domainMasks.Length; depth++)
+            {
+                ulong[] mask = domainMasks[depth];
+                int available = 0;
+                for (int w = 0; w < words; w++)
+                    available += BitOperations.PopCount(mask[w] & ~used[w]);
+                if (available == 0) return double.NegativeInfinity;
+                log += Math.Log10(available);
+                int pickIndex = random.Next(available);
+                int chosen = -1;
+                for (int w = 0; w < words; w++)
+                {
+                    ulong availableBits = mask[w] & ~used[w];
+                    int count = BitOperations.PopCount(availableBits);
+                    if (pickIndex >= count)
+                    {
+                        pickIndex -= count;
+                        continue;
+                    }
+                    ulong bits = availableBits;
+                    while (pickIndex-- > 0) bits &= bits - 1;
+                    chosen = (w << 6) + BitOperations.TrailingZeroCount(bits);
+                    break;
+                }
+                if (chosen < 0) return double.NegativeInfinity;
+                used[chosen >> 6] |= 1UL << (chosen & 63);
+            }
+            double permutationLog = Log10PermutationCount(seatCount - domainMasks.Length, flexibleCount);
+            if (double.IsNegativeInfinity(permutationLog)) return double.NegativeInfinity;
+            return log + permutationLog;
         }
 
         /// <summary>

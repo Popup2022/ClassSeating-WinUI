@@ -1478,8 +1478,13 @@ namespace ClassSeating.Services
                 if (issue.IncludeDetail) issue.Detail = "有效入座学生不足 2 人，暂不计算排序满足程度。";
                 return;
             }
-
             double minGap = GetSortMinGap(rule, byVision);
+            if (placed.Count > 512)
+            {
+                // 大规模班级：按排聚合 + 排序计数，避免 O(N²) 逆序对与 O(座位²) 线性去重。
+                DescribeSortIssueLarge(placed, seats, byVision, reverse, minGap, issue);
+                return;
+            }
             int comparable = 0, badPairs = 0;
             string firstExample = null;
             for (int i = 0; i < placed.Count; i++)
@@ -1521,6 +1526,141 @@ namespace ClassSeating.Services
             issue.Detail = (byVision ? "视力" : "身高") + "顺序有 " + badPairs + "/" + comparable
                 + " 对比较为逆序，原始顺序率 " + orderRate.ToString("0.0", CultureInfo.InvariantCulture) + "%";
             if (badPairs > 0) issue.Detail += "（如 " + firstExample + "）";
+        }
+
+        /// <summary>
+        /// 大规模排序规则违规定位：按排维护最高/最低优先级聚合，可在 O(N + R) 内标出所有
+        /// 参与逆序对的座位；需要明细时再用排序 + 树状数组在 O(N log N) 统计可比对与逆序对。
+        /// 与逐对枚举口径一致（属性差超过 MinGap，高优先级学生在更后排才算逆序）。
+        /// </summary>
+        private void DescribeSortIssueLarge(List<Student> placed, List<Seat> seats,
+            bool byVision, bool reverse, double minGap, RuleIssue issue)
+        {
+            int count = placed.Count;
+            int rows = Math.Max(1, _classroom.Rows);
+            double threshold = minGap + 1e-9;
+            double[] priority = new double[count];
+            for (int i = 0; i < count; i++)
+            {
+                double attr = SortAttribute(placed[i], byVision);
+                priority[i] = reverse ? -attr : attr;
+            }
+
+            double[] rowMin = new double[rows];
+            double[] rowMax = new double[rows];
+            Array.Fill(rowMin, double.PositiveInfinity);
+            Array.Fill(rowMax, double.NegativeInfinity);
+            for (int i = 0; i < count; i++)
+            {
+                int row = seats[i].Row;
+                if (row < 0 || row >= rows) continue;
+                if (priority[i] < rowMin[row]) rowMin[row] = priority[i];
+                if (priority[i] > rowMax[row]) rowMax[row] = priority[i];
+            }
+            double[] maxBefore = new double[rows];
+            double[] minAfter = new double[rows];
+            double runningMax = double.NegativeInfinity;
+            for (int row = 0; row < rows; row++)
+            {
+                maxBefore[row] = runningMax;
+                if (rowMax[row] > runningMax) runningMax = rowMax[row];
+            }
+            double runningMin = double.PositiveInfinity;
+            for (int row = rows - 1; row >= 0; row--)
+            {
+                minAfter[row] = runningMin;
+                if (rowMin[row] < runningMin) runningMin = rowMin[row];
+            }
+
+            HashSet<int> seenSeats = [];
+            for (int i = 0; i < count; i++)
+            {
+                int row = seats[i].Row;
+                if (row < 0 || row >= rows) continue;
+                bool marked = (!double.IsNegativeInfinity(maxBefore[row])
+                        && maxBefore[row] - priority[i] > threshold)
+                    || (!double.IsPositiveInfinity(minAfter[row])
+                        && priority[i] - minAfter[row] > threshold);
+                if (!marked) continue;
+                Seat seat = seats[i];
+                if (!seenSeats.Add(seat.Row * 1000 + seat.Column)) continue;
+                issue.Seats.Add(new SeatRef
+                {
+                    Row = seat.Row,
+                    Column = seat.Column,
+                    StudentId = placed[i].Id
+                });
+            }
+            if (!issue.IncludeDetail) return;
+
+            List<double> attrs = new(count);
+            for (int i = 0; i < count; i++) attrs.Add(SortAttribute(placed[i], byVision));
+            attrs.Sort();
+            int comparable = 0;
+            int start = 0;
+            for (int i = 0; i < count; i++)
+            {
+                while (start < i && attrs[i] - attrs[start] > threshold) start++;
+                comparable += start;
+            }
+
+            List<(double P, int Row)> byPriority = new(count);
+            for (int i = 0; i < count; i++) byPriority.Add((priority[i], seats[i].Row));
+            byPriority.Sort((a, b) =>
+            {
+                int compare = a.P.CompareTo(b.P);
+                return compare != 0 ? compare : a.Row.CompareTo(b.Row);
+            });
+            int[] fenwick = new int[rows + 2];
+            int added = 0;
+            int badPairs = 0;
+            for (int i = 0; i < count; i++)
+            {
+                while (added < i && byPriority[i].P - byPriority[added].P > threshold)
+                {
+                    int idx = byPriority[added].Row + 1;
+                    for (int x = idx; x < fenwick.Length; x += x & -x) fenwick[x]++;
+                    added++;
+                }
+                int row = byPriority[i].Row;
+                int notAfter = 0;
+                for (int x = row + 1; x > 0; x -= x & -x) notAfter += fenwick[x];
+                badPairs += added - notAfter;
+            }
+
+            issue.EvaluatedCount = comparable;
+            issue.IssueCount = badPairs;
+            issue.MetricLabel = "对比较逆序";
+            if (comparable == 0)
+            {
+                issue.Detail = "没有达到“最小差异”的可比学生对，暂不构成排序约束。";
+                return;
+            }
+            double orderRate = (1.0 - (double)badPairs / comparable) * 100.0;
+            issue.Detail = (byVision ? "视力" : "身高") + "顺序有 " + badPairs + "/" + comparable
+                + " 对比较为逆序，原始顺序率 " + orderRate.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+            if (badPairs > 0)
+            {
+                string example = null;
+                for (int i = 0; i < count && example == null; i++)
+                {
+                    int behindRow = seats[i].Row;
+                    if (behindRow < 0 || behindRow >= rows) continue;
+                    if (double.IsPositiveInfinity(minAfter[behindRow])) continue;
+                    if (priority[i] - minAfter[behindRow] <= threshold) continue;
+                    for (int j = 0; j < count; j++)
+                    {
+                        if (seats[j].Row <= behindRow) continue;
+                        if (priority[i] - priority[j] <= threshold) continue;
+                        example = placed[j].Name + "（" + SortAttrText(placed[j], byVision) + "，"
+                            + SeatText(seats[j].Row, seats[j].Column) + "）却在 "
+                            + placed[i].Name + "（" + SortAttrText(placed[i], byVision) + "，"
+                            + SeatText(seats[i].Row, seats[i].Column) + "）之后";
+                        break;
+                    }
+                }
+                if (example != null) issue.Detail += "（如 " + example + "）";
+            }
         }
 
         private void DescribeGenderMixIssue(SeatingRule rule, RuleIssue issue, bool requireMixed)
@@ -3183,6 +3323,20 @@ namespace ClassSeating.Services
         /// <summary>解析单条规则的量化满足程度；严格规则仍保留二值达标判定。</summary>
         public RuleAnalysis AnalyzeRule(SeatingRule rule)
         {
+            return AnalyzeRuleCore(rule, false);
+        }
+
+        /// <summary>
+        /// 求解收尾复用刚完成的顶层规则评价缓存，避免对大型排序规则再重复一次全量 O(N²) 评价；
+        /// 仅用于同一布局刚完成 EvaluateAllRules 之后，公开 AnalyzeRule 仍保持重新求值语义。
+        /// </summary>
+        internal RuleAnalysis AnalyzeRuleUsingCache(SeatingRule rule)
+        {
+            return AnalyzeRuleCore(rule, true);
+        }
+
+        private RuleAnalysis AnalyzeRuleCore(SeatingRule rule, bool allowCache)
+        {
             RuleAnalysis analysis = new()
             {
                 RuleId = rule?.Id,
@@ -3195,7 +3349,12 @@ namespace ClassSeating.Services
             if (rule == null || !analysis.IsScored) return analysis;
 
             PrepareEvaluation();
-            RuleEvaluation result = EvaluateRuleExact(rule, [], 0, null);
+            RuleEvaluation result;
+            bool cacheable = allowCache && !string.IsNullOrEmpty(rule.Id)
+                && _ruleMap.TryGetValue(rule.Id, out SeatingRule mapped)
+                && ReferenceEquals(mapped, rule);
+            if (!cacheable || !_evaluationCache.TryGet(rule.Id, out result))
+                result = EvaluateRuleExact(rule, [], 0, null);
             analysis.IsSatisfied = result.Satisfied;
             bool composite = rule.IsComposite || IsCompositeType(rule.RuleType);
             analysis.IsGraded = !composite && IsGradedRuleType(rule.GetEffectiveType());

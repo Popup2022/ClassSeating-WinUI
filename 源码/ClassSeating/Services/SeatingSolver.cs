@@ -59,6 +59,7 @@ namespace ClassSeating.Services
         private long _temperatureProbeDeadlineMs = long.MaxValue;
         private List<Seat> _activeSeats;
         private Dictionary<string, int> _studentTokenIndex;
+        private Dictionary<string, Student> _studentLookup;
         private bool? _initiallyAllSeated;
 
         // 分层精确目标缓存：0=硬约束，1=高，2=中，3=低。
@@ -257,6 +258,7 @@ namespace ClassSeating.Services
         {
             _activeSeats = null;
             _studentTokenIndex = null;
+            _studentLookup = null;
             try
             {
                 _ruleEngine.BeginSolveSelectionCache();
@@ -267,6 +269,7 @@ namespace ClassSeating.Services
                 _ruleEngine.EndSolveSelectionCache();
                 _activeSeats = null;
                 _studentTokenIndex = null;
+                _studentLookup = null;
             }
         }
 
@@ -380,7 +383,7 @@ namespace ClassSeating.Services
             // 不再做一次 O(N·R·C) 的全员座位扫描；直接反射调用私有重建入口时仍由 LNS 惰性计算兜底。
             _initiallyAllSeated = true;
             ReportProgress("初始化", 0, 0, sw, false, "Hard允许域增广匹配完成");
-            AddFeasibleSolutionEstimate(result);
+            AddFeasibleSolutionEstimate(result, token);
             AddPairHardPreflightWarnings(result);
 
             // 先划出完整阶段预算，再让初始化修复使用其中的一小段，避免初始化吞掉独立 GA 时间片。
@@ -465,7 +468,10 @@ namespace ClassSeating.Services
 
             double coolingRate = ComputeCoolingRate(coreSeconds);
             _temperatureProbeDeadlineMs = Math.Min(coreDeadlineMs, prefixDeadlineMs);
-            _initialTemperature = EstimateTemperatureScale(sw, token, movableSeats, activeSeats);
+            // 初始修复已达成全部层级最优时退火循环不会执行，跳过温度探针，避免无意义评估与耗时。
+            _initialTemperature = IsPerfectObjective(_bestViolations, _bestDeviationSums, _bestWorstDeviations)
+                ? 1.0
+                : EstimateTemperatureScale(sw, token, movableSeats, activeSeats);
             result.InitialTemperature = _initialTemperature;
             _minTemperature = Math.Max(0.001, _initialTemperature * 0.0025);
             double temperature = _initialTemperature;
@@ -755,7 +761,7 @@ namespace ClassSeating.Services
             foreach (SeatingRule rule in _rules)
             {
                 if (rule == null || !_ruleEngine.IsStandaloneRule(rule) || !_ruleEngine.IsScoredRule(rule)) continue;
-                result.RuleAnalyses.Add(_ruleEngine.AnalyzeRule(rule));
+                result.RuleAnalyses.Add(_ruleEngine.AnalyzeRuleUsingCache(rule));
             }
             result.BestObjective = _ruleEngine.EvaluateObjective();
             result.SkipStats = _ruleEngine.CollectMissingFieldStats();
@@ -794,7 +800,7 @@ namespace ClassSeating.Services
             foreach (SeatingRule rule in _rules)
             {
                 if (rule == null || !_ruleEngine.IsStandaloneRule(rule) || !_ruleEngine.IsScoredRule(rule)) continue;
-                result.RuleAnalyses.Add(_ruleEngine.AnalyzeRule(rule));
+                result.RuleAnalyses.Add(_ruleEngine.AnalyzeRuleUsingCache(rule));
             }
             // 跳过字段统计必须基于最终布局（尤其按区域选择器会随座位变化），
             // 不能沿用排座前旧座位上的匹配对象。
@@ -1094,7 +1100,7 @@ namespace ClassSeating.Services
         }
 
         /// <summary>把硬约束允许域下的可行方案数量级估算写入预检提示与结果。</summary>
-        private void AddFeasibleSolutionEstimate(SeatingResult result)
+        private void AddFeasibleSolutionEstimate(SeatingResult result, CancellationToken token = default)
         {
             List<Seat> activeSeats = GetActiveSeatsCached();
             if (_students.Count == 0 || activeSeats.Count == 0) return;
@@ -1125,7 +1131,7 @@ namespace ClassSeating.Services
                 domains.Add(indices);
             }
             Random estimatorRandom = _seed > 0 ? new Random(_seed ^ 0x51F3E2) : new Random(Guid.NewGuid().GetHashCode());
-            SolutionSpaceEstimate estimate = SolutionSpaceEstimator.EstimateClean(domains, activeSeats.Count, estimatorRandom);
+            SolutionSpaceEstimate estimate = SolutionSpaceEstimator.EstimateClean(domains, activeSeats.Count, estimatorRandom, token);
             if (estimate == null || !estimate.Success || string.IsNullOrEmpty(estimate.Message)) return;
             result.FeasibleSolutionLog10 = estimate.Feasible ? estimate.Log10Count : double.NegativeInfinity;
             result.FeasibleSolutionExact = estimate.Exact;
@@ -2976,15 +2982,57 @@ namespace ClassSeating.Services
             remaining.RemoveAll(student => assigned.ContainsKey(student));
 
             // 无域限制学生按原排序偏好填剩余座位；只有真实受限学生需要参与增广路。
-            List<Student> flexible = remaining.FindAll(student => allowedSeats[student.Id].Count == activeSeats.Count);
-            remaining.RemoveAll(student => flexible.Contains(student));
+            // 一次线性划分替代 List.FindAll + RemoveAll(Contains) 的 O(N²) 扫描。
+            List<Student> flexible = new(remaining.Count);
+            List<Student> constrained = [];
+            foreach (Student student in remaining)
+            {
+                if (allowedSeats[student.Id].Count == activeSeats.Count) flexible.Add(student);
+                else constrained.Add(student);
+            }
+            remaining = constrained;
 
             HashSet<Student> visitedStudents = [];
             HashSet<Seat> reachableSeats = [];
+            // 大规模非确定性实例优先“空座直达”增广：先在允许域内找空座，只有无处直达时才沿增广路换位。
+            // 小规模确定性实例保留原增广顺序，确保固定基准与确定性诊断的初始布局不变。
+            bool fastMatching = !IsDeterministicInstance(_students.Count, _rules.Count);
             bool Augment(Student student, HashSet<Student> visited, HashSet<Seat> reachable)
             {
                 if (!visited.Add(student)) return false;
-                List<Seat> options = allowedSeats[student.Id]
+                AllowedSeatDomain domain = allowedSeats[student.Id];
+                if (fastMatching)
+                {
+                    // AllowedSeatDomain 按有效座位行优先顺序枚举（activeKeys 来自 Classroom.GetActiveSeats），
+                    // 与原 OrderBy(Row).ThenBy(Column) 顺序一致。
+                    foreach (int key in domain)
+                    {
+                        Seat seat = SeatByKey(key);
+                        if (seat == null || !seat.IsActive) continue;
+                        reachable.Add(seat);
+                        if (!owner.ContainsKey(seat))
+                        {
+                            owner[seat] = student;
+                            assigned[student] = seat;
+                            return true;
+                        }
+                    }
+                    foreach (int key in domain)
+                    {
+                        Seat seat = SeatByKey(key);
+                        if (seat == null || !seat.IsActive) continue;
+                        reachable.Add(seat);
+                        if (!owner.TryGetValue(seat, out Student previous)) continue;
+                        if (Augment(previous, visited, reachable))
+                        {
+                            owner[seat] = student;
+                            assigned[student] = seat;
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                List<Seat> options = domain
                     .Select(SeatByKey)
                     .Where(seat => seat != null && seat.IsActive)
                     .OrderBy(seat => seat.Row)
@@ -3242,10 +3290,16 @@ namespace ClassSeating.Services
                     int bit = seat.Row * columns + seat.Column;
                     mask[bit >> 6] |= 1UL << (bit & 63);
                 }
+                Dictionary<AllowedSeatDomain, AllowedSeatDomain> intersections = [];
                 foreach (Student student in targets)
                 {
                     if (!domains.TryGetValue(student.Id, out AllowedSeatDomain domain)) continue;
-                    domains[student.Id] = domain.Intersect(mask);
+                    if (!intersections.TryGetValue(domain, out AllowedSeatDomain restricted))
+                    {
+                        restricted = domain.Intersect(mask);
+                        intersections[domain] = restricted;
+                    }
+                    domains[student.Id] = restricted;
                 }
             }
 
@@ -3407,6 +3461,19 @@ namespace ClassSeating.Services
                 : null;
         }
 
+        private Dictionary<string, Student> GetStudentLookup()
+        {
+            if (_studentLookup != null) return _studentLookup;
+            Dictionary<string, Student> lookup = new(_students.Count, StringComparer.Ordinal);
+            foreach (Student student in _students)
+            {
+                if (student != null && !string.IsNullOrEmpty(student.Id))
+                    lookup.TryAdd(student.Id, student);
+            }
+            _studentLookup = lookup;
+            return lookup;
+        }
+
         private List<Student> GetRuleStudents(SeatingRule rule)
         {
             List<Student> list = [];
@@ -3427,6 +3494,16 @@ namespace ClassSeating.Services
             if (explicitIds)
             {
                 HashSet<string> seenIds = new(StringComparer.Ordinal);
+                if (rule.StudentIds.Count > 8)
+                {
+                    Dictionary<string, Student> lookup = GetStudentLookup();
+                    foreach (string id in rule.StudentIds)
+                    {
+                        if (string.IsNullOrEmpty(id) || !seenIds.Add(id)) continue;
+                        if (lookup.TryGetValue(id, out Student match)) list.Add(match);
+                    }
+                    return list;
+                }
                 foreach (string id in rule.StudentIds)
                 {
                     if (string.IsNullOrEmpty(id) || !seenIds.Add(id)) continue;

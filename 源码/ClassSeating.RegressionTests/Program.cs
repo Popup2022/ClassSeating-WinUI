@@ -306,7 +306,11 @@ internal static class Program
             Test("无实际变化的撤销守卫判定", UndoNoOpGuards),
             Test("求解期只读缓存与增量评价结果一致", SolverScopedCachesMatchUncachedEvaluation),
             Test("规则预设与子预设目录参数方向一致", PresetSubPresetCatalogConsistency),
-            Test("旧seat规范化往返只读复核", LegacySeatRoundTripNormalizationStable)
+            Test("旧seat规范化往返只读复核", LegacySeatRoundTripNormalizationStable),
+            Test("可行解估算位图路径与逐项采样一致", SolutionSpaceSamplingBitmapMatchesScan),
+            Test("大规模排序违规定位与逐项统计一致", LargeSortIssueFastPathMatchesPairCount),
+            Test("大规模硬域分组限时求解完成且落座合规", LargeHardRangeSolveCompletesAndRespectsDomains),
+            Test("大规模显式名单求解使用索引查找", LargeExplicitListSolveUsesIndexedLookup)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -14241,6 +14245,214 @@ internal static class Program
         {
             AssertObjectiveEqual(cached.EvaluateObjective(), reference.EvaluateObjective(), "结束缓存后");
         }
+    }
+
+    private static void SolutionSpaceSamplingBitmapMatchesScan()
+    {
+        List<List<int>> sortedDomains = [];
+        for (int i = 0; i < 16; i++)
+        {
+            List<int> domain = [];
+            for (int seat = 0; seat < 20; seat++)
+                if (seat != i) domain.Add(seat);
+            sortedDomains.Add(domain);
+        }
+        SolutionSpaceEstimate fast = SolutionSpaceEstimator.Estimate(sortedDomains, 20, new Random(12345));
+        Assert(fast.Success && fast.Feasible && !fast.Exact, "位图采样路径应为可行采样估算");
+        // 测试内逐项扫描参考实现：与旧 SampleKnuthLog10 相同的随机调用与对数累加。
+        Random referenceRandom = new(12345);
+        double logSum = double.NegativeInfinity;
+        for (int walk = 0; walk < 256; walk++)
+        {
+            bool[] used = new bool[20];
+            double sampleLog = 0;
+            bool deadEnd = false;
+            foreach (List<int> domain in sortedDomains)
+            {
+                int available = 0;
+                foreach (int seat in domain)
+                    if (!used[seat]) available++;
+                if (available == 0) { deadEnd = true; break; }
+                sampleLog += Math.Log10(available);
+                int pick = referenceRandom.Next(available);
+                int chosen = -1;
+                foreach (int seat in domain)
+                {
+                    if (used[seat]) continue;
+                    if (pick == 0) { chosen = seat; break; }
+                    pick--;
+                }
+                used[chosen] = true;
+            }
+            if (deadEnd) continue;
+            logSum = double.IsNegativeInfinity(logSum)
+                ? sampleLog
+                : Math.Max(logSum, sampleLog) + Math.Log10(1.0 + Math.Pow(10.0,
+                    Math.Min(logSum, sampleLog) - Math.Max(logSum, sampleLog)));
+        }
+        double referenceLog = logSum - Math.Log10(256);
+        Assert(Math.Abs(fast.Log10Count - referenceLog) < 1e-12,
+            "位图采样结果与逐项扫描参考不一致：" + fast.Log10Count + " vs " + referenceLog);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        bool canceled = false;
+        try
+        {
+            SolutionSpaceEstimator.EstimateClean(sortedDomains, 20, new Random(7), cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            canceled = true;
+        }
+        Assert(canceled, "可行解估算未响应取消令牌");
+    }
+
+    private static void LargeSortIssueFastPathMatchesPairCount()
+    {
+        const int rows = 20, columns = 30, count = 600;
+        var room = new Classroom(rows, columns);
+        List<Student> students = [];
+        for (int i = 0; i < count; i++)
+        {
+            Student student = Student("s" + i, "学生" + i);
+            student.Height = 150 + i % 40;
+            students.Add(student);
+        }
+        var rule = new SeatingRule(RuleType.HeightSort, "身高排序")
+        {
+            Id = "large-sort-issue",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        rule.ApplyCatalogDefaults();
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+        Seat[] seatByStudent = new Seat[count];
+        for (int i = 0; i < count; i++)
+        {
+            int index = (i * 37 + 11) % (rows * columns);
+            Seat seat = room.Seats[index / columns, index % columns];
+            seat.Student = students[i];
+            seatByStudent[i] = seat;
+        }
+        int expectedComparable = 0, expectedBad = 0;
+        HashSet<int> expectedSeats = [];
+        double minGap = Math.Max(0, rule.GetParamDouble(SeatingRule.ParamKeys.MinGap, 3.0));
+        for (int i = 0; i < count; i++)
+        {
+            for (int j = i + 1; j < count; j++)
+            {
+                double gap = students[i].Height - students[j].Height;
+                if (Math.Abs(gap) <= minGap + 1e-9) continue;
+                expectedComparable++;
+                bool iFirst = gap < 0;
+                Seat ahead = iFirst ? seatByStudent[i] : seatByStudent[j];
+                Seat behind = iFirst ? seatByStudent[j] : seatByStudent[i];
+                if (behind.Row >= ahead.Row) continue;
+                expectedBad++;
+                expectedSeats.Add(ahead.Row * 1000 + ahead.Column);
+                expectedSeats.Add(behind.Row * 1000 + behind.Column);
+            }
+        }
+        Assert(expectedComparable > 0 && expectedBad > 0, "测试布局应包含可比对与逆序对");
+        var engine = new RuleEngine(room, students, [rule]);
+        RuleAnalysis analysis = engine.AnalyzeRule(rule);
+        Assert(analysis.IsGraded && !analysis.IsSatisfied, "大规模排序违规应判未满足");
+        Assert(analysis.EvaluatedCount == expectedComparable && analysis.IssueCount == expectedBad,
+            "大规模排序违规统计与逐对口径不一致：" + analysis.IssueCount + "/" + analysis.EvaluatedCount
+            + "，期望 " + expectedBad + "/" + expectedComparable);
+        HashSet<int> actualSeats = [.. analysis.Seats.Select(seat => seat.Row * 1000 + seat.Column)];
+        Assert(actualSeats.SetEquals(expectedSeats),
+            "大规模排序违规座位定位与逐对口径不一致：" + actualSeats.Count + " vs " + expectedSeats.Count);
+        Assert(analysis.Explanation.Contains(expectedBad + "/" + expectedComparable),
+            "大规模排序违规说明缺少逆序对数量：" + analysis.Explanation);
+    }
+
+    private static void LargeHardRangeSolveCompletesAndRespectsDomains()
+    {
+        const int rows = 60, columns = 60, count = 3600;
+        var room = new Classroom(rows, columns);
+        List<Student> students = new(count);
+        for (int i = 0; i < count; i++)
+        {
+            Student student = Student("f" + i, "学生" + i);
+            student.Group = i < count / 2 ? "左" : "右";
+            student.Height = 150 + i % 40;
+            students.Add(student);
+        }
+        var left = new SeatingRule(RuleType.MustInSeatRange, "左半区")
+        {
+            Id = "large-left",
+            StudentSelector = StudentSelectorType.ByGroup,
+            StudentSelectorValue = "左",
+            SeatRange = SeatRangeType.LeftColumns,
+            SeatRangeValue = "30",
+            Priority = RulePriority.Hard
+        };
+        var right = new SeatingRule(RuleType.MustInSeatRange, "右半区")
+        {
+            Id = "large-right",
+            StudentSelector = StudentSelectorType.ByGroup,
+            StudentSelectorValue = "右",
+            SeatRange = SeatRangeType.RightColumns,
+            SeatRangeValue = "30",
+            Priority = RulePriority.Hard
+        };
+        var solver = new SeatingSolver(room, students, [left, right])
+        {
+            MaxSeconds = 1,
+            Seed = 20261215
+        };
+        Stopwatch sw = Stopwatch.StartNew();
+        SeatingResult result = solver.Solve();
+        sw.Stop();
+        Assert(result != null && result.IsSuccess && AllStudentsSeatedOnce(room, students),
+            "3600 人硬域分组求解应成功并完整落座");
+        foreach (Student student in students)
+        {
+            Seat seat = room.GetStudentSeat(student);
+            Assert(seat != null, "3600 人硬域分组存在未落座学生");
+            bool leftGroup = student.Group == "左";
+            Assert(leftGroup ? seat.Column < 30 : seat.Column >= 30,
+                "3600 人硬域分组学生落到禁止半区：" + student.Name);
+        }
+        Assert(sw.ElapsedMilliseconds < 5000,
+            "3600 人硬域分组求解耗时异常：" + sw.ElapsedMilliseconds + "ms");
+    }
+
+    private static void LargeExplicitListSolveUsesIndexedLookup()
+    {
+        const int rows = 20, columns = 30, count = 599;
+        var room = new Classroom(rows, columns);
+        List<Student> students = new(count);
+        List<string> ids = new(count);
+        for (int i = 0; i < count; i++)
+        {
+            Student student = Student("f" + i, "学生" + i);
+            students.Add(student);
+            ids.Add(new string(student.Id.ToCharArray()));
+        }
+        var rule = new SeatingRule(RuleType.NotFixedPosition, "禁止首座")
+        {
+            Id = "large-explicit",
+            StudentSelector = StudentSelectorType.All,
+            StudentIds = ids,
+            Priority = RulePriority.Hard,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        var solver = new SeatingSolver(room, students, [rule])
+        {
+            MaxSeconds = 1,
+            Seed = 20261215
+        };
+        Stopwatch sw = Stopwatch.StartNew();
+        SeatingResult result = solver.Solve();
+        sw.Stop();
+        Assert(result != null && result.IsSuccess && AllStudentsSeatedOnce(room, students),
+            "599 人显式名单硬规则求解应成功并完整落座");
+        Assert(room.Seats[0, 0].Student == null, "显式禁止首座规则未生效");
+        Assert(sw.ElapsedMilliseconds < 5000,
+            "599 人显式名单硬规则求解耗时异常：" + sw.ElapsedMilliseconds + "ms");
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,
