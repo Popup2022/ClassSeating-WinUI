@@ -82,6 +82,8 @@ namespace ClassSeating.WinUI.Helpers
                 + " · 均第 " + FairnessRow(f.AvgRow) + " 排";
             if (f.DeskmateRepeatCount > 0) value += " · 同桌重复 " + f.DeskmateRepeatCount;
             if (f.SeatRepeatCount > 0) value += " · 同座重复 " + f.SeatRepeatCount;
+            if (f.ConsecutiveFront > 0) value += " · 连续前排 " + f.ConsecutiveFront + " 轮（含当前）";
+            if (f.ConsecutiveBack > 0) value += " · 连续后排 " + f.ConsecutiveBack + " 轮（含当前）";
             return value;
         }
 
@@ -91,16 +93,16 @@ namespace ClassSeating.WinUI.Helpers
             if (f.Samples == 0)
             {
                 return f.AvgRow > 0
-                    ? "尚无历史快照样本；当前第 " + FairnessRow(f.AvgRow) + " 排"
-                    : "尚无历史快照样本";
+                    ? "无历史样本；当前第 " + FairnessRow(f.AvgRow) + " 排"
+                    : "无历史样本";
             }
             StringBuilder sb = new();
             sb.Append("历史样本 ").Append(f.Samples).Append(" 份")
                 .Append(" · 前 ").Append(f.FrontCount).Append(" 次")
                 .Append(" · 后 ").Append(f.BackCount).Append(" 次")
                 .Append(" · 平均第 ").Append(FairnessRow(f.AvgRow)).Append(" 排");
-            if (f.SeatRepeatCount > 0) sb.Append(" · 同座重复 ").Append(f.SeatRepeatCount).Append(" 次");
             if (f.DeskmateRepeatCount > 0) sb.Append(" · 同桌重复 ").Append(f.DeskmateRepeatCount).Append(" 次");
+            if (f.SeatRepeatCount > 0) sb.Append(" · 同座重复 ").Append(f.SeatRepeatCount).Append(" 次");
             if (f.ConsecutiveFront > 0) sb.Append(" · 当前连续前排 ").Append(f.ConsecutiveFront).Append(" 轮（含当前）");
             if (f.ConsecutiveBack > 0) sb.Append(" · 当前连续后排 ").Append(f.ConsecutiveBack).Append(" 轮（含当前）");
             return sb.ToString();
@@ -119,8 +121,8 @@ namespace ClassSeating.WinUI.Helpers
             sb.Append(f.Name).Append("：前 ").Append(f.FrontCount).Append(" 次，后 ")
                 .Append(f.BackCount).Append(" 次，平均第 ")
                 .Append(FairnessRow(f.AvgRow)).Append(" 排");
+            if (f.DeskmateRepeatCount > 0) sb.Append("，同桌重复 ").Append(f.DeskmateRepeatCount).Append(" 次");
             if (f.SeatRepeatCount > 0) sb.Append("，同座重复 ").Append(f.SeatRepeatCount).Append(" 次");
-            if (f.DeskmateRepeatCount > 0) sb.Append("，与同一人同桌 ").Append(f.DeskmateRepeatCount).Append(" 次");
             if (f.ConsecutiveFront > 0) sb.Append("，当前连续前排 ").Append(f.ConsecutiveFront).Append(" 轮（含当前）");
             if (f.ConsecutiveBack > 0) sb.Append("，当前连续后排 ").Append(f.ConsecutiveBack).Append(" 轮（含当前）");
             return sb.ToString();

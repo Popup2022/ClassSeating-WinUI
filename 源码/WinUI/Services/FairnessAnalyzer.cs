@@ -10,6 +10,55 @@ namespace ClassSeating.WinUI.Services
     /// </summary>
     public static class FairnessAnalyzer
     {
+        /// <summary>前/后排各取约 1/3 排，至少 1 排；仅 1 排时没有后排。</summary>
+        public static int FrontRowCount(int rows)
+        {
+            rows = Math.Max(1, rows);
+            return Math.Max(1, rows / 3);
+        }
+
+        /// <summary>后排起始行（0 基），保证与 FrontRowCount 不重叠；仅 1 排时没有后排。</summary>
+        public static int BackRowStart(int rows)
+        {
+            rows = Math.Max(1, rows);
+            int front = FrontRowCount(rows);
+            return Math.Max(rows - front, front);
+        }
+
+        public static int BackRowCount(int rows)
+        {
+            rows = Math.Max(1, rows);
+            return Math.Max(0, rows - BackRowStart(rows));
+        }
+
+        /// <summary>
+        /// 统计页展示顺序：有历史样本的学生在前，按前后排次数差从大到小、平均排号靠前、姓名排序；
+        /// 无历史样本但当前已入座的学生列在末尾并按当前排号、姓名排序，避免把“无累计”混入平衡样本。
+        /// </summary>
+        public static void SortForDisplay(List<StudentFairness> list)
+        {
+            if (list == null) return;
+            list.Sort((StudentFairness a, StudentFairness b) =>
+            {
+                if (ReferenceEquals(a, b)) return 0;
+                if (a == null) return 1;
+                if (b == null) return -1;
+                bool hasA = a.Samples > 0;
+                bool hasB = b.Samples > 0;
+                if (hasA != hasB) return hasA ? -1 : 1;
+                if (hasA)
+                {
+                    int imbalance = b.Imbalance.CompareTo(a.Imbalance);
+                    if (imbalance != 0) return imbalance;
+                }
+                int cmp = a.AvgRow.CompareTo(b.AvgRow);
+                if (cmp != 0) return cmp;
+                cmp = string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+                if (cmp != 0) return cmp;
+                return string.Compare(a.StudentId, b.StudentId, StringComparison.Ordinal);
+            });
+        }
+
         public static List<StudentFairness> Analyze(Classroom room, List<Student> students,
             List<SeatingSnapshot> history)
         {
@@ -45,10 +94,8 @@ namespace ClassSeating.WinUI.Services
                     rowSum += pair.Row + 1;
 
                     int rows = snap.Rows > 0 ? snap.Rows : room.Rows;
-                    int snapFront = Math.Max(1, rows / 3);
-                    // 行数很少（如只有 1 排）时前后排区间会重叠，后排必须从前排区间末尾之后开始，
-                    // 否则同一排会被同时计入 FrontCount 和 BackCount。
-                    int snapBackStart = Math.Max(rows - snapFront, snapFront);
+                    int snapFront = FrontRowCount(rows);
+                    int snapBackStart = BackRowStart(rows);
                     if (pair.Row < snapFront) fairness.FrontCount++;
                     if (pair.Row >= snapBackStart) fairness.BackCount++;
 
@@ -161,7 +208,18 @@ namespace ClassSeating.WinUI.Services
             diff.AvgRowDelta = common > 0 ? currentRowSum / common - prevRowSum / common : 0;
             diff.Moves.Sort((StudentMove a, StudentMove b) =>
             {
-                return Math.Abs(b.DeltaRow).CompareTo(Math.Abs(a.DeltaRow));
+                if (ReferenceEquals(a, b)) return 0;
+                if (a == null) return 1;
+                if (b == null) return -1;
+                int cmp = Math.Abs(b.DeltaRow).CompareTo(Math.Abs(a.DeltaRow));
+                if (cmp != 0) return cmp;
+                cmp = string.Compare(a.Name, b.Name, StringComparison.Ordinal);
+                if (cmp != 0) return cmp;
+                cmp = a.FromRow.CompareTo(b.FromRow);
+                if (cmp != 0) return cmp;
+                cmp = a.FromColumn.CompareTo(b.FromColumn);
+                if (cmp != 0) return cmp;
+                return a.ToRow.CompareTo(b.ToRow);
             });
             return diff;
         }
@@ -192,8 +250,8 @@ namespace ClassSeating.WinUI.Services
         private static int Streak(List<SeatingSnapshot> snapshots, Classroom room,
             string studentId, int currentRow, bool front)
         {
-            int frontRows = Math.Max(1, room.Rows / 3);
-            int backStart = Math.Max(room.Rows - frontRows, frontRows);
+            int frontRows = FrontRowCount(room.Rows);
+            int backStart = BackRowStart(room.Rows);
             bool inBand = front ? currentRow < frontRows : currentRow >= backStart;
             if (!inBand) return 0;
 
@@ -204,8 +262,8 @@ namespace ClassSeating.WinUI.Services
                 if (pair == null) break;
                 if (snap.IsSeatInactive(pair.Row, pair.Column, room.Columns)) break;
                 int rows = snap.Rows > 0 ? snap.Rows : room.Rows;
-                int snapFront = Math.Max(1, rows / 3);
-                int snapBackStart = Math.Max(rows - snapFront, snapFront);
+                int snapFront = FrontRowCount(rows);
+                int snapBackStart = BackRowStart(rows);
                 bool sameBand = front ? pair.Row < snapFront : pair.Row >= snapBackStart;
                 if (!sameBand) break;
                 streak++;

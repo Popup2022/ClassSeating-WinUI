@@ -278,6 +278,8 @@ internal static class Program
             Test("全局口径一致性与边界文案", GlobalConsistencyBoundaryTexts),
             Test("主流程空状态与引导文案", WorkflowEmptyStateAndGuidanceTexts),
             Test("跨快照指标忽略停用座位", CrossSnapshotMetricsIgnoreInactiveSeats),
+            Test("公平排序分区与统计文案一致", StatsFairnessOrderingAndBands),
+            Test("跨快照有效筛选与对比平移统计", SnapshotMetricFilterAndDiffSummary),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
             Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
@@ -13019,6 +13021,97 @@ internal static class Program
         Assert(StatsSnapshotMetrics.Median([3, 1, 2]) == 2 && StatsSnapshotMetrics.Median([4, 1, 3, 2]) == 2.5
             && Math.Abs(StatsSnapshotMetrics.Mean([1, 2, 4]) - 7.0 / 3) < 1e-9,
             "平均值/中位数计算错误");
+    }
+
+    private static void StatsFairnessOrderingAndBands()
+    {
+        Assert(FairnessAnalyzer.FrontRowCount(1) == 1 && FairnessAnalyzer.BackRowStart(1) == 1
+            && FairnessAnalyzer.BackRowCount(1) == 0
+            && FairnessAnalyzer.FrontRowCount(2) == 1 && FairnessAnalyzer.BackRowCount(2) == 1
+            && FairnessAnalyzer.FrontRowCount(3) == 1 && FairnessAnalyzer.BackRowStart(3) == 2
+            && FairnessAnalyzer.BackRowCount(3) == 1
+            && FairnessAnalyzer.FrontRowCount(6) == 2 && FairnessAnalyzer.BackRowStart(6) == 4
+            && FairnessAnalyzer.BackRowCount(6) == 2
+            && FairnessAnalyzer.FrontRowCount(0) == 1 && FairnessAnalyzer.BackRowCount(0) == 0,
+            "公平统计前后排分区口径错误");
+
+        var list = new List<StudentFairness>
+        {
+            new() { StudentId = "n1", Name = "无样本甲", Samples = 0, AvgRow = 1 },
+            new() { StudentId = "b", Name = "乙", Samples = 2, FrontCount = 2, BackCount = 0, AvgRow = 4 },
+            new() { StudentId = "a", Name = "甲", Samples = 2, FrontCount = 2, BackCount = 0, AvgRow = 2 },
+            new() { StudentId = "c", Name = "丙", Samples = 5, FrontCount = 4, BackCount = 1, AvgRow = 3.5 },
+            new() { StudentId = "n2", Name = "无样本乙", Samples = 0, AvgRow = 2 }
+        };
+        FairnessAnalyzer.SortForDisplay(list);
+        Assert(list[0].StudentId == "c" && list[1].StudentId == "a" && list[2].StudentId == "b"
+            && list[3].StudentId == "n1" && list[4].StudentId == "n2",
+            "公平展示排序应优先差距、平均排号、姓名且无样本列在末尾："
+            + string.Join(",", list.ConvertAll(x => x.StudentId)));
+
+        var f = new StudentFairness
+        {
+            Name = "丁", Samples = 2, FrontCount = 2, BackCount = 0, AvgRow = 2,
+            DeskmateRepeatCount = 1, SeatRepeatCount = 2, ConsecutiveFront = 3
+        };
+        string value = StatsDisplayFormatter.FairnessValue(f);
+        string tooltip = StatsDisplayFormatter.FairnessTooltip(f);
+        string report = StatsDisplayFormatter.FairnessReportLine(f);
+        Assert(value.Contains("同桌重复 1") && value.Contains("同座重复 2")
+            && value.Contains("连续前排 3 轮（含当前）")
+            && tooltip.Contains("同桌重复 1 次") && tooltip.Contains("同座重复 2 次")
+            && tooltip.Contains("当前连续前排 3 轮（含当前）")
+            && report.Contains("同桌重复 1 次") && report.Contains("同座重复 2 次")
+            && report.Contains("当前连续前排 3 轮（含当前）")
+            && !report.Contains("与同一人同桌"),
+            "公平数值/悬停/复制文案应统一：" + value + " | " + tooltip + " | " + report);
+
+        var noSample = new StudentFairness { Name = "戊", Samples = 0, AvgRow = 0 };
+        Assert(StatsDisplayFormatter.FairnessValue(noSample) == "无历史样本"
+            && StatsDisplayFormatter.FairnessTooltip(noSample) == "无历史样本",
+            "无样本且未入座的占位文案应统一");
+    }
+
+    private static void SnapshotMetricFilterAndDiffSummary()
+    {
+        var inactiveOnly = new SeatingSnapshot { Rows = 1, Columns = 2, InactiveSeats = [1] };
+        inactiveOnly.Assignments.Add(Pair("a", 0, 1));
+        Assert(!StatsSnapshotMetrics.HasAnyActiveAssignment(inactiveOnly),
+            "只有停在用座位记录的快照不应算有人入座");
+        var empty = new SeatingSnapshot();
+        Assert(!StatsSnapshotMetrics.HasAnyActiveAssignment(empty)
+            && !StatsSnapshotMetrics.HasAnyActiveAssignment(null),
+            "空快照不应算有人入座");
+        var mixed = new SeatingSnapshot { Rows = 1, Columns = 2, InactiveSeats = [1] };
+        mixed.Assignments.Add(Pair("a", 0, 1));
+        mixed.Assignments.Add(Pair("b", 0, 0));
+        Assert(StatsSnapshotMetrics.HasAnyActiveAssignment(mixed),
+            "含有效入座记录的快照应纳入跨快照指标");
+
+        // 2排3列：b 同排右移一列（平移）；c 从第2排前移到第1排；a/d 位置不变。
+        var room = new Classroom(2, 3);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        var d = Student("d", "丁");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 2].Student = b;
+        room.Seats[0, 1].Student = c;
+        room.Seats[1, 0].Student = d;
+        var prev = new SeatingSnapshot { Name = "上次", Rows = 2, Columns = 3 };
+        prev.Assignments.Add(Pair("a", 0, 0));
+        prev.Assignments.Add(Pair("b", 0, 1));
+        prev.Assignments.Add(Pair("c", 1, 1));
+        prev.Assignments.Add(Pair("d", 1, 0));
+        SnapshotDiff diff = FairnessAnalyzer.Diff(room, [a, b, c, d], prev);
+        Assert(diff.Moved == 2 && diff.Forward == 1 && diff.Backward == 0 && diff.Sideways == 1
+            && diff.Common == 4 && diff.Unchanged == 2,
+            "对比汇总应区分前移/后移/平移并统计共同人数：" + diff.Moved + "/" + diff.Forward
+            + "/" + diff.Backward + "/" + diff.Sideways);
+        Assert(diff.Moves.Count == 2 && diff.Moves[0].Name == "丙" && diff.Moves[1].Name == "乙",
+            "对比变动列表应按排号变动幅度降序并稳定排序");
+        Assert(StatsDisplayFormatter.MetricChange(-0.0001) == "0.00",
+            "平均排号微小负变化不应显示 -0.00");
     }
 
     private static void RulePresetApplicatorClonesAndDedupes()

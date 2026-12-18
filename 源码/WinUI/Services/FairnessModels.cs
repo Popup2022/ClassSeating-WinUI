@@ -49,6 +49,10 @@ namespace ClassSeating.WinUI.Services
         public int Removed { get; set; }
         public int DeskmateChanged { get; set; }
         public double AvgRowDelta { get; set; }
+        /// <summary>仅列号变化（排号不变）的调整人数，与 Forward/Backward 互斥互补。</summary>
+        public int Sideways => Math.Max(0, Moved - Forward - Backward);
+        /// <summary>两处均有效入座、参与平均排号变化计算的学生数。</summary>
+        public int Common => Unchanged + Moved;
         public List<StudentMove> Moves { get; set; }
 
         public SnapshotDiff()

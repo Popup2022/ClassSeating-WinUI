@@ -155,7 +155,7 @@
                 <StackPanel Spacing="8">
                     <TextBlock Text="公平性累计（历史快照）" Style="{StaticResource SectionTitleStyle}" />
                     <TextBlock x:Name="LblFairnessHint" Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
-                               Text="按历史快照统计前排/后排次数、平均排号、同桌/同座重复与连续前后排轮次。" />
+                               Text="数据来源为当前班级快照列表（手动保存，以及开启“自动排座后保存快照”时排座生成，兼容旧文件自动快照），不是会话内排座结果历史或文档自动保存；停在用座位上的记录不计入。" />
                     <StackPanel x:Name="FairnessHost" Spacing="4" />
                 </StackPanel>
             </Border>
@@ -164,7 +164,7 @@
                 <StackPanel Spacing="8">
                     <TextBlock Text="跨快照指标" Style="{StaticResource SectionTitleStyle}" />
                     <TextBlock Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
-                               Text="选择统计指标与对象，查看它在历次已保存且有人入座的快照（按时间从旧到新）中的变化趋势、平均数与中位数；距离 = 排差 + 列差。快照布局变化时，排号与距离仅作近似比较。" />
+                               Text="选择统计指标与对象，查看它在历次已保存且至少有一人有效入座的快照（按时间从旧到新）中的变化趋势、平均数与中位数；距离 = 排差 + 列差，全班平均距离不含参照同学本人，停在用座位上的记录视为未入座。快照布局变化时，排号与距离仅作近似比较。" />
                     <controls:WrappingPanel HorizontalSpacing="10" VerticalSpacing="8">
                         <ComboBox x:Name="CboMetric" Header="指标" MinWidth="190"
                                   AutomationProperties.Name="跨快照指标"
@@ -181,7 +181,7 @@
                     </controls:WrappingPanel>
                     <Grid x:Name="MetricChartHost" Height="160" SizeChanged="MetricChart_SizeChanged"
                           AutomationProperties.Name="跨快照指标趋势图"
-                          ToolTipService.ToolTip="趋势线按时间从旧到新绘制；至少需要 2 份有效快照，悬停折线数据点可查看具体数值，停用座位不计入">
+                          ToolTipService.ToolTip="趋势线按时间从旧到新连接有效样本（等距排列，不代表实际时间间隔）；蓝绿色实线为指标取值，绿色虚线为有效样本平均值；至少需要 2 份有效快照，悬停数据点可查看具体数值，停用座位不计入">
                         <Canvas x:Name="MetricCanvas" />
                     </Grid>
                     <TextBlock x:Name="LblMetricSummary" Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
@@ -193,6 +193,8 @@
             <Border Style="{StaticResource CardStyle}">
                 <StackPanel Spacing="8">
                     <TextBlock Text="与上一快照对比" Style="{StaticResource SectionTitleStyle}" />
+                    <TextBlock Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
+                               Text="将当前有效座位与上一份历史快照按学生对照，停在用座位上的记录视为未入座；页面最多列出变动幅度最大的前 15 人，“复制统计结果”包含全部变动。" />
                     <StackPanel x:Name="DiffHost" Spacing="4" />
                 </StackPanel>
             </Border>

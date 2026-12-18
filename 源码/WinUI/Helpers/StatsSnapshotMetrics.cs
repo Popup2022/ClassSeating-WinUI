@@ -26,6 +26,17 @@ namespace ClassSeating.WinUI.Helpers
             return !snapshot.IsSeatInactive(pair.Row, pair.Column, snapshot.Columns);
         }
 
+        /// <summary>快照是否至少有一条有效入座记录；只有停用座位记录或空快照不算“有人入座”。</summary>
+        public static bool HasAnyActiveAssignment(SeatingSnapshot snapshot)
+        {
+            if (snapshot?.Assignments == null) return false;
+            foreach (StudentSeatPair pair in snapshot.Assignments)
+            {
+                if (IsActiveAssignment(snapshot, pair)) return true;
+            }
+            return false;
+        }
+
         public static double Compute(SeatingSnapshot snapshot, string subjectId, string anchorId,
             SnapshotMetricKind metric)
         {
