@@ -197,9 +197,9 @@
                                     <ComboBox x:Name="CboRuleCategory" Header="分类"
                                               HorizontalAlignment="Stretch"
                                               ToolTipService.ToolTip="先按分类缩小动作范围；“全部分类”显示所有规范动作" />
-                                    <ComboBox x:Name="CboRuleType" Grid.Column="1" Header="动作（正向描述）"
+                                    <ComboBox x:Name="CboRuleType" Grid.Column="1" Header="动作（必须满足时）"
                                               HorizontalAlignment="Stretch"
-                                              ToolTipService.ToolTip="只列出规范动作；正向/禁止由下方“方向”控制，保存时自动规范化"
+                                              ToolTipService.ToolTip="只列出规范动作；方向由下方“方向”在“必须满足 / 禁止出现”之间切换，保存时自动规范化"
                                               SelectionChanged="CboRuleType_SelectionChanged" />
                                 </Grid>
                                 <TextBlock x:Name="LblTypeHelp" Style="{StaticResource ParagraphHintStyle}" />
@@ -233,7 +233,7 @@
                                         <RadioButton x:Name="RdoPositive" Content="必须满足" GroupName="Polarity"
                                                      ToolTipService.ToolTip="条件成立才视为满足" />
                                         <RadioButton x:Name="RdoNegative" Content="禁止出现" GroupName="Polarity"
-                                                     ToolTipService.ToolTip="条件不得成立才视为满足（正向动作 + 禁止出现）" />
+                                                     ToolTipService.ToolTip="条件不得成立才视为满足（当前动作 + 禁止出现）" />
                                         <TextBlock x:Name="LblPolarityHint" Style="{StaticResource QuietTextStyle}"
                                                    VerticalAlignment="Center" />
                                     </StackPanel>

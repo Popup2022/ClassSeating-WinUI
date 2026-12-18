@@ -893,7 +893,8 @@ namespace ClassSeating.WinUI.Controls
 
         private void Canvas_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
-            if (State == null || State.Class == null || _previewRoom != null || IsPresentationMode) return;
+            if (State == null || State.Class == null || _previewRoom != null || IsPresentationMode
+                || State.IsArranging) return;
             PointerPoint point = e.GetCurrentPoint(_canvas);
             if (!point.Properties.IsLeftButtonPressed) return;
             Seat seat = HitTestSeat(point.Position);
@@ -1582,8 +1583,14 @@ namespace ClassSeating.WinUI.Controls
                 {
                     e.Handled = true;
                     // 预览座位属于临时教室；打开菜单并安排学生会把真实座位移到预览克隆体中。
-                    if (_previewRoom == null && !IsPresentationMode && SeatContextRequested != null)
+                    if (State != null && State.IsArranging)
+                    {
+                        State.RaiseStatus("正在自动排座，请稍候再修改座位");
+                    }
+                    else if (_previewRoom == null && !IsPresentationMode && SeatContextRequested != null)
+                    {
                         SeatContextRequested(seat, button, new Point(button.ActualWidth / 2, button.ActualHeight / 2));
+                    }
                     return;
                 }
                 if (HandleNavigationKey(seat, e)) e.Handled = true;
@@ -1628,6 +1635,11 @@ namespace ClassSeating.WinUI.Controls
             // 快照按住预览期间显示的是临时数据，禁止拖选/交换真实座位。
             if (_previewRoom != null) return;
             if (IsPresentationMode) return;
+            if (State != null && State.IsArranging)
+            {
+                State.RaiseStatus("正在自动排座，请稍候再修改座位");
+                return;
+            }
 
             if (_selectedRow < 0)
             {
@@ -1706,6 +1718,12 @@ namespace ClassSeating.WinUI.Controls
             Seat seat = button.Tag as Seat;
             if (seat == null) return;
             if (_previewRoom != null || IsPresentationMode) return;
+            if (State != null && State.IsArranging)
+            {
+                e.Handled = true;
+                State.RaiseStatus("正在自动排座，请稍候再修改座位");
+                return;
+            }
             e.Handled = true;
             SeatContextRequested?.Invoke(seat, button, e.GetPosition(button));
         }

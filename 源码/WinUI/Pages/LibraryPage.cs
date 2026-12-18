@@ -10,6 +10,7 @@ using ClassSeating.WinUI.Services;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -37,10 +38,12 @@ namespace ClassSeating.WinUI.Pages
         private Button _btnRefresh;
         private Button _btnOpen;
         private Button _btnFavorite;
+        private Button _btnReveal;
         private ListView _listFiles;
         private TextBlock _lblCount;
         private ListView _listFolders;
         private Button _btnRemoveFolder;
+        private Button _btnOpenFolder;
         private TextBlock _lblHint;
 
         public LibraryPage(AppState state, Action<string> openPath)
@@ -162,10 +165,11 @@ namespace ClassSeating.WinUI.Pages
             _btnOpen.Click += BtnOpen_Click;
             _btnFavorite.Click += BtnFavorite_Click;
             _btnRemoveFolder.Click += BtnRemoveFolder_Click;
-            _listFiles.SelectionChanged += (_, _) => { UpdateFavoriteButton(); };
+            _listFiles.SelectionChanged += (_, _) => { UpdateFavoriteButton(); UpdateFolderButtons(); };
             _listFiles.ItemClick += ListFiles_ItemClick;
             _listFiles.DoubleTapped += ListFiles_DoubleTapped;
             _listFiles.RightTapped += ListFiles_RightTapped;
+            _listFolders.SelectionChanged += (_, _) => UpdateFolderButtons();
         }
 
         private Border BuildSearchCard()
@@ -224,14 +228,15 @@ namespace ClassSeating.WinUI.Pages
             };
             ToolTipService.SetToolTip(_btnFavorite, "收藏或取消收藏选中的班级文件");
             actions.Children.Add(_btnFavorite);
-            Button reveal = new()
+            _btnReveal = new Button
             {
                 Content = "在文件夹中显示",
-                Style = StyleOf("QuietButtonStyle")
+                Style = StyleOf("QuietButtonStyle"),
+                IsEnabled = false
             };
-            ToolTipService.SetToolTip(reveal, "在资源管理器中显示选中的班级文件");
-            reveal.Click += BtnReveal_Click;
-            actions.Children.Add(reveal);
+            ToolTipService.SetToolTip(_btnReveal, "在资源管理器中显示选中的班级文件");
+            _btnReveal.Click += BtnReveal_Click;
+            actions.Children.Add(_btnReveal);
             body.Children.Add(actions);
 
             return new Border { Style = StyleOf("CardStyle"), Child = body };
@@ -308,18 +313,20 @@ namespace ClassSeating.WinUI.Pages
             _btnRemoveFolder = new Button
             {
                 Content = "移除所选目录",
-                Style = StyleOf("QuietButtonStyle")
+                Style = StyleOf("QuietButtonStyle"),
+                IsEnabled = false
             };
             ToolTipService.SetToolTip(_btnRemoveFolder, "从自定义扫描目录中移除所选目录（不会删除文件）");
             actions.Children.Add(_btnRemoveFolder);
-            Button openFolder = new()
+            _btnOpenFolder = new Button
             {
                 Content = "打开所选目录",
-                Style = StyleOf("QuietButtonStyle")
+                Style = StyleOf("QuietButtonStyle"),
+                IsEnabled = false
             };
-            ToolTipService.SetToolTip(openFolder, "在资源管理器中打开所选扫描目录");
-            openFolder.Click += BtnOpenFolder_Click;
-            actions.Children.Add(openFolder);
+            ToolTipService.SetToolTip(_btnOpenFolder, "在资源管理器中打开所选扫描目录");
+            _btnOpenFolder.Click += BtnOpenFolder_Click;
+            actions.Children.Add(_btnOpenFolder);
             body.Children.Add(actions);
 
             return new Border { Style = StyleOf("CardStyle"), Child = body };
@@ -513,6 +520,9 @@ namespace ClassSeating.WinUI.Pages
                     Tag = item,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch
                 });
+                ListViewItem row = rows[rows.Count - 1];
+                ToolTipService.SetToolTip(row, item.Path);
+                AutomationProperties.SetName(row, item.Title);
             }
             return rows;
         }
@@ -537,6 +547,31 @@ namespace ClassSeating.WinUI.Pages
             _btnFavorite.Content = item != null && item.Favorite ? "取消收藏" : "收藏";
             _btnOpen.IsEnabled = item != null;
             _btnFavorite.IsEnabled = item != null;
+            _btnReveal.IsEnabled = CanRevealItem(item);
+            UpdateFolderButtons();
+        }
+
+        private void UpdateFolderButtons()
+        {
+            bool hasFolder = _listFolders != null && _listFolders.SelectedItem is string;
+            bool hasFile = SelectedItem != null;
+            if (_btnOpenFolder != null) _btnOpenFolder.IsEnabled = hasFolder;
+            if (_btnRemoveFolder != null) _btnRemoveFolder.IsEnabled = hasFolder || hasFile;
+        }
+
+        private static bool CanRevealItem(LibraryItem item)
+        {
+            if (item == null || string.IsNullOrEmpty(item.Path)) return false;
+            try
+            {
+                if (File.Exists(item.Path)) return true;
+                string dir = Path.GetDirectoryName(item.Path);
+                return !string.IsNullOrEmpty(dir) && Directory.Exists(dir);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private LibraryItem SelectedItem
@@ -751,6 +786,7 @@ namespace ClassSeating.WinUI.Pages
             _listFolders.ItemsSource = folders;
             if (folders.Count == 0)
                 _lblHint.Text = "还没有自定义扫描目录；可添加目录，或直接使用收藏与最近打开。";
+            UpdateFolderButtons();
         }
 
         private void ListFiles_RightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -761,7 +797,7 @@ namespace ClassSeating.WinUI.Pages
             UpdateFavoriteButton();
 
             MenuFlyout flyout = new();
-            MenuFlyoutItem open = new() { Text = "在新标签页打开" };
+            MenuFlyoutItem open = new() { Text = "在新标签页打开", IsEnabled = File.Exists(item.Path) };
             open.Click += (_, _) => { OpenSelected(); };
             flyout.Items.Add(open);
 
@@ -772,7 +808,7 @@ namespace ClassSeating.WinUI.Pages
             favorite.Click += (_, _) => { BtnFavorite_Click(null, null); };
             flyout.Items.Add(favorite);
 
-            MenuFlyoutItem reveal = new() { Text = "在文件夹中显示" };
+            MenuFlyoutItem reveal = new() { Text = "在文件夹中显示", IsEnabled = CanRevealItem(item) };
             reveal.Click += (_, _) => { RevealItem(item); };
             flyout.Items.Add(reveal);
 

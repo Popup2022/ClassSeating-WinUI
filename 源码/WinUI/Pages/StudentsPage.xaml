@@ -87,7 +87,7 @@
                                 <MenuFlyoutItem x:Name="MenuSetLeader" Text="设为班干部" Click="MenuSetLeader_Click" />
                                 <MenuFlyoutItem x:Name="MenuUnsetLeader" Text="取消班干部" Click="MenuUnsetLeader_Click" />
                                 <MenuFlyoutSubItem x:Name="MenuMoveGroup" Text="移动到小组" />
-                                <MenuFlyoutSubItem Text="复制">
+                                <MenuFlyoutSubItem x:Name="MenuCopy" Text="复制">
                                     <MenuFlyoutItem Text="复制姓名" Click="MenuCopyNames_Click" />
                                     <MenuFlyoutItem Text="复制详细信息" Click="MenuCopyDetails_Click" />
                                 </MenuFlyoutSubItem>
@@ -95,10 +95,10 @@
                                 <MenuFlyoutItem x:Name="MenuSelectAll" Text="全选当前列表" Click="MenuSelectAll_Click">
                                     <MenuFlyoutItem.KeyboardAcceleratorTextOverride>Ctrl+A</MenuFlyoutItem.KeyboardAcceleratorTextOverride>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="反向选择" Click="MenuInvertSelection_Click" />
-                                <MenuFlyoutItem Text="清除选择" Click="MenuClearSelection_Click" />
+                                <MenuFlyoutItem x:Name="MenuInvertSelection" Text="反向选择" Click="MenuInvertSelection_Click" />
+                                <MenuFlyoutItem x:Name="MenuClearSelection" Text="清除选择" Click="MenuClearSelection_Click" />
                                 <MenuFlyoutSeparator />
-                                <MenuFlyoutItem Text="导入名单…" Click="BtnImport_Click" />
+                                <MenuFlyoutItem x:Name="MenuImport" Text="导入名单…" Click="BtnImport_Click" />
                                 <MenuFlyoutItem Text="导出名单…" Click="BtnExport_Click" />
                             </MenuFlyout>
                         </Button.Flyout>

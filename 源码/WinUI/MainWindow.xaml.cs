@@ -1078,15 +1078,16 @@ namespace ClassSeating.WinUI
                 foreach (string file in files)
                 {
                     string path = file;
+                    bool exists = File.Exists(path);
                     MenuFlyoutSubItem item = new()
                     {
-                        Text = File.Exists(path)
+                        Text = exists
                             ? Path.GetFileName(path)
                             : Path.GetFileName(path) + "（文件已不存在）"
                     };
                     ToolTipService.SetToolTip(item, path);
 
-                    MenuFlyoutItem open = new() { Text = "打开" };
+                    MenuFlyoutItem open = new() { Text = "打开", IsEnabled = exists };
                     open.Click += async (_, _) =>
                     {
                         await Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
@@ -1104,7 +1105,7 @@ namespace ClassSeating.WinUI
                     MenuFlyoutItem reveal = new()
                     {
                         Text = "在文件夹中显示",
-                        IsEnabled = File.Exists(path)
+                        IsEnabled = exists
                     };
                     reveal.Click += (_, _) => { RevealInExplorer(path); };
                     item.Items.Add(reveal);

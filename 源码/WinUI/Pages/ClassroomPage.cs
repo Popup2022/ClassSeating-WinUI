@@ -370,6 +370,11 @@ namespace ClassSeating.WinUI.Pages
 
         private async void SeatButton_Click(object sender, RoutedEventArgs e)
         {
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请稍候再修改布局");
+                return;
+            }
             await DialogHelper.RunGuardedAsync(this.XamlRoot, "座位操作", async () =>
             {
             Button button = sender as Button;
@@ -469,6 +474,11 @@ namespace ClassSeating.WinUI.Pages
             if (button == null) return;
             Seat tagged = button.Tag as Seat;
             e.Handled = true;
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请稍候再修改布局");
+                return;
+            }
             ClassGroup group = _state.Class;
             Classroom room = group == null ? null : group.Classroom;
             if (tagged == null || room == null)
@@ -610,6 +620,11 @@ namespace ClassSeating.WinUI.Pages
             if (!ReferenceEquals(_state.Class, group))
             {
                 _state.RaiseStatus("班级已切换，本次调整已取消");
+                return;
+            }
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请稍候再修改布局");
                 return;
             }
             // 捕获目标坐标而不是座位对象：等待确认框期间若发生撤销/重做，

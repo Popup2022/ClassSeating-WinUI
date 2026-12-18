@@ -168,6 +168,13 @@ namespace ClassSeating.WinUI.Pages
                     string reason = InvalidRuleReason(rule);
                     if (reason != null) sb.AppendLine("· [无效] " + RuleDescription(rule) + "：" + reason);
                 }
+                // 自定义备注、子规则全部停用的规则组等不参与评分的独立规则也应与统计页一致地列出。
+                foreach (SeatingRule rule in _state.Class.Rules)
+                {
+                    if (rule == null || !_engine.IsStandaloneRule(rule)) continue;
+                    if (InvalidRuleReason(rule) != null || _engine.IsScoredRule(rule)) continue;
+                    sb.AppendLine("· [不参与评分] " + RuleDescription(rule) + "：不参与评分，不计入硬/软约束");
+                }
             }
             await DialogHelper.ShowMessageAsync(this.XamlRoot, "排座结果详情", sb.ToString(), "关闭");
         }
@@ -230,6 +237,7 @@ namespace ClassSeating.WinUI.Pages
                 hardSatisfied, hardTotal, softSatisfied, softTotal, score));
             _report.AppendLine();
 
+            BuildResultHistory();
             BuildRowStats(room, seated);
             BuildGroupStats(room, students);
             int unseated = Math.Max(0, students.Count - seated);
@@ -238,9 +246,8 @@ namespace ClassSeating.WinUI.Pages
             BuildHeightStats(room, unseated);
             BuildRuleStats(engine);
             BuildFairnessStats(room, students, history);
-            BuildSnapshotDiff(room, students, history);
             BuildCrossSnapshotMetrics();
-            BuildResultHistory();
+            BuildSnapshotDiff(room, students, history);
         }
 
         #region 最近排座结果
@@ -251,7 +258,7 @@ namespace ClassSeating.WinUI.Pages
             IReadOnlyList<AppState.ResultHistoryEntry> entries = _state.ResultHistory;
             bool hasLatest = entries.Count > 0;
             BtnLatestReport.IsEnabled = hasLatest;
-            BtnCopyHistory.IsEnabled = entries.Count > 1;
+            BtnCopyHistory.IsEnabled = ResultHistoryPolicy.CanCopyHistory(entries.Count);
 
             if (!hasLatest)
             {
@@ -311,8 +318,12 @@ namespace ClassSeating.WinUI.Pages
                 ResultHistoryHost.Children.Add(row);
                 _report.AppendLine(DescribeHistoryRow(entry));
             }
-            if (entries.Count > 8)
-                AddPlaceholder(ResultHistoryHost, "… 共 " + entries.Count + " 条，更早的已滚出会话记录");
+            string retentionNote = ResultHistoryPolicy.DescribeRetentionNote(entries.Count, _state.ResultHistoryLimit);
+            if (!string.IsNullOrEmpty(retentionNote))
+            {
+                AddPlaceholder(ResultHistoryHost, retentionNote);
+                _report.AppendLine(retentionNote);
+            }
             string reducedHint = ResultHistoryPolicy.DescribeReducedLimit(_state.ResultHistoryLimit);
             if (!string.IsNullOrEmpty(reducedHint))
             {
@@ -400,6 +411,11 @@ namespace ClassSeating.WinUI.Pages
 
         private void BtnCopyHistory_Click(object sender, RoutedEventArgs e)
         {
+            if (_state.ResultHistory.Count == 0)
+            {
+                _state.RaiseStatus("还没有排座结果历史可复制");
+                return;
+            }
             StringBuilder sb = new();
             sb.AppendLine("排座结果历史 · " + (string.IsNullOrEmpty(_state.Class?.Name) ? "未命名班级" : _state.Class.Name));
             foreach (AppState.ResultHistoryEntry entry in _state.ResultHistory)
@@ -736,11 +752,15 @@ namespace ClassSeating.WinUI.Pages
             string anchorId = SelectedMetricId(CboMetricAnchor, _metricAnchorIds);
             SnapshotMetric metric = CurrentMetric;
             bool needsAnchor = MetricNeedsAnchor;
+            string subjectName = string.IsNullOrEmpty(subjectId)
+                ? "全班平均" : (CboMetricSubject.SelectedItem as string ?? "学生");
 
             if (needsAnchor && string.IsNullOrEmpty(anchorId))
             {
-                LblMetricSummary.Text = "请选择参照同学后再查看距离类指标。";
+                string noAnchorPrefix = "指标：" + CurrentMetricName + " · 对象：" + subjectName;
+                LblMetricSummary.Text = noAnchorPrefix + " · 请选择参照同学后再查看距离类指标。";
                 AddPlaceholder(MetricTableHost, "暂无可统计的数据");
+                _report.AppendLine(noAnchorPrefix + "：请选择参照同学后再查看距离类指标。");
                 return;
             }
 
@@ -758,8 +778,11 @@ namespace ClassSeating.WinUI.Pages
                 }
                 if (replacement < 0)
                 {
-                    LblMetricSummary.Text = "统计对象与参照同学是同一人，距离恒为 0；请改选其他参照同学。";
+                    string samePrefix = "指标：" + CurrentMetricName + " · 参照 "
+                        + (CboMetricAnchor.SelectedItem as string ?? "未选择") + " · 对象：" + subjectName;
+                    LblMetricSummary.Text = samePrefix + " · 统计对象与参照同学是同一人，距离恒为 0；请改选其他参照同学。";
                     AddPlaceholder(MetricTableHost, "暂无可统计的数据");
+                    _report.AppendLine(samePrefix + "：统计对象与参照同学是同一人，距离恒为 0。");
                     return;
                 }
                 _metricUiReady = false;
@@ -780,7 +803,6 @@ namespace ClassSeating.WinUI.Pages
                 if (!double.IsNaN(sample.Value)) valid.Add(sample.Value);
             }
 
-            string subjectName = string.IsNullOrEmpty(subjectId) ? "全班平均" : (CboMetricSubject.SelectedItem as string ?? "学生");
             string anchorName = needsAnchor
                 ? " · 参照 " + (CboMetricAnchor.SelectedItem as string ?? "未选择")
                 : "";
@@ -834,15 +856,20 @@ namespace ClassSeating.WinUI.Pages
         {
             if (!string.IsNullOrEmpty(subjectId))
             {
-                // 单个对象：列出最近几份快照的取值，方便逐次核对。
-                int start = Math.Max(0, _metricSamples.Count - 12);
-                StringBuilder recent = new();
-                for (int i = start; i < _metricSamples.Count; i++)
+                // 单个对象：列出最近几份有记录的快照取值，跳过未入座快照，避免被最近空白快照挤掉。
+                const int recentLimit = 12;
+                List<int> recentIndices = [];
+                for (int i = _metricSamples.Count - 1; i >= 0 && recentIndices.Count < recentLimit; i--)
                 {
-                    MetricSample sample = _metricSamples[i];
-                    if (double.IsNaN(sample.Value)) continue;
+                    if (!double.IsNaN(_metricSamples[i].Value)) recentIndices.Add(i);
+                }
+                recentIndices.Reverse();
+                StringBuilder recent = new();
+                foreach (int index in recentIndices)
+                {
+                    MetricSample sample = _metricSamples[index];
                     if (recent.Length > 0) recent.Append(" · ");
-                    recent.Append(SnapshotShortName(sample.Snapshot, i))
+                    recent.Append(SnapshotShortName(sample.Snapshot, index))
                         .Append(' ').Append(sample.Value.ToString("0.##", CultureInfo.InvariantCulture));
                 }
                 string text = recent.Length > 0 ? "最近取值：" + recent : "现有快照中没有该学生的座位记录";
@@ -872,7 +899,9 @@ namespace ClassSeating.WinUI.Pages
 
             if (rows.Count == 0)
             {
-                AddPlaceholder(MetricTableHost, "现有快照中没有当前学生名单的座位记录");
+                string emptyText = "现有快照中没有当前学生名单的座位记录";
+                AddPlaceholder(MetricTableHost, emptyText);
+                _report.AppendLine(emptyText);
                 return;
             }
 
@@ -1018,17 +1047,12 @@ namespace ClassSeating.WinUI.Pages
             MetricCanvas.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
 
+            // 直接使用 RebuildMetricSeries 统一计算的样本，避免窗口尺寸/主题变化时重算并覆盖
+            // “缺少参照同学/对象与参照相同”等无效状态的占位提示与会话复制数据。
             List<double> values = [];
-            _metricSamples.Clear();
-            // 重新收集，避免主题/尺寸变化时依赖旧数据造成错位。
-            string subjectId = SelectedMetricId(CboMetricSubject, _metricSubjectIds);
-            string anchorId = SelectedMetricId(CboMetricAnchor, _metricAnchorIds);
-            SnapshotMetric metric = CurrentMetric;
-            foreach (SeatingSnapshot snap in _metricSnapshots)
+            foreach (MetricSample sample in _metricSamples)
             {
-                double value = ComputeSnapshotValue(snap, subjectId, anchorId, metric);
-                _metricSamples.Add(new MetricSample { Snapshot = snap, Value = value });
-                if (!double.IsNaN(value)) values.Add(value);
+                if (sample != null && !double.IsNaN(sample.Value)) values.Add(sample.Value);
             }
 
             if (values.Count < 2)
@@ -1183,7 +1207,12 @@ namespace ClassSeating.WinUI.Pages
 
         private void BtnCopyMetric_Click(object sender, RoutedEventArgs e)
         {
-            if (_metricSamples.Count == 0)
+            bool hasValidSample = false;
+            foreach (MetricSample sample in _metricSamples)
+            {
+                if (sample != null && !double.IsNaN(sample.Value)) { hasValidSample = true; break; }
+            }
+            if (!hasValidSample)
             {
                 _state.RaiseStatus("暂无跨快照指标数据可复制");
                 return;
@@ -1239,7 +1268,14 @@ namespace ClassSeating.WinUI.Pages
                 max = Math.Max(max, counts[r]);
             }
 
-            if (room.Rows == 0) { AddPlaceholder(RowStatsHost, "暂无座位数据"); return; }
+            if (room.Rows == 0)
+            {
+                AddPlaceholder(RowStatsHost, "暂无座位数据");
+                _report.AppendLine("【每排分布】");
+                _report.AppendLine("暂无座位数据。");
+                _report.AppendLine();
+                return;
+            }
 
             _report.AppendLine("【每排分布】");
             for (int r = 0; r < room.Rows; r++)
@@ -1252,17 +1288,19 @@ namespace ClassSeating.WinUI.Pages
                 Color color = counts[r] == 0 ? palette.StatEmpty : palette.StatGroup;
                 AddStatRow(RowStatsHost, label, value, max == 0 ? 0 : (double)counts[r] / max, color);
             }
-            _report.AppendLine();
 
             int emptyRows = 0;
             for (int r = 0; r < room.Rows; r++) if (counts[r] == 0) emptyRows++;
+            string footerText = "共 " + room.Rows + " 排 · 已入座 " + seated + " 人"
+                + (emptyRows > 0 ? " · " + emptyRows + " 排为空" : "");
+            _report.AppendLine(footerText);
+            _report.AppendLine();
             TextBlock footer = new()
             {
                 FontSize = 11,
                 Foreground = Visuals.Brush(palette.SeatSubText),
                 Margin = new Thickness(0, 4, 0, 0),
-                Text = "共 " + room.Rows + " 排 · 已入座 " + seated + " 人"
-                    + (emptyRows > 0 ? " · " + emptyRows + " 排为空" : "")
+                Text = footerText
             };
             RowStatsHost.Children.Add(footer);
         }
@@ -1301,7 +1339,14 @@ namespace ClassSeating.WinUI.Pages
                 }
             }
 
-            if (order.Count == 0) { AddPlaceholder(GroupStatsHost, "班级里还没有学生"); return; }
+            if (order.Count == 0)
+            {
+                AddPlaceholder(GroupStatsHost, "班级里还没有学生");
+                _report.AppendLine("【小组分布】");
+                _report.AppendLine("班级里还没有学生。");
+                _report.AppendLine();
+                return;
+            }
 
             order.Sort((string a, string b) => { return string.Compare(a, b, StringComparison.CurrentCulture); });
 
@@ -1346,7 +1391,16 @@ namespace ClassSeating.WinUI.Pages
             }
 
             int total = male + female + other;
-            if (total == 0 && unknown == 0 && emptyActive == 0) { AddPlaceholder(GenderStatsHost, "暂无已入座学生"); return; }
+            if (total == 0 && unknown == 0 && emptyActive == 0)
+            {
+                AddPlaceholder(GenderStatsHost, "暂无已入座学生");
+                AddFooter(GenderStatsHost, DistributionScopeText(unseated));
+                _report.AppendLine("【性别比例】");
+                _report.AppendLine("暂无已入座学生。");
+                _report.AppendLine(DistributionScopeText(unseated) + "。");
+                _report.AppendLine();
+                return;
+            }
 
             int baseline = Math.Max(1, Math.Max(male, Math.Max(female, other)));
             _report.AppendLine("【性别比例】");
@@ -1354,6 +1408,7 @@ namespace ClassSeating.WinUI.Pages
             _report.AppendLine("女生：" + female + " 人 · " + Percent(female, total));
             if (other > 0) _report.AppendLine("其他：" + other + " 人 · " + Percent(other, total));
             if (unknown > 0) _report.AppendLine("未填写：" + unknown + " 人");
+            if (emptyActive > 0) _report.AppendLine("空座：" + emptyActive + " 个");
             _report.AppendLine();
             AddStatRow(GenderStatsHost, "男生", male + " 人 · " + Percent(male, total),
                 (double)male / baseline, palette.StatMale);
@@ -1412,7 +1467,14 @@ namespace ClassSeating.WinUI.Pages
 
             if (counted == 0)
             {
-                AddPlaceholder(VisionStatsHost, missing > 0 ? "暂无已填写的视力数据（" + missing + " 人未填写）" : "暂无已入座学生");
+                string emptyText = missing > 0
+                    ? "暂无已填写的视力数据（" + missing + " 人未填写）" : "暂无已入座学生";
+                AddPlaceholder(VisionStatsHost, emptyText);
+                AddFooter(VisionStatsHost, DistributionScopeText(unseated));
+                _report.AppendLine("【视力分布】");
+                _report.AppendLine(emptyText + "。");
+                _report.AppendLine(DistributionScopeText(unseated) + "。");
+                _report.AppendLine();
                 return;
             }
 
@@ -1440,6 +1502,7 @@ namespace ClassSeating.WinUI.Pages
             if (missing > 0) _report.AppendLine("未填写：" + missing + " 人（未计入）");
             if (unseated > 0) _report.AppendLine("未入座：" + unseated + " 人（未计入）");
             _report.AppendLine(DistributionScopeText(unseated) + "。");
+            _report.AppendLine("视力低于 4.8 的学生建议安排前排。");
             _report.AppendLine();
 
             AddFooter(VisionStatsHost, "视力低于 4.8 的学生建议安排前排 · 按已入座学生统计"
@@ -1476,7 +1539,14 @@ namespace ClassSeating.WinUI.Pages
 
             if (counted == 0)
             {
-                AddPlaceholder(HeightStatsHost, missing > 0 ? "暂无已填写的身高数据（" + missing + " 人未填写）" : "暂无已入座学生");
+                string emptyText = missing > 0
+                    ? "暂无已填写的身高数据（" + missing + " 人未填写）" : "暂无已入座学生";
+                AddPlaceholder(HeightStatsHost, emptyText);
+                AddFooter(HeightStatsHost, DistributionScopeText(unseated));
+                _report.AppendLine("【身高分布】");
+                _report.AppendLine(emptyText + "。");
+                _report.AppendLine(DistributionScopeText(unseated) + "。");
+                _report.AppendLine();
                 return;
             }
 
@@ -1669,6 +1739,7 @@ namespace ClassSeating.WinUI.Pages
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
+            ToolTipService.SetToolTip(text, label ?? "");
             Grid.SetColumn(text, 0);
             row.Children.Add(text);
 
@@ -1723,7 +1794,8 @@ namespace ClassSeating.WinUI.Pages
                 Text = text,
                 FontSize = 12,
                 Foreground = Visuals.Brush(Visuals.Palette(this).SeatSubText),
-                Margin = new Thickness(0, 2, 0, 2)
+                Margin = new Thickness(0, 2, 0, 2),
+                TextWrapping = TextWrapping.Wrap
             };
             host.Children.Add(block);
         }

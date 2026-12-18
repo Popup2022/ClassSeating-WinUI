@@ -826,6 +826,11 @@ namespace ClassSeating.WinUI.Pages
 
         private void Chart_SeatContextRequested(Seat seat, FrameworkElement target, Point position)
         {
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请稍候再修改座位");
+                return;
+            }
             MenuFlyout flyout = new();
 
             if (seat.IsActive)
@@ -1350,7 +1355,12 @@ namespace ClassSeating.WinUI.Pages
             bool canEdit = CanEditSnapshots;
 
             MenuFlyout flyout = new();
-            MenuFlyoutItem restore = new() { Text = "恢复此快照", IsEnabled = canEdit };
+            MenuFlyoutItem restore = new()
+            {
+                Text = "恢复此快照",
+                IsEnabled = canEdit,
+                KeyboardAcceleratorTextOverride = "Enter"
+            };
             restore.Click += (_, _) => { RestoreSnapshotAt(index); };
             flyout.Items.Add(restore);
             MenuFlyoutItem duplicate = new() { Text = "复制此快照（副本）", IsEnabled = canEdit };
@@ -1364,14 +1374,24 @@ namespace ClassSeating.WinUI.Pages
             copyInfo.Click += (_, _) => { CopySnapshotInfo(_state.Class.GetSnapshot(index)); };
             flyout.Items.Add(copyInfo);
             flyout.Items.Add(new MenuFlyoutSeparator());
-            MenuFlyoutItem rename = new() { Text = "重命名…", IsEnabled = canEdit };
+            MenuFlyoutItem rename = new()
+            {
+                Text = "重命名…",
+                IsEnabled = canEdit,
+                KeyboardAcceleratorTextOverride = "F2"
+            };
             rename.Click += (_, _) =>
             {
                 _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
                     () => RenameSnapshotAt(index));
             };
             flyout.Items.Add(rename);
-            MenuFlyoutItem delete = new() { Text = "删除此快照", IsEnabled = canEdit };
+            MenuFlyoutItem delete = new()
+            {
+                Text = "删除此快照",
+                IsEnabled = canEdit,
+                KeyboardAcceleratorTextOverride = "Delete"
+            };
             delete.Click += (_, _) =>
             {
                 _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",

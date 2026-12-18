@@ -11106,6 +11106,17 @@ internal static class Program
         string hint = ResultHistoryPolicy.DescribeReducedLimit(3);
         Assert(!string.IsNullOrEmpty(hint) && hint.Contains("3") && hint.Contains("内存"),
             "大班级上限提示应说明条数与内存原因：" + hint);
+        Assert(!ResultHistoryPolicy.CanCopyHistory(0) && ResultHistoryPolicy.CanCopyHistory(1)
+            && ResultHistoryPolicy.CanCopyHistory(20), "结果历史复制可用状态应仅取决于是否存在结果");
+        Assert(ResultHistoryPolicy.DescribeRetentionNote(0, 20) == null
+            && ResultHistoryPolicy.DescribeRetentionNote(19, 20) == null,
+            "未达结果历史上限不应显示保留上限提示");
+        string retained = ResultHistoryPolicy.DescribeRetentionNote(20, 20);
+        Assert(!string.IsNullOrEmpty(retained) && retained.Contains("20") && retained.Contains("上限"),
+            "达到上限提示应说明保留条数与上限：" + retained);
+        string retainedCap = ResultHistoryPolicy.DescribeRetentionNote(25, 20);
+        Assert(!string.IsNullOrEmpty(retainedCap) && retainedCap.Contains("20") && !retainedCap.Contains("25"),
+            "超过上限时提示应按实际上限截断：" + retainedCap);
     }
 
     private static void ResultComparisonAndStopReasonText()

@@ -701,12 +701,18 @@ namespace ClassSeating.WinUI.Pages
             ClassGroup cls = _state.Class;
             if (cls == null)
             {
+                BtnAdd.IsEnabled = false;
                 BtnDeleteStudent.IsEnabled = false;
                 BtnDeleteStudent.Content = "删除选中";
                 MenuEditSelected.IsEnabled = false;
                 MenuSetLeader.IsEnabled = false;
                 MenuUnsetLeader.IsEnabled = false;
                 MenuMoveGroup.IsEnabled = false;
+                MenuCopy.IsEnabled = false;
+                MenuSelectAll.IsEnabled = false;
+                MenuInvertSelection.IsEnabled = false;
+                MenuClearSelection.IsEnabled = false;
+                MenuImport.IsEnabled = false;
                 return;
             }
             int selected = ListStudents.SelectedItems.Count;
@@ -719,6 +725,9 @@ namespace ClassSeating.WinUI.Pages
                 if (student != null && student.IsLeader) anyLeader = true;
                 else allLeaders = false;
             }
+            bool hasRows = _filtered.Count > 0;
+            bool allSelected = hasRows && selected >= _filtered.Count;
+            BtnAdd.IsEnabled = canEdit;
             BtnDeleteStudent.IsEnabled = canEdit && selected > 0;
             BtnDeleteStudent.Content = selected > 1 ? "删除选中（" + selected + "）" : "删除选中";
             MenuEditSelected.IsEnabled = canEdit && selected == 1;
@@ -726,6 +735,11 @@ namespace ClassSeating.WinUI.Pages
             MenuSetLeader.IsEnabled = canEdit && selected > 0 && !allLeaders;
             MenuUnsetLeader.IsEnabled = canEdit && selected > 0 && anyLeader;
             MenuMoveGroup.IsEnabled = canEdit && selected > 0;
+            MenuCopy.IsEnabled = selected > 0;
+            MenuSelectAll.IsEnabled = hasRows && !allSelected;
+            MenuInvertSelection.IsEnabled = hasRows;
+            MenuClearSelection.IsEnabled = selected > 0;
+            MenuImport.IsEnabled = canEdit;
             LblCount.Text = string.Format("共 {0} 名学生 · 显示 {1} 名{2}",
                 _state.Class.Students.Count, _filtered.Count,
                 selected > 0 ? " · 已选 " + selected + " 名" : "");
@@ -791,6 +805,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task AddStudentAsync()
         {
+            if (!EnsureCanModifyStudents()) return;
             ClassGroup group = _state.Class;
             if (group == null) return;
             Student student = await StudentEditorDialog.ShowAsync(this.XamlRoot, new Student(), group.Students);
@@ -1139,6 +1154,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task ImportFileAsync()
         {
+            if (!EnsureCanModifyStudents()) return;
             string importDir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                 _state.FilePath, AppSettings.GetDefaultDataDirectory());
             FileDialogResult picked = FileDialogHelper.OpenTextFile(_hwnd, importDir,
@@ -1175,8 +1191,14 @@ namespace ClassSeating.WinUI.Pages
         /// <summary>统一导入入口：先预览冲突策略，再一次性应用（单次撤销）。</summary>
         private async Task ImportRowsAsync(List<StudentImportRow> rows)
         {
+            if (rows == null || rows.Count == 0)
+            {
+                _state.RaiseStatus("没有可导入的数据");
+                return;
+            }
+            if (!EnsureCanModifyStudents()) return;
             ClassGroup group = _state.Class;
-            if (group == null || rows == null || rows.Count == 0)
+            if (group == null)
             {
                 _state.RaiseStatus("没有可导入的数据");
                 return;
@@ -1771,7 +1793,12 @@ namespace ClassSeating.WinUI.Pages
 
             MenuFlyout flyout = new();
 
-            MenuFlyoutItem edit = new() { Text = "编辑…", IsEnabled = canEdit && single };
+            MenuFlyoutItem edit = new()
+            {
+                Text = "编辑…",
+                IsEnabled = canEdit && single,
+                KeyboardAcceleratorTextOverride = "F2"
+            };
             edit.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
@@ -1813,7 +1840,8 @@ namespace ClassSeating.WinUI.Pages
             MenuFlyoutItem delete = new()
             {
                 Text = single ? "删除学生…" : "删除选中的 " + selected.Count + " 名学生…",
-                IsEnabled = canEdit
+                IsEnabled = canEdit,
+                KeyboardAcceleratorTextOverride = "Delete"
             };
             delete.Click += async (_, _) =>
             {
@@ -1826,17 +1854,22 @@ namespace ClassSeating.WinUI.Pages
 
         private void ShowEmptyAreaMenu(Windows.Foundation.Point position)
         {
+            bool canEdit = InteractionPolicy.CanEditDocument(_state.Class != null,
+                _state.IsArranging, _state.IsPresentationMode);
+            bool hasRows = _filtered.Count > 0;
+            int selected = ListStudents.SelectedItems.Count;
+            bool allSelected = hasRows && selected >= _filtered.Count;
             MenuFlyout flyout = new();
-            MenuFlyoutItem add = new() { Text = "添加学生…" };
+            MenuFlyoutItem add = new() { Text = "添加学生…", IsEnabled = canEdit };
             add.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "添加学生", AddStudentAsync);
             };
             flyout.Items.Add(add);
-            MenuFlyoutItem import = new() { Text = "导入名单…" };
+            MenuFlyoutItem import = new() { Text = "导入名单…", IsEnabled = canEdit };
             import.Click += (_, _) => { BtnImport_Click(null, null); };
             flyout.Items.Add(import);
-            MenuFlyoutItem paste = new() { Text = "粘贴导入学生" };
+            MenuFlyoutItem paste = new() { Text = "粘贴导入学生", IsEnabled = canEdit };
             paste.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "粘贴导入学生", PasteStudentsAsync);
@@ -1844,13 +1877,18 @@ namespace ClassSeating.WinUI.Pages
             flyout.Items.Add(paste);
             flyout.Items.Add(new MenuFlyoutSeparator());
 
-            MenuFlyoutItem selectAll = new() { Text = "全选" };
+            MenuFlyoutItem selectAll = new()
+            {
+                Text = "全选",
+                IsEnabled = hasRows && !allSelected,
+                KeyboardAcceleratorTextOverride = "Ctrl+A"
+            };
             selectAll.Click += (_, _) => { ListStudents.SelectAll(); UpdateSelectionUi(); };
             flyout.Items.Add(selectAll);
-            MenuFlyoutItem invert = new() { Text = "反向选择" };
+            MenuFlyoutItem invert = new() { Text = "反向选择", IsEnabled = hasRows };
             invert.Click += (_, _) => { InvertSelection(); };
             flyout.Items.Add(invert);
-            MenuFlyoutItem clear = new() { Text = "清除选择" };
+            MenuFlyoutItem clear = new() { Text = "清除选择", IsEnabled = selected > 0 };
             clear.Click += (_, _) => { ListStudents.SelectedItems.Clear(); UpdateSelectionUi(); };
             flyout.Items.Add(clear);
             flyout.Items.Add(new MenuFlyoutSeparator());
@@ -2079,6 +2117,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task PasteStudentsAsync()
         {
+            if (!EnsureCanModifyStudents()) return;
             ClassGroup group = _state.Class;
             if (group == null) return;
             string text = null;

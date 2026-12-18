@@ -32,5 +32,19 @@ namespace ClassSeating.WinUI.Helpers
             return "当前班级规模较大，本次会话最多保留最近 " + limit
                 + " 条排座结果（小班级为 " + defaultLimit + " 条），以控制内存占用。";
         }
+
+        /// <summary>会话内只要有一条排座结果就允许复制结果历史。</summary>
+        public static bool CanCopyHistory(int count)
+        {
+            return count > 0;
+        }
+
+        /// <summary>结果历史达到当前班级保留上限时提示上限；未达上限返回 null。</summary>
+        public static string DescribeRetentionNote(int count, int limit)
+        {
+            if (count <= 0 || limit <= 0 || count < limit) return null;
+            int kept = Math.Min(count, limit);
+            return "已保留最近 " + kept + " 条排座结果（上限 " + limit + " 条，更早的结果不再保留）。";
+        }
     }
 }

@@ -226,8 +226,10 @@
                         <Button.Flyout>
                             <MenuFlyout Placement="BottomEdgeAlignedRight">
                                 <MenuFlyoutItem x:Name="BtnRenameSnapshot" Text="重命名…"
+                                                KeyboardAcceleratorTextOverride="F2"
                                                 Click="BtnRenameSnapshot_Click" />
                                 <MenuFlyoutItem x:Name="BtnDeleteSnapshot" Text="删除"
+                                                KeyboardAcceleratorTextOverride="Delete"
                                                 Click="BtnDeleteSnapshot_Click" />
                                 <MenuFlyoutSeparator />
                                 <MenuFlyoutItem x:Name="BtnClearSnapshots" Text="清空全部"
