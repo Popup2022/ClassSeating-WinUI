@@ -364,10 +364,12 @@ namespace ClassSeating.Services
             }
 
             result.PreflightMessages = _ruleEngine.CollectPreflightMessages();
+            ReportProgress("初始化", 0, 0, sw, false, "规则预检完成");
             _classroom.ClearAllAssignments();
             _ruleEngine.InvalidateCache();
 
             // 所有 Hard 单学生允许域共同参与增广路匹配，空座也作为右侧匹配点。
+            token.ThrowIfCancellationRequested();
             bool hardMatched = TryInitializeHardFeasible(out string matchingDiagnostic, token);
             if (!hardMatched)
             {
@@ -384,6 +386,7 @@ namespace ClassSeating.Services
             _initiallyAllSeated = true;
             ReportProgress("初始化", 0, 0, sw, false, "Hard允许域增广匹配完成");
             AddFeasibleSolutionEstimate(result, token);
+            ReportProgress("初始化", 0, 0, sw, false, "可行解估算完成");
             AddPairHardPreflightWarnings(result);
 
             // 先划出完整阶段预算，再让初始化修复使用其中的一小段，避免初始化吞掉独立 GA 时间片。
@@ -3003,7 +3006,7 @@ namespace ClassSeating.Services
             diagnostic = "";
             _hardMatchingDiagnostic = "";
             _classroom.ClearAllAssignments();
-            CollectRowConstraintTargets(out _, out _, out Dictionary<string, AllowedSeatDomain> allowedSeats);
+            CollectRowConstraintTargets(out _, out _, out Dictionary<string, AllowedSeatDomain> allowedSeats, token);
             _hardAllowedSeats = allowedSeats;
             List<SeatingRule> sortRules = CollectActiveSortRules();
             Dictionary<string, double> tieBreak = [];
@@ -3074,8 +3077,10 @@ namespace ClassSeating.Services
             // 大规模非确定性实例优先“空座直达”增广：先在允许域内找空座，只有无处直达时才沿增广路换位。
             // 小规模确定性实例保留原增广顺序，确保固定基准与确定性诊断的初始布局不变。
             bool fastMatching = !IsDeterministicInstance(_students.Count, _rules.Count);
+            int augmentVisited = 0;
             bool Augment(Student student, HashSet<Student> visited, HashSet<Seat> reachable)
             {
+                if ((++augmentVisited & 255) == 0) token.ThrowIfCancellationRequested();
                 if (!visited.Add(student)) return false;
                 AllowedSeatDomain domain = allowedSeats[student.Id];
                 if (fastMatching)
@@ -3332,7 +3337,8 @@ namespace ClassSeating.Services
         /// </summary>
         private void CollectRowConstraintTargets(
             out List<Student> mustFront, out List<Student> mustBack,
-            out Dictionary<string, AllowedSeatDomain> allowedSeats)
+            out Dictionary<string, AllowedSeatDomain> allowedSeats,
+            CancellationToken token = default)
         {
             mustFront = [];
             mustBack = [];
@@ -3368,8 +3374,10 @@ namespace ClassSeating.Services
                     mask[bit >> 6] |= 1UL << (bit & 63);
                 }
                 Dictionary<AllowedSeatDomain, AllowedSeatDomain> intersections = [];
+                int processedTargets = 0;
                 foreach (Student student in targets)
                 {
+                    if ((++processedTargets & 255) == 0) token.ThrowIfCancellationRequested();
                     if (!domains.TryGetValue(student.Id, out AllowedSeatDomain domain)) continue;
                     if (!intersections.TryGetValue(domain, out AllowedSeatDomain restricted))
                     {
@@ -3382,6 +3390,7 @@ namespace ClassSeating.Services
 
             foreach (SeatingRule rule in _ruleEngine.CollectMandatoryHardRules())
             {
+                token.ThrowIfCancellationRequested();
                 // ByArea 的作用对象随当前座位变化，不能冻结成静态 Hard 允许域。
                 if (rule.StudentSelector == StudentSelectorType.ByArea) continue;
                 RuleType type = rule.GetEffectiveType();

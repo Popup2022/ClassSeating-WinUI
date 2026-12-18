@@ -860,7 +860,8 @@ namespace ClassSeating.Services
             if (depth > RuleTree.MaxDepth || string.IsNullOrEmpty(rule.Id) || !visiting.Add(rule.Id)
                 || rule.TypeUnknown)
             {
-                RuleEvaluation invalid = CreateLeafEvaluation(rule, false, 1);
+                RuleEvaluation invalid = CreateLeafEvaluation(rule, false, 1,
+                    _evaluationCache.GetResultBuffer(rule.Id));
                 _evaluationCache.Store(rule.Id, invalid);
                 return invalid;
             }
@@ -871,7 +872,8 @@ namespace ClassSeating.Services
                 if (!TryGetCompositeChildren(rule, childRules))
                 {
                     visiting.Remove(rule.Id);
-                    RuleEvaluation invalid = CreateLeafEvaluation(rule, false, 1);
+                    RuleEvaluation invalid = CreateLeafEvaluation(rule, false, 1,
+                        _evaluationCache.GetResultBuffer(rule.Id));
                     _evaluationCache.Store(rule.Id, invalid);
                     return invalid;
                 }
@@ -884,11 +886,13 @@ namespace ClassSeating.Services
                 visiting.Remove(rule.Id);
                 if (children.Count == 0)
                 {
-                    RuleEvaluation inactive = new() { Satisfied = true };
+                    RuleEvaluation inactive = _evaluationCache.GetResultBuffer(rule.Id);
+                    inactive.Satisfied = true;
                     _evaluationCache.Store(rule.Id, inactive);
                     return inactive;
                 }
-                RuleEvaluation result = CombineCompositeEvaluation(rule, children);
+                RuleEvaluation result = CombineCompositeEvaluation(rule, children,
+                    _evaluationCache.GetResultBuffer(rule.Id));
                 _evaluationCache.Store(rule.Id, result);
                 return result;
             }
@@ -927,6 +931,22 @@ namespace ClassSeating.Services
                 : student.Height > 0;
         }
 
+        private bool SortRowsUnchanged(SeatingRule rule, List<Student> matched, SeatChangeInfo change)
+        {
+            if (change == null || change.ChangedStudentIds.Count == 0) return true;
+            HashSet<string> matchedIds = GetMatchedIds(rule, matched);
+            foreach (string id in change.ChangedStudentIds)
+            {
+                if (!matchedIds.Contains(id)) continue;
+                bool hadSeat = change.PreviousSeats.TryGetValue(id, out Seat oldSeat) && oldSeat != null;
+                Seat newSeat = GetSeatById(id);
+                bool hasSeat = newSeat != null;
+                if (hadSeat != hasSeat) return false;
+                if (hadSeat && oldSeat.Row != newSeat.Row) return false;
+            }
+            return true;
+        }
+
         private bool TryEvaluateSortDelta(SeatingRule rule, RuleEvaluation previous, SeatChangeInfo change,
             out RuleEvaluation result)
         {
@@ -941,6 +961,20 @@ namespace ClassSeating.Services
             int rowScale = Math.Max(1, _classroom.Rows - 1);
 
             List<Student> matched = GetMatchedStudents(rule);
+            // 排序规则只按所在排比较前后；同一排内换座不改变任何学生对贡献，
+            // 直接复用变化前结果，避免限时大班级在同一排交换上的无效重算。
+            if (SortRowsUnchanged(rule, matched, change))
+            {
+                RuleEvaluation same = _evaluationCache.GetResultBuffer(rule.Id);
+                same.Penalty = previous.Penalty;
+                same.Deviation = previous.Deviation;
+                same.RawDeviation = previous.RawDeviation;
+                same.Satisfied = previous.Satisfied;
+                same.SortComparable = previous.SortComparable;
+                same.SortBadWeight = previous.SortBadWeight;
+                result = same;
+                return true;
+            }
             List<Student> eligible = _sortEligibleStudents;
             List<Seat> eligibleSeats = _sortEligibleSeats;
             List<bool> eligibleChanged = _sortEligibleChanged;
@@ -1029,7 +1063,8 @@ namespace ClassSeating.Services
                 return false;
             }
             if (badWeight < 0) badWeight = 0;
-            result = CreateSortEvaluation(rule, comparable, badWeight);
+            result = CreateSortEvaluation(rule, comparable, badWeight,
+                _evaluationCache.GetResultBuffer(rule.Id));
             return true;
         }
 
@@ -1082,7 +1117,8 @@ namespace ClassSeating.Services
             return true;
         }
 
-        private static RuleEvaluation CreateSortEvaluation(SeatingRule rule, int comparable, decimal badWeight)
+        private static RuleEvaluation CreateSortEvaluation(SeatingRule rule, int comparable, decimal badWeight,
+            RuleEvaluation target = null)
         {
             double deviation = comparable == 0
                 ? 0
@@ -1093,15 +1129,14 @@ namespace ClassSeating.Services
                 satisfied = true;
             if (satisfied) deviation = 0;
             else if (deviation <= 0 || deviation > 1) deviation = 1;
-            return new RuleEvaluation
-            {
-                Penalty = satisfied ? 0 : GetScoreWeight(rule.Priority) * deviation,
-                Deviation = deviation,
-                RawDeviation = raw,
-                Satisfied = satisfied,
-                SortComparable = comparable,
-                SortBadWeight = badWeight
-            };
+            RuleEvaluation result = target ?? new RuleEvaluation();
+            result.Penalty = satisfied ? 0 : GetScoreWeight(rule.Priority) * deviation;
+            result.Deviation = deviation;
+            result.RawDeviation = raw;
+            result.Satisfied = satisfied;
+            result.SortComparable = comparable;
+            result.SortBadWeight = badWeight;
+            return result;
         }
 
         /// <summary>单条规则的违规定位结果：只登记真正违规的座位，并附一句量化说明。</summary>
@@ -2933,7 +2968,13 @@ namespace ClassSeating.Services
                 if (type != RuleType.FixedPosition || _classroom == null) continue;
                 int row = rule.TargetRow;
                 int col = rule.TargetColumn;
-                if (row < 0 || row >= _classroom.Rows || col < 0 || col >= _classroom.Columns)
+                if (row < 0 || col < 0)
+                {
+                    string scope = mandatoryHardIds.Contains(rule.Id) ? "硬约束" : "软约束或非必经分支";
+                    messages.Add(scope + "固定座位未指定有效的排号或列号：" + SafeSentence(rule));
+                    continue;
+                }
+                if (row >= _classroom.Rows || col >= _classroom.Columns)
                 {
                     string scope = mandatoryHardIds.Contains(rule.Id) ? "硬约束" : "软约束或非必经分支";
                     messages.Add(scope + "固定座位超出教室范围（第" + (row + 1) + "排第" + (col + 1) + "列）：" + SafeSentence(rule));
@@ -3567,12 +3608,10 @@ namespace ClassSeating.Services
             if (depth > RuleTree.MaxDepth || string.IsNullOrEmpty(rule.Id) || !visiting.Add(rule.Id)
                 || rule.TypeUnknown)
             {
-                RuleEvaluation invalid = new()
-                {
-                    Penalty = weight,
-                    Deviation = 1,
-                    Satisfied = false
-                };
+                RuleEvaluation invalid = cache != null ? cache.GetResultBuffer(rule.Id) : new RuleEvaluation();
+                invalid.Penalty = weight;
+                invalid.Deviation = 1;
+                invalid.Satisfied = false;
                 cache?.Store(rule.Id, invalid);
                 return invalid;
             }
@@ -3583,7 +3622,10 @@ namespace ClassSeating.Services
                 if (!TryGetCompositeChildren(rule, childRules))
                 {
                     visiting.Remove(rule.Id);
-                    RuleEvaluation invalid = new() { Penalty = weight, Deviation = 1, Satisfied = false };
+                    RuleEvaluation invalid = cache != null ? cache.GetResultBuffer(rule.Id) : new RuleEvaluation();
+                    invalid.Penalty = weight;
+                    invalid.Deviation = 1;
+                    invalid.Satisfied = false;
                     cache?.Store(rule.Id, invalid);
                     return invalid;
                 }
@@ -3596,11 +3638,13 @@ namespace ClassSeating.Services
                 visiting.Remove(rule.Id);
                 if (children.Count == 0)
                 {
-                    RuleEvaluation inactive = new() { Satisfied = true };
+                    RuleEvaluation inactive = cache != null ? cache.GetResultBuffer(rule.Id) : new RuleEvaluation();
+                    inactive.Satisfied = true;
                     cache?.Store(rule.Id, inactive);
                     return inactive;
                 }
-                RuleEvaluation composite = CombineCompositeEvaluation(rule, children);
+                RuleEvaluation composite = CombineCompositeEvaluation(rule, children,
+                    cache?.GetResultBuffer(rule.Id));
                 cache?.Store(rule.Id, composite);
                 return composite;
             }
@@ -3608,13 +3652,15 @@ namespace ClassSeating.Services
             visiting.Remove(rule.Id);
             if (IsCustomNote(rule))
             {
-                RuleEvaluation note = new() { Satisfied = true };
+                RuleEvaluation note = cache != null ? cache.GetResultBuffer(rule.Id) : new RuleEvaluation();
+                note.Satisfied = true;
                 cache?.Store(rule.Id, note);
                 return note;
             }
             if (HasInvalidIndividualSelection(rule))
             {
-                RuleEvaluation invalid = CreateLeafEvaluation(rule, false, 1);
+                RuleEvaluation invalid = CreateLeafEvaluation(rule, false, 1,
+                    cache?.GetResultBuffer(rule.Id));
                 cache?.Store(rule.Id, invalid);
                 return invalid;
             }
@@ -3626,13 +3672,13 @@ namespace ClassSeating.Services
                 bool byVision = type != RuleType.HeightSort;
                 bool satisfied = EvalSortRule(rule, byVision, out double deviation, IsSortReverse(rule, type),
                     out int comparable, out decimal badWeight);
-                result = CreateSortEvaluation(rule, comparable, badWeight);
+                result = CreateSortEvaluation(rule, comparable, badWeight, cache?.GetResultBuffer(rule.Id));
                 if (satisfied) result.Satisfied = true;
             }
             else
             {
                 bool satisfied = EvaluateSingleRule(rule, out double deviation);
-                result = CreateLeafEvaluation(rule, satisfied, deviation);
+                result = CreateLeafEvaluation(rule, satisfied, deviation, cache?.GetResultBuffer(rule.Id));
             }
             cache?.Store(rule.Id, result);
             return result;
@@ -3658,28 +3704,39 @@ namespace ClassSeating.Services
             return (100 - percent) / 100.0;
         }
 
-        private static RuleEvaluation CreateLeafEvaluation(SeatingRule rule, bool satisfied, double deviation)
+        private static RuleEvaluation CreateLeafEvaluation(SeatingRule rule, bool satisfied, double deviation,
+            RuleEvaluation target = null)
         {
             double raw = Math.Clamp(deviation, 0, 1);
             if (!satisfied && deviation > 0 && deviation <= GetSatisfactionTolerance(rule))
                 satisfied = true;
             if (satisfied) deviation = 0;
             else if (deviation <= 0 || deviation > 1) deviation = 1;
-            return new RuleEvaluation
-            {
-                Penalty = satisfied ? 0 : GetScoreWeight(rule.Priority) * deviation,
-                Deviation = deviation,
-                RawDeviation = raw,
-                Satisfied = satisfied
-            };
+            RuleEvaluation result = target ?? new RuleEvaluation();
+            result.Penalty = satisfied ? 0 : GetScoreWeight(rule.Priority) * deviation;
+            result.Deviation = deviation;
+            result.RawDeviation = raw;
+            result.Satisfied = satisfied;
+            result.SortComparable = -1;
+            result.SortBadWeight = 0;
+            return result;
         }
 
         private static RuleEvaluation CombineCompositeEvaluation(SeatingRule rule,
-            List<RuleEvaluation> children)
+            List<RuleEvaluation> children, RuleEvaluation target = null)
         {
             double weight = GetScoreWeight(rule.Priority);
             if (children.Count == 0)
-                return new RuleEvaluation { Penalty = weight, Deviation = 1, Satisfied = false };
+            {
+                RuleEvaluation empty = target ?? new RuleEvaluation();
+                empty.Penalty = weight;
+                empty.Deviation = 1;
+                empty.Satisfied = false;
+                empty.RawDeviation = -1;
+                empty.SortComparable = -1;
+                empty.SortBadWeight = 0;
+                return empty;
+            }
 
             int satisfiedCount = 0;
             double deviationSum = 0;
@@ -3716,12 +3773,14 @@ namespace ClassSeating.Services
             deviation = Math.Clamp(deviation, 0, 1);
             // 组合规则只按根优先级加权；子规则优先级不能污染父规则的罚分。
             double penalty = satisfied ? 0 : weight * deviation;
-            return new RuleEvaluation
-            {
-                Penalty = penalty,
-                Deviation = deviation,
-                Satisfied = satisfied
-            };
+            RuleEvaluation result = target ?? new RuleEvaluation();
+            result.Penalty = penalty;
+            result.Deviation = deviation;
+            result.Satisfied = satisfied;
+            result.RawDeviation = -1;
+            result.SortComparable = -1;
+            result.SortBadWeight = 0;
+            return result;
         }
 
         #endregion

@@ -1065,7 +1065,9 @@ namespace ClassSeating.Models
             {
                 RuleType.DistanceLessThan => "距离 < " + GetParamInt(ParamKeys.Distance, 3) + " 格",
                 RuleType.DistanceGreaterThan => "距离 > " + GetParamInt(ParamKeys.Distance, 3) + " 格",
-                RuleType.FixedPosition => "第" + (TargetRow + 1) + "排第" + (TargetColumn + 1) + "列",
+                RuleType.FixedPosition => TargetRow >= 0 && TargetColumn >= 0
+                    ? "第" + (TargetRow + 1) + "排第" + (TargetColumn + 1) + "列"
+                    : "未指定座位",
                 RuleType.MustBeFrontRow => "前" + n + "排",
                 RuleType.MustBeBackRow => "后" + n + "排",
                 RuleType.VisionPriority => "按视力从差到好、由前排向后排安排",

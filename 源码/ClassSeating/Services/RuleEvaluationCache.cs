@@ -31,6 +31,16 @@ namespace ClassSeating.Services
                 SortBadWeight = SortBadWeight
             };
         }
+
+        public void Reset()
+        {
+            Penalty = 0;
+            Deviation = 0;
+            RawDeviation = -1;
+            Satisfied = false;
+            SortComparable = -1;
+            SortBadWeight = 0;
+        }
     }
 
     /// <summary>规则对学生座位的依赖。无法证明安全时由缓存回退全量。</summary>
@@ -56,6 +66,13 @@ namespace ClassSeating.Services
             return !string.IsNullOrEmpty(ruleId)
                 && PreviousSortResults.TryGetValue(ruleId, out result);
         }
+
+        public void Clear()
+        {
+            ChangedStudentIds.Clear();
+            PreviousSeats.Clear();
+            PreviousSortResults.Clear();
+        }
     }
 
     /// <summary>
@@ -74,7 +91,10 @@ namespace ClassSeating.Services
         private readonly HashSet<Seat> _notifyUniqueSeats = [];
         private readonly HashSet<string> _notifyNewOccupants = [];
         private readonly HashSet<string> _notifyChangedIds = [];
+        private readonly HashSet<string> _dirtyTraversalVisited = [];
+        private readonly Stack<string> _dirtyTraversalStack = [];
         private SeatChangeInfo _pendingChange = new();
+        private SeatChangeInfo _takenChange = new();
 
         private bool _hasSeatState;
         private bool _forceFull = true;
@@ -128,7 +148,7 @@ namespace ClassSeating.Services
             _studentSeats.Clear();
             _seatStudents.Clear();
             _seatActiveStates.Clear();
-            _pendingChange = new SeatChangeInfo();
+            ResetPendingChanges();
             _hasSeatState = classroom != null;
             _layoutClassroom = classroom;
             _layoutSeats = classroom?.Seats;
@@ -160,7 +180,7 @@ namespace ClassSeating.Services
         {
             _results.Clear();
             _dirtyRuleIds.Clear();
-            _pendingChange = new SeatChangeInfo();
+            ResetPendingChanges();
             _forceFull = true;
             _hasSeatState = false;
         }
@@ -202,7 +222,7 @@ namespace ClassSeating.Services
             {
                 _results.Clear();
                 _dirtyRuleIds.Clear();
-                _pendingChange = new SeatChangeInfo();
+                ResetPendingChanges();
                 _forceFull = false;
                 return false;
             }
@@ -224,11 +244,35 @@ namespace ClassSeating.Services
             _dirtyRuleIds.Remove(ruleId);
         }
 
+        /// <summary>取该规则可复用的结果对象；旧排序结果已由变化记录克隆保存，可原地覆写。</summary>
+        public RuleEvaluation GetResultBuffer(string ruleId)
+        {
+            if (string.IsNullOrEmpty(ruleId) || !_graphValid || _hasInvalidDependency)
+                return new RuleEvaluation();
+            if (_results.TryGetValue(ruleId, out RuleEvaluation existing) && existing != null)
+            {
+                existing.Reset();
+                return existing;
+            }
+            RuleEvaluation created = new();
+            _results[ruleId] = created;
+            return created;
+        }
+
         public SeatChangeInfo TakePendingChange()
         {
             SeatChangeInfo change = _pendingChange;
-            _pendingChange = new SeatChangeInfo();
+            SeatChangeInfo next = _takenChange;
+            next.Clear();
+            _pendingChange = next;
+            _takenChange = change;
             return change;
+        }
+
+        private void ResetPendingChanges()
+        {
+            _pendingChange.Clear();
+            _takenChange.Clear();
         }
 
         /// <summary>
@@ -301,7 +345,7 @@ namespace ClassSeating.Services
             {
                 foreach (KeyValuePair<string, RuleEvaluation> pair in _results)
                     if (pair.Value.SortComparable >= 0)
-                        _pendingChange.PreviousSortResults[pair.Key] = pair.Value;
+                        _pendingChange.PreviousSortResults[pair.Key] = pair.Value.Clone();
             }
 
             foreach (string studentId in changedIds)
@@ -353,8 +397,10 @@ namespace ClassSeating.Services
 
         private void MarkDirtyWithParents(string ruleId)
         {
-            HashSet<string> visited = [];
-            Stack<string> stack = new();
+            HashSet<string> visited = _dirtyTraversalVisited;
+            Stack<string> stack = _dirtyTraversalStack;
+            visited.Clear();
+            stack.Clear();
             stack.Push(ruleId);
             while (stack.Count > 0)
             {

@@ -253,7 +253,12 @@ namespace ClassSeating.WinUI.Helpers
                 bool mandatoryHard = mandatoryHardRules.Contains(rule);
                 int row = rule.TargetRow;
                 int col = rule.TargetColumn;
-                if (row < 0 || row >= room.Rows || col < 0 || col >= room.Columns)
+                if (row < 0 || col < 0)
+                {
+                    AddConstraintConflict(messages, mandatoryHard, "固定座位未指定有效的排号或列号：" + SafeName(rule));
+                    continue;
+                }
+                if (row >= room.Rows || col >= room.Columns)
                 {
                     AddConstraintConflict(messages, mandatoryHard, "固定座位超出教室范围（第 "
                         + (row + 1) + " 排第 " + (col + 1) + " 列）：" + SafeName(rule));
@@ -947,9 +952,15 @@ namespace ClassSeating.WinUI.Helpers
             {
                 if (rule == null || !mandatoryHardRules.Contains(rule)) continue;
                 RuleType type = rule.GetEffectiveType();
+                bool isFrontBackRange = rule.SeatRange == SeatRangeType.FrontRows
+                    || rule.SeatRange == SeatRangeType.BackRows;
                 bool isRange = type == RuleType.MustBeFrontRow || type == RuleType.MustBeBackRow
-                    || (type == RuleType.MustInSeatRange
-                        && (rule.SeatRange == SeatRangeType.FrontRows || rule.SeatRange == SeatRangeType.BackRows));
+                    || ((type == RuleType.MustInSeatRange
+                            || (type == RuleType.Custom
+                                && rule.StudentSelector == StudentSelectorType.ByCustom
+                                && !string.IsNullOrWhiteSpace(rule.StudentSelectorValue)
+                                && rule.Polarity == RulePolarity.Positive))
+                        && isFrontBackRange);
                 if (!isRange) continue;
                 rangeRule = rule;
                 break;

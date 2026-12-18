@@ -329,7 +329,10 @@ internal static class Program
             Test("旧版全员距离规则按显式名单诊断", DiagnosisDistanceUsesLegacyPairExplicitIds),
             Test("成对距离上限为零按钳制口径判定可行", PairFeasibilityClampsZeroDistanceBound),
             Test("选项参数首尾空白在描述与判定中一致", ChoiceParameterWhitespaceConsistent),
-            Test("清理无效引用后预检诊断与载入提示一致", CleanedInvalidReferencesWarnConsistently)
+            Test("清理无效引用后预检诊断与载入提示一致", CleanedInvalidReferencesWarnConsistently),
+            Test("自定义前后排硬范围纳入排序矛盾诊断", CustomFrontBackRangeVersusSortDiagnosis),
+            Test("缺少坐标的固定座位描述使用明确占位", FixedPositionMissingCoordsDescribePlaceholder),
+            Test("排序增量同排换座快速路径与全量一致", SortIncrementalSameRowFastPathMatchesFull)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -15652,6 +15655,205 @@ internal static class Program
         Assert(loaded.LoadWarnings.Any(warning => warning.Contains("无效排除项已忽略"))
                 && !loaded.LoadWarnings.Any(warning => warning.Contains("将按未满足处理")),
             "载入清理排除项提示仍声称按未满足处理：" + string.Join(" | ", loaded.LoadWarnings));
+    }
+
+    private static void CustomFrontBackRangeVersusSortDiagnosis()
+    {
+        var room = new Classroom(2, 2);
+        Student a = Student("a", "甲"); a.Grade = 90;
+        Student b = Student("b", "乙"); b.Grade = 70;
+        List<Student> students = [a, b];
+        SeatingRule sort = new SeatingRule(RuleType.VisionPriority, "视力排序")
+        {
+            Id = "r20-range-sort",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        SeatingRule CustomRange(string id, string name, SeatRangeType range,
+            RulePolarity polarity, RulePriority priority)
+        {
+            return new SeatingRule(RuleType.Custom, name)
+            {
+                Id = id,
+                StudentSelector = StudentSelectorType.ByCustom,
+                StudentSelectorValue = "Grade >= 60",
+                SeatRange = range,
+                SeatRangeValue = "1",
+                Polarity = polarity,
+                Priority = priority
+            };
+        }
+        var result = new SeatingResult
+        {
+            IsSuccess = true,
+            SoftConstraintsSatisfied = 0,
+            SoftConstraintsTotal = 1,
+            Violations = [new RuleViolation { RuleId = sort.Id, RuleName = sort.Name }]
+        };
+        var cls = new ClassGroup { Classroom = room, Students = [.. students] };
+        bool HasRangeSortConflict(List<string> messages)
+        {
+            return messages.Any(message => message.Contains("是硬约束")
+                && message.Contains("排序规则只能尽量接近"));
+        }
+
+        SeatingRule front = CustomRange("r20-front", "自定义前排", SeatRangeType.FrontRows,
+            RulePolarity.Positive, RulePriority.Hard);
+        cls.Rules = [front, sort];
+        List<string> frontMessages = SeatingDiagnosis.Build(result, cls, false);
+        Assert(HasRangeSortConflict(frontMessages)
+                && frontMessages.Any(message => message.Contains("自定义前排") && message.Contains("视力排序")),
+            "自定义条件正向硬性前排未纳入排序矛盾诊断：" + string.Join(" | ", frontMessages));
+
+        SeatingRule back = CustomRange("r20-back", "自定义后排", SeatRangeType.BackRows,
+            RulePolarity.Positive, RulePriority.Hard);
+        cls.Rules = [back, sort];
+        List<string> backMessages = SeatingDiagnosis.Build(result, cls, false);
+        Assert(HasRangeSortConflict(backMessages)
+                && backMessages.Any(message => message.Contains("自定义后排") && message.Contains("视力排序")),
+            "自定义条件正向硬性后排未纳入排序矛盾诊断：" + string.Join(" | ", backMessages));
+
+        SeatingRule soft = CustomRange("r20-soft", "软自定义前排", SeatRangeType.FrontRows,
+            RulePolarity.Positive, RulePriority.Medium);
+        cls.Rules = [soft, sort];
+        List<string> softMessages = SeatingDiagnosis.Build(result, cls, false);
+        Assert(!HasRangeSortConflict(softMessages),
+            "软自定义条件前排规则不应被误报为硬约束与排序矛盾：" + string.Join(" | ", softMessages));
+
+        SeatingRule negative = CustomRange("r20-neg", "反向自定义前排", SeatRangeType.FrontRows,
+            RulePolarity.Negative, RulePriority.Hard);
+        cls.Rules = [negative, sort];
+        List<string> negativeMessages = SeatingDiagnosis.Build(result, cls, false);
+        Assert(!HasRangeSortConflict(negativeMessages),
+            "反向自定义条件（禁止在前排）不应被误报为固定前排与排序矛盾："
+            + string.Join(" | ", negativeMessages));
+
+        SeatingRule left = CustomRange("r20-left", "自定义左区", SeatRangeType.LeftColumns,
+            RulePolarity.Positive, RulePriority.Hard);
+        cls.Rules = [left, sort];
+        List<string> leftMessages = SeatingDiagnosis.Build(result, cls, false);
+        Assert(!HasRangeSortConflict(leftMessages),
+            "非前/后排的自定义硬范围不应触发排序矛盾提示：" + string.Join(" | ", leftMessages));
+
+        SeatingRule standard = new SeatingRule(RuleType.MustBeFrontRow, "标准前排")
+        {
+            Id = "r20-std-front",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Hard
+        };
+        standard.SetParam(SeatingRule.ParamKeys.N, "1");
+        cls.Rules = [standard, sort];
+        List<string> standardMessages = SeatingDiagnosis.Build(result, cls, false);
+        Assert(HasRangeSortConflict(standardMessages),
+            "标准前排硬约束与排序矛盾提示出现回归：" + string.Join(" | ", standardMessages));
+    }
+
+    private static void FixedPositionMissingCoordsDescribePlaceholder()
+    {
+        var room = new Classroom(2, 2);
+        Student a = Student("a", "甲");
+        List<Student> students = [a];
+        var missing = new SeatingRule
+        {
+            RuleType = RuleType.FixedPosition,
+            Name = "缺少坐标固定",
+            Id = "r20-fixed-missing",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard
+        };
+        string missingSentence = missing.GetSentence(students);
+        Assert(missingSentence.Contains("未指定座位")
+                && !missingSentence.Contains("第0排") && !missingSentence.Contains("第0列")
+                && !missingSentence.Contains("第 0 排") && !missingSentence.Contains("第 0 列"),
+            "缺少行列参数的固定座位描述仍显示 0 坐标：" + missingSentence);
+
+        var partial = new SeatingRule
+        {
+            RuleType = RuleType.FixedPosition,
+            Name = "仅填排号固定",
+            Id = "r20-fixed-partial",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard
+        };
+        partial.SetParam(SeatingRule.ParamKeys.Row, "2");
+        string partialSentence = partial.GetSentence(students);
+        Assert(partialSentence.Contains("未指定座位") && !partialSentence.Contains("第2排第0列"),
+            "仅填写排号的固定座位描述未明确占位：" + partialSentence);
+
+        partial.SetParam(SeatingRule.ParamKeys.Column, "3");
+        string validSentence = partial.GetSentence(students);
+        Assert(validSentence.Contains("第2排第3列") && !validSentence.Contains("未指定座位"),
+            "完整坐标的固定座位描述未保持 1 起显示：" + validSentence);
+
+        var cls = new ClassGroup { Classroom = room, Students = [.. students], Rules = [missing] };
+        string diagnosis = string.Join(" | ", SeatingDiagnosis.Build(new SeatingResult(), cls, false));
+        string preflight = string.Join(" | ",
+            new RuleEngine(room, students, [missing]).CollectPreflightMessages());
+        Assert(diagnosis.Contains("未指定有效的排号或列号") && preflight.Contains("未指定有效的排号或列号")
+                && !diagnosis.Contains("第0排") && !preflight.Contains("第0排"),
+            "缺少坐标固定座位的预检/诊断坐标占位不一致：" + diagnosis + " || " + preflight);
+    }
+
+    private static void SortIncrementalSameRowFastPathMatchesFull()
+    {
+        var room = new Classroom(3, 2);
+        List<Student> students = [];
+        for (int i = 0; i < 6; i++)
+        {
+            Student student = Student("rs" + i, "排序" + i);
+            student.Vision = 4.0 + ((i * 3) % 5) * 0.1;
+            student.Height = 150 + ((i * 5) % 7) * 10;
+            students.Add(student);
+            room.Seats[i / 2, i % 2].Student = student;
+        }
+        SeatingRule vision = new SeatingRule(RuleType.VisionPriority, "视力排序")
+        {
+            Id = "r20-sort-vision",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        SeatingRule height = new SeatingRule(RuleType.HeightSort, "身高排序")
+        {
+            Id = "r20-sort-height",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low
+        };
+        List<SeatingRule> rules = [vision, height];
+        var engine = new RuleEngine(room, students, rules);
+        engine.BeginSolveSelectionCache();
+        try
+        {
+            double[] penalties = new double[4];
+            int[] violations = new int[4];
+            double[] sums = new double[4];
+            double[] worst = new double[4];
+            engine.FastEvaluateByPriority(penalties, violations, sums, worst);
+            void AssertMatchesFresh(string context)
+            {
+                ObjectiveVector actual = engine.EvaluateObjective();
+                var reference = new RuleEngine(room, students, rules);
+                ObjectiveVector expected = reference.EvaluateObjective();
+                AssertObjectiveEqual(actual, expected, context);
+            }
+
+            Seat sameRowA = room.Seats[0, 0];
+            Seat sameRowB = room.Seats[0, 1];
+            (sameRowA.Student, sameRowB.Student) = (sameRowB.Student, sameRowA.Student);
+            engine.NotifySeatChange(sameRowA, sameRowB);
+            AssertMatchesFresh("排序增量同排交换快速路径");
+
+            Seat nextRowA = room.Seats[0, 0];
+            Seat nextRowB = room.Seats[1, 0];
+            (nextRowA.Student, nextRowB.Student) = (nextRowB.Student, nextRowA.Student);
+            engine.NotifySeatChange(nextRowA, nextRowB);
+            AssertMatchesFresh("排序增量跨排交换重算");
+        }
+        finally
+        {
+            engine.EndSolveSelectionCache();
+        }
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,
