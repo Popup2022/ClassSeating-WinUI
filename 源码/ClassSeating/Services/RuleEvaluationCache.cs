@@ -46,7 +46,7 @@ namespace ClassSeating.Services
     /// <summary>规则对学生座位的依赖。无法证明安全时由缓存回退全量。</summary>
     internal sealed class RuleDependency
     {
-        public readonly HashSet<string> StudentIds = [];
+        public HashSet<string> StudentIds = [];
         public bool AffectedByAnySeatChange;
         public bool IsValid = true;
     }

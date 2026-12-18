@@ -370,7 +370,8 @@ internal static class Program
             Test("最近打开数量上限修改后立即生效", RecentFileLimitAppliedImmediately),
             Test("大班同组相邻评价与逐组暴力距离一致", LargeGroupConcentrateHistogramMatchesBruteForce),
             Test("大班排序违规定位中规模快速路径与逐对一致", LargeSortIssueFastPathMidScaleMatchesPairCount),
-            Test("大班历史座位与同桌预计算缓存评价一致", LargeHistoryCacheMatchesBruteForce)
+            Test("大班历史座位与同桌预计算缓存评价一致", LargeHistoryCacheMatchesBruteForce),
+            Test("规则评价与违规明细热点优化口径一致", RuleEvaluationDetailOptimizationParity)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -14730,6 +14731,176 @@ internal static class Program
         Assert(SeatingSnapshotQuery.ListSignature(null, null, 0, true) == "1|0|"
             && SeatingSnapshotQuery.ListSignature(snapshots, [99], 0, true).Contains("invalid"),
             "空输入/越界显示索引的签名应稳定且可区分");
+    }
+
+    private static void RuleEvaluationDetailOptimizationParity()
+    {
+        string ReferenceNormalize(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            char[] chars = text.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                char ch = chars[i];
+                if (ch >= '\uFF01' && ch <= '\uFF5E') ch = (char)(ch - 0xFEE0);
+                else if (ch == '\u3000') ch = ' ';
+                if (ch == '\u2010' || ch == '\u2011' || ch == '\u2012' || ch == '\u2013'
+                    || ch == '\u2014' || ch == '\u2015' || ch == '\u2212' || ch == '\uFE63'
+                    || ch == '\u301C' || ch == '\uFF0D')
+                    ch = '-';
+                chars[i] = ch;
+            }
+            return new string(chars).Trim();
+        }
+        string[] syntaxInputs =
+        [
+            null, "", "   ", "第1组", " 第1组 ", "\u3000第１组\u3000", "Grade　>=　８０",
+            "150～185", "a—b", "a~b", "ＡＢＣ", "x\u3000y", "\t女\n", "  a~b  "
+        ];
+        foreach (string input in syntaxInputs)
+        {
+            string expected = ReferenceNormalize(input);
+            Assert(RuleInput.NormalizeSyntax(input) == expected,
+                "NormalizeSyntax 快速路径与逐字符参考不一致：" + (input ?? "<null>"));
+            Assert(RuleInput.NormalizeRangeSyntax(input) == expected.Replace('~', '-'),
+                "NormalizeRangeSyntax 快速路径与逐字符参考不一致：" + (input ?? "<null>"));
+        }
+
+        var selectorStudent = Student("sel", "甲");
+        selectorStudent.Gender = Gender.Female;
+        selectorStudent.Group = "第1组";
+        selectorStudent.IsLeader = true;
+        selectorStudent.Height = 165;
+        selectorStudent.Grade = 88;
+        selectorStudent.Vision = 4.5;
+        var selectorRule = new SeatingRule(RuleType.MustInSeatRange, "选择器缓存")
+        {
+            StudentSelector = StudentSelectorType.ByGroup,
+            StudentSelectorValue = "第1组"
+        };
+        Assert(selectorRule.IsStudentMatch(selectorStudent), "分组选择器缓存首判不一致");
+        selectorRule.StudentSelectorValue = "第2组";
+        Assert(!selectorRule.IsStudentMatch(selectorStudent), "分组选择器值修改后未失效");
+        selectorRule.StudentSelector = StudentSelectorType.ByGradeRange;
+        selectorRule.StudentSelectorValue = "80-90";
+        Assert(selectorRule.IsStudentMatch(selectorStudent), "成绩范围选择器缓存首判不一致");
+        selectorRule.StudentSelectorValue = "90-100";
+        Assert(!selectorRule.IsStudentMatch(selectorStudent), "成绩范围选择器值修改后未失效");
+        selectorRule.StudentSelector = StudentSelectorType.ByHeightRange;
+        selectorRule.StudentSelectorValue = "150～170";
+        Assert(selectorRule.IsStudentMatch(selectorStudent), "全角身高范围选择器缓存不一致");
+        selectorStudent.Height = 180;
+        Assert(!selectorRule.IsStudentMatch(selectorStudent), "学生身高变化后选择器结果不一致");
+        selectorRule.StudentSelector = StudentSelectorType.ByVisionRange;
+        selectorRule.StudentSelectorValue = "4.0-4.7";
+        Assert(selectorRule.IsStudentMatch(selectorStudent), "视力范围选择器缓存不一致");
+        selectorStudent.Vision = 5.0;
+        Assert(!selectorRule.IsStudentMatch(selectorStudent), "学生视力变化后选择器结果不一致");
+        selectorRule.StudentSelector = StudentSelectorType.ByGender;
+        selectorRule.StudentSelectorValue = "女生";
+        Assert(selectorRule.IsStudentMatch(selectorStudent), "性别选择器缓存不一致");
+        selectorStudent.Gender = Gender.Male;
+        Assert(!selectorRule.IsStudentMatch(selectorStudent), "学生性别变化后选择器结果不一致");
+        selectorRule.StudentSelector = StudentSelectorType.ByLeader;
+        selectorRule.StudentSelectorValue = "True";
+        Assert(selectorRule.IsStudentMatch(selectorStudent), "班干部布尔选择器缓存不一致");
+        selectorRule.StudentSelectorValue = "否";
+        Assert(!selectorRule.IsStudentMatch(selectorStudent), "班干部选择器值修改后未失效");
+
+        var room = new Classroom(2, 20);
+        var students = new List<Student>();
+        for (int i = 0; i < 20; i++)
+        {
+            Student s = Student("v" + i, "学生" + i);
+            room.Seats[1, i].Student = s;
+            students.Add(s);
+        }
+        for (int i = 0; i < 20; i++)
+        {
+            Student s = Student("w" + i, "后排" + i);
+            room.Seats[0, i].Student = s;
+            students.Add(s);
+        }
+        students.Add(students[0]);
+        var rangeRule = new SeatingRule(RuleType.MustInSeatRange, "前排范围")
+        {
+            Id = "range-detail",
+            StudentSelector = StudentSelectorType.All,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        rangeRule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+        const string expectedRangeDetail =
+            "要求坐在指定座位范围，21 人在范围外（学生0 在第2排第1列、学生1 在第2排第2列、学生2 在第2排第3列 等）";
+
+        var plain = new RuleEngine(room, students, [rangeRule]);
+        RuleAnalysis plainAnalysis = plain.AnalyzeRule(rangeRule);
+        Assert(plainAnalysis.Seats.Count == 20,
+            "重复匹配学生不应产生重复违规座位，实际 " + plainAnalysis.Seats.Count);
+        for (int i = 0; i < 20; i++)
+        {
+            SeatRef seat = plainAnalysis.Seats[i];
+            Assert(seat.Row == 1 && seat.Column == i && seat.StudentId == "v" + i,
+                "违规座位顺序应与首次标记顺序一致，索引 " + i);
+        }
+        Assert(plainAnalysis.Explanation == expectedRangeDetail,
+            "范围规则明细文案或示例截断不一致：" + plainAnalysis.Explanation);
+
+        var cached = new RuleEngine(room, students, [rangeRule]);
+        cached.BeginSolveSelectionCache();
+        RuleAnalysis cachedAnalysis;
+        try
+        {
+            _ = cached.EvaluateAllRules(out _, out _, out _, out _, out _);
+            cachedAnalysis = cached.AnalyzeRuleUsingCache(rangeRule);
+        }
+        finally
+        {
+            cached.EndSolveSelectionCache();
+        }
+        Assert(cachedAnalysis.Seats.Count == plainAnalysis.Seats.Count
+            && cachedAnalysis.Explanation == plainAnalysis.Explanation
+            && cachedAnalysis.IssueCount == plainAnalysis.IssueCount,
+            "求解缓存路径的规则明细应与普通路径完全一致");
+        for (int i = 0; i < plainAnalysis.Seats.Count; i++)
+        {
+            Assert(cachedAnalysis.Seats[i].Row == plainAnalysis.Seats[i].Row
+                && cachedAnalysis.Seats[i].Column == plainAnalysis.Seats[i].Column
+                && cachedAnalysis.Seats[i].StudentId == plainAnalysis.Seats[i].StudentId,
+                "求解缓存路径的违规座位顺序应与普通路径一致");
+        }
+
+        List<RuleViolation> detailed = plain.CollectViolationsDetailed();
+        Assert(detailed.Count == 1
+            && detailed[0].Seats.Count == 20
+            && detailed[0].Reason == expectedRangeDetail + "（涉及 20 个座位）",
+            "违规报告明细与规则分析明细口径不一致");
+
+        var idRoom = new Classroom(2, 5);
+        var idStudents = new List<Student>();
+        for (int i = 0; i < 10; i++)
+        {
+            Student s = Student("s" + i, "生" + i);
+            idRoom.Seats[i / 5, i % 5].Student = s;
+            idStudents.Add(s);
+        }
+        var fixedRule = new SeatingRule(RuleType.FixedPosition, "固定位置补全顺序")
+        {
+            Id = "fixed-detail",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["s7", "s2", "s7", "", "missing", "s0", "s9", "s1", "s3", "s8", "s4", "s5"],
+            TargetRow = 1,
+            TargetColumn = 4,
+            Priority = RulePriority.Hard
+        };
+        RuleAnalysis fixedAnalysis = new RuleEngine(idRoom, idStudents, [fixedRule]).AnalyzeRule(fixedRule);
+        string[] expectedIds = [null, "s7", "s2", "s0", "s1", "s3", "s8", "s4", "s5"];
+        Assert(fixedAnalysis.Seats.Count == expectedIds.Length,
+            "显式名单座位顺序/缺失重复过滤不一致，实际 " + fixedAnalysis.Seats.Count);
+        for (int i = 0; i < expectedIds.Length; i++)
+            Assert(fixedAnalysis.Seats[i].StudentId == expectedIds[i],
+                "固定座位明细座位顺序不一致，索引 " + i + " 实际 " + fixedAnalysis.Seats[i].StudentId);
     }
 
     private static void StatsRuleOrderAndReportExportConsistency()

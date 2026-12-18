@@ -40,6 +40,26 @@ namespace ClassSeating.Models
         public static string NormalizeSyntax(string text)
         {
             if (string.IsNullOrEmpty(text)) return "";
+            bool needsMap = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char candidate = text[i];
+                if ((candidate >= '\uFF01' && candidate <= '\uFF5E') || candidate == '\u3000'
+                    || candidate == '\u2010' || candidate == '\u2011' || candidate == '\u2012'
+                    || candidate == '\u2013' || candidate == '\u2014' || candidate == '\u2015'
+                    || candidate == '\u2212' || candidate == '\uFE63' || candidate == '\u301C'
+                    || candidate == '\uFF0D')
+                {
+                    needsMap = true;
+                    break;
+                }
+            }
+            if (!needsMap)
+            {
+                if (!char.IsWhiteSpace(text[0]) && !char.IsWhiteSpace(text[text.Length - 1]))
+                    return text;
+                return text.Trim();
+            }
             StringBuilder sb = new StringBuilder(text.Length);
             foreach (char raw in text)
             {
@@ -58,7 +78,8 @@ namespace ClassSeating.Models
         /// <summary>在语法规范化基础上把波浪号也视作范围分隔符。</summary>
         public static string NormalizeRangeSyntax(string text)
         {
-            return NormalizeSyntax(text).Replace('~', '-');
+            string normalized = NormalizeSyntax(text);
+            return normalized.IndexOf('~') >= 0 ? normalized.Replace('~', '-') : normalized;
         }
 
         public static bool TryParseInt(string text, out int value)

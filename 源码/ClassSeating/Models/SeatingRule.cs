@@ -201,6 +201,101 @@ namespace ClassSeating.Models
         [NonSerialized]
         private string _conditionCacheText;
 
+        // 学生选择器解析缓存（瞬态，按键值与选择器类型复用；仅保存不可变解析结果）
+        [NonSerialized]
+        private ParsedSelectorInfo _selectorCache;
+
+        private sealed class ParsedSelectorInfo
+        {
+            public StudentSelectorType Selector;
+            public string RawValue;
+            public string Normalized = "";
+            public bool HasFixRange;
+            public int FixMin;
+            public int FixMax;
+            public bool HasDoubleRange;
+            public double DoubleMin;
+            public double DoubleMax;
+            public bool HasGender;
+            public Gender GenderValue;
+            public bool IsLeaderBool;
+            public bool LeaderValue;
+            public int LeaderMode; // 0=无效 1=布尔值 2=肯定语义 3=否定语义
+        }
+
+        private ParsedSelectorInfo GetSelectorCache()
+        {
+            ParsedSelectorInfo cache = _selectorCache;
+            string raw = StudentSelectorValue;
+            StudentSelectorType selector = StudentSelector;
+            if (cache != null && cache.Selector == selector
+                && (ReferenceEquals(cache.RawValue, raw) || string.Equals(cache.RawValue, raw, StringComparison.Ordinal)))
+                return cache;
+
+            cache = new ParsedSelectorInfo { Selector = selector, RawValue = raw };
+            cache.Normalized = RuleInput.NormalizeSyntax(raw);
+            switch (selector)
+            {
+                case StudentSelectorType.ByGender:
+                    if (Enum.TryParse(cache.Normalized, true, out Gender g) && Enum.IsDefined(typeof(Gender), g))
+                    {
+                        cache.HasGender = true;
+                        cache.GenderValue = g;
+                    }
+                    else if (cache.Normalized == "男" || cache.Normalized == "男生")
+                    {
+                        cache.HasGender = true;
+                        cache.GenderValue = Gender.Male;
+                    }
+                    else if (cache.Normalized == "女" || cache.Normalized == "女生")
+                    {
+                        cache.HasGender = true;
+                        cache.GenderValue = Gender.Female;
+                    }
+                    else if (cache.Normalized == "其他")
+                    {
+                        cache.HasGender = true;
+                        cache.GenderValue = Gender.Other;
+                    }
+                    break;
+                case StudentSelectorType.ByLeader:
+                    if (bool.TryParse(raw, out bool isLeader))
+                    {
+                        cache.LeaderMode = 1;
+                        cache.IsLeaderBool = true;
+                        cache.LeaderValue = isLeader;
+                    }
+                    else if (cache.Normalized == "是" || cache.Normalized == "班干部")
+                    {
+                        cache.LeaderMode = 2;
+                    }
+                    else if (cache.Normalized == "否" || cache.Normalized == "非班干部")
+                    {
+                        cache.LeaderMode = 3;
+                    }
+                    break;
+                case StudentSelectorType.ByVisionRange:
+                    if (VisionHelper.TryParseRange(raw, out double vmin, out double vmax))
+                    {
+                        cache.HasDoubleRange = true;
+                        cache.DoubleMin = vmin;
+                        cache.DoubleMax = vmax;
+                    }
+                    break;
+                case StudentSelectorType.ByGradeRange:
+                case StudentSelectorType.ByHeightRange:
+                    if (TryParseIntRange(raw, out int imin, out int imax))
+                    {
+                        cache.HasFixRange = true;
+                        cache.FixMin = imin;
+                        cache.FixMax = imax;
+                    }
+                    break;
+            }
+            _selectorCache = cache;
+            return cache;
+        }
+
         public SeatingRule()
         {
             Id = Guid.NewGuid().ToString();
@@ -690,52 +785,49 @@ namespace ClassSeating.Models
                     return StudentIds != null && StudentIds.Contains(student.Id);
                 case StudentSelectorType.ByGender:
                     {
-                        string v = RuleInput.NormalizeSyntax(StudentSelectorValue);
-                        if (Enum.TryParse(v, true, out Gender g) && Enum.IsDefined(typeof(Gender), g))
-                            return student.Gender == g;
-                        if (v == "男" || v == "男生") return student.Gender == Gender.Male;
-                        if (v == "女" || v == "女生") return student.Gender == Gender.Female;
-                        if (v == "其他") return student.Gender == Gender.Other;
-                        return false;
+                        ParsedSelectorInfo info = GetSelectorCache();
+                        return info.HasGender && student.Gender == info.GenderValue;
                     }
                 case StudentSelectorType.ByGroup:
                     {
                         // 未填写小组名时不能匹配“小组也为空”的学生，否则会误命中整班无分组学生。
-                        string wantedGroup = RuleInput.NormalizeSyntax(StudentSelectorValue);
+                        string wantedGroup = GetSelectorCache().Normalized;
                         if (wantedGroup.Length == 0) return false;
                         return RuleInput.NormalizeSyntax(student.Group) == wantedGroup;
                     }
                 case StudentSelectorType.ByLeader:
                     {
-                        if (bool.TryParse(StudentSelectorValue, out bool isLeader))
-                            return student.IsLeader == isLeader;
-                        string v = RuleInput.NormalizeSyntax(StudentSelectorValue);
-                        if (v == "是" || v == "班干部") return student.IsLeader;
-                        if (v == "否" || v == "非班干部") return !student.IsLeader;
+                        ParsedSelectorInfo info = GetSelectorCache();
+                        if (info.LeaderMode == 1) return student.IsLeader == info.LeaderValue;
+                        if (info.LeaderMode == 2) return student.IsLeader;
+                        if (info.LeaderMode == 3) return !student.IsLeader;
                         return false;
                     }
                 case StudentSelectorType.ByNotLeader:
                     return !student.IsLeader;
                 case StudentSelectorType.ByVisionRange:
                     {
-                        if (VisionHelper.TryParseRange(StudentSelectorValue, out double min, out double max))
-                            return student.Vision >= min && student.Vision <= max;
+                        ParsedSelectorInfo info = GetSelectorCache();
+                        if (info.HasDoubleRange)
+                            return student.Vision >= info.DoubleMin && student.Vision <= info.DoubleMax;
                         return false;
                     }
                 case StudentSelectorType.ByGradeRange:
                     {
                         // 未填写成绩（-1）的学生不参与成绩区间筛选，避免 0/负数区间误命中。
                         if (!student.HasGrade) return false;
-                        if (TryParseIntRange(StudentSelectorValue, out int min, out int max))
-                            return student.Grade >= min && student.Grade <= max;
+                        ParsedSelectorInfo info = GetSelectorCache();
+                        if (info.HasFixRange)
+                            return student.Grade >= info.FixMin && student.Grade <= info.FixMax;
                         return false;
                     }
                 case StudentSelectorType.ByHeightRange:
                     {
                         // 未填写身高（0）的学生不参与身高区间筛选。
                         if (!student.HasHeight) return false;
-                        if (TryParseIntRange(StudentSelectorValue, out int min, out int max))
-                            return student.Height >= min && student.Height <= max;
+                        ParsedSelectorInfo info = GetSelectorCache();
+                        if (info.HasFixRange)
+                            return student.Height >= info.FixMin && student.Height <= info.FixMax;
                         return false;
                     }
                 case StudentSelectorType.ByCustom:
