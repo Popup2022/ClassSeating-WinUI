@@ -214,6 +214,7 @@ namespace ClassSeating.WinUI.Pages
                 Style = Application.Current.Resources["AccentButtonStyle"] as Style,
                 IsEnabled = false
             };
+            ToolTipService.SetToolTip(_btnOpen, "在新标签页打开选中的班级文件");
             actions.Children.Add(_btnOpen);
             _btnFavorite = new Button
             {
@@ -221,12 +222,14 @@ namespace ClassSeating.WinUI.Pages
                 Style = StyleOf("QuietButtonStyle"),
                 IsEnabled = false
             };
+            ToolTipService.SetToolTip(_btnFavorite, "收藏或取消收藏选中的班级文件");
             actions.Children.Add(_btnFavorite);
             Button reveal = new()
             {
                 Content = "在文件夹中显示",
                 Style = StyleOf("QuietButtonStyle")
             };
+            ToolTipService.SetToolTip(reveal, "在资源管理器中显示选中的班级文件");
             reveal.Click += BtnReveal_Click;
             actions.Children.Add(reveal);
             body.Children.Add(actions);
@@ -299,6 +302,7 @@ namespace ClassSeating.WinUI.Pages
                 Content = "添加目录…",
                 Style = StyleOf("QuietButtonStyle")
             };
+            ToolTipService.SetToolTip(add, "添加要扫描的文件夹（仅扫描该目录下的单层 *.seat）");
             add.Click += BtnAddFolder_Click;
             actions.Children.Add(add);
             _btnRemoveFolder = new Button
@@ -306,12 +310,14 @@ namespace ClassSeating.WinUI.Pages
                 Content = "移除所选目录",
                 Style = StyleOf("QuietButtonStyle")
             };
+            ToolTipService.SetToolTip(_btnRemoveFolder, "从自定义扫描目录中移除所选目录（不会删除文件）");
             actions.Children.Add(_btnRemoveFolder);
             Button openFolder = new()
             {
                 Content = "打开所选目录",
                 Style = StyleOf("QuietButtonStyle")
             };
+            ToolTipService.SetToolTip(openFolder, "在资源管理器中打开所选扫描目录");
             openFolder.Click += BtnOpenFolder_Click;
             actions.Children.Add(openFolder);
             body.Children.Add(actions);

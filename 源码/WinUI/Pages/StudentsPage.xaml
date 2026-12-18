@@ -75,9 +75,11 @@
                             VerticalAlignment="Center" ToolTipService.ToolTip="选择学生信息列 / 显示全部信息"
                             Click="BtnColumns_Click" />
                     <Button x:Name="BtnAdd" Content="添加学生" Style="{StaticResource AccentButtonStyle}"
+                            ToolTipService.ToolTip="添加一名学生（也可在“更多”中导入或粘贴名单）"
                             Click="BtnAdd_Click" />
                     <Button x:Name="BtnDeleteStudent" Content="删除选中" Style="{StaticResource DangerButtonStyle}"
-                            IsEnabled="False" Click="BtnDeleteStudent_Click" />
+                            IsEnabled="False" ToolTipService.ToolTip="删除选中的学生（会先确认，可撤销）"
+                            Click="BtnDeleteStudent_Click" />
                     <Button x:Name="BtnMore" Content="更多" ToolTipService.ToolTip="选择、编辑、分组或导入导出">
                         <Button.Flyout>
                             <MenuFlyout Opening="MoreMenu_Opening">

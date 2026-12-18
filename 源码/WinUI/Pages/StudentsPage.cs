@@ -711,11 +711,20 @@ namespace ClassSeating.WinUI.Pages
             }
             int selected = ListStudents.SelectedItems.Count;
             bool canEdit = InteractionPolicy.CanEditDocument(true, _state.IsArranging, _state.IsPresentationMode);
+            bool anyLeader = false;
+            bool allLeaders = selected > 0;
+            foreach (object obj in ListStudents.SelectedItems)
+            {
+                Student student = StudentOf(obj);
+                if (student != null && student.IsLeader) anyLeader = true;
+                else allLeaders = false;
+            }
             BtnDeleteStudent.IsEnabled = canEdit && selected > 0;
             BtnDeleteStudent.Content = selected > 1 ? "删除选中（" + selected + "）" : "删除选中";
             MenuEditSelected.IsEnabled = canEdit && selected == 1;
-            MenuSetLeader.IsEnabled = canEdit && selected > 0;
-            MenuUnsetLeader.IsEnabled = canEdit && selected > 0;
+            // “设为/取消班干部”只在真的会改变至少一名学生时可用，避免菜单项看似可点却无效果。
+            MenuSetLeader.IsEnabled = canEdit && selected > 0 && !allLeaders;
+            MenuUnsetLeader.IsEnabled = canEdit && selected > 0 && anyLeader;
             MenuMoveGroup.IsEnabled = canEdit && selected > 0;
             LblCount.Text = string.Format("共 {0} 名学生 · 显示 {1} 名{2}",
                 _state.Class.Students.Count, _filtered.Count,

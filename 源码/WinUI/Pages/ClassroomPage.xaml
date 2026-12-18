@@ -65,9 +65,11 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <ToggleSwitch x:Name="TglDeskmates" Header="同桌模式" OnContent="开启" OffContent="关闭"
-                                          IsOn="True" />
+                                          IsOn="True"
+                                          ToolTipService.ToolTip="开启后相邻座位按“每桌人数”组成同桌组；修改后点击“应用布局”生效" />
                             <NumberBox x:Name="NumPerDesk" Grid.Column="1" Header="每桌人数" Minimum="2" Maximum="6"
-                                       SpinButtonPlacementMode="Compact" Value="2" />
+                                       SpinButtonPlacementMode="Compact" Value="2"
+                                       ToolTipService.ToolTip="每桌人数（2–6 人）；3 人及以上时组内所有成员互为同桌" />
                         </Grid>
 
                         <Grid ColumnSpacing="8" Margin="0,2,0,0">
@@ -76,23 +78,28 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <ToggleSwitch x:Name="TglEditDeskmate" Header="编辑同桌关系" OnContent="开" OffContent="关"
-                                          IsOn="False" Toggled="TglEditDeskmate_Toggled" />
+                                          IsOn="False" Toggled="TglEditDeskmate_Toggled"
+                                          ToolTipService.ToolTip="开启后点击预览座位可立即切换其与相邻列的同桌关系（可撤销，无需再点应用）；关闭后点击座位改为启用/停用" />
                             <Button x:Name="BtnResetDeskmate" Grid.Column="1" Content="恢复默认连续分组"
-                                    VerticalAlignment="Bottom" Click="BtnResetDeskmate_Click" />
+                                    VerticalAlignment="Bottom" Click="BtnResetDeskmate_Click"
+                                    ToolTipService.ToolTip="按当前已应用的每桌人数恢复默认连续同桌分组（可撤销）" />
                         </Grid>
 
                         <TextBlock Text="座位启用状态" Style="{StaticResource SectionTitleStyle}" Margin="0,4,0,0" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="BtnAllActive" Content="全部启用" Click="BtnAllActive_Click" />
+                            <Button x:Name="BtnAllActive" Content="全部启用" Click="BtnAllActive_Click"
+                                    ToolTipService.ToolTip="启用所有座位（可撤销）" />
                             <Button x:Name="BtnNoneActive" Content="全部停用" Style="{StaticResource DangerButtonStyle}"
-                                    Click="BtnNoneActive_Click" />
+                                    Click="BtnNoneActive_Click"
+                                    ToolTipService.ToolTip="停用全部座位并清空所有学生座位（可撤销，会先确认）" />
                         </StackPanel>
 
                         <TextBlock x:Name="LblSummary" Style="{StaticResource QuietTextStyle}" />
                         </StackPanel>
                     </ScrollViewer>
                     <Button x:Name="BtnApply" Grid.Row="1" Content="应用布局" HorizontalAlignment="Stretch"
-                            Style="{StaticResource AccentButtonStyle}" Click="BtnApply_Click" />
+                            Style="{StaticResource AccentButtonStyle}" Click="BtnApply_Click"
+                            ToolTipService.ToolTip="把当前布局参数、同桌设置与讲台方向应用到班级（可撤销）" />
                 </Grid>
             </Border>
 

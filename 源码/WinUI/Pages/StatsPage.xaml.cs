@@ -29,6 +29,7 @@ namespace ClassSeating.WinUI.Pages
         private int _softSatisfied;
         private int _softTotal;
         private List<RuleAnalysis> _ruleAnalyses = [];
+        private RuleEngine _engine;
         private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _refreshTimer;
 
         private enum SnapshotMetric { RowNo, ColumnNo, DistanceTo, RowGapTo, ColumnGapTo }
@@ -135,8 +136,8 @@ namespace ClassSeating.WinUI.Pages
             RefreshStats();
             StringBuilder sb = new();
             sb.AppendLine("总罚分：" + _score);
-            sb.AppendLine(string.Format("硬约束：{0} / {1} 满足", _hardSatisfied, _hardTotal));
-            sb.AppendLine(string.Format("软约束：{0} / {1} 满足", _softSatisfied, _softTotal));
+            sb.AppendLine(_hardTotal == 0 ? "硬约束：无" : string.Format("硬约束：{0} / {1} 满足", _hardSatisfied, _hardTotal));
+            sb.AppendLine(_softTotal == 0 ? "软约束：无" : string.Format("软约束：{0} / {1} 满足", _softSatisfied, _softTotal));
             sb.AppendLine();
             if (_ruleAnalyses.Count == 0)
             {
@@ -206,6 +207,7 @@ namespace ClassSeating.WinUI.Pages
             List<SeatingSnapshot> history = _state.GetHistorySnapshotsForCurrentState();
             RuleEngine engine = new(room, students, _state.Class.Rules);
             engine.SetHistorySnapshots(history);
+            _engine = engine;
             int score = engine.EvaluateAllRules(out int hardSatisfied, out int hardTotal,
                 out int softSatisfied, out int softTotal, out _);
 
@@ -230,9 +232,10 @@ namespace ClassSeating.WinUI.Pages
 
             BuildRowStats(room, seated);
             BuildGroupStats(room, students);
-            BuildGenderStats(room);
-            BuildVisionStats(room);
-            BuildHeightStats(room);
+            int unseated = Math.Max(0, students.Count - seated);
+            BuildGenderStats(room, unseated);
+            BuildVisionStats(room, unseated);
+            BuildHeightStats(room, unseated);
             BuildRuleStats(engine);
             BuildFairnessStats(room, students, history);
             BuildSnapshotDiff(room, students, history);
@@ -428,7 +431,7 @@ namespace ClassSeating.WinUI.Pages
 
             int frontRows = Math.Max(1, room.Rows / 3);
             LblFairnessHint.Text = "共 " + history.Count + " 份历史快照；前排=前 " + frontRows
-                + " 排，后排=后 " + frontRows + " 排（约 1/3）。按前后排差距从大到小排列。";
+                + " 排，后排=后 " + frontRows + " 排（约 1/3）。按前后排差距从大到小排列；悬停数值可查看样本数、同座重复与连续前后排轮次。";
             _report.AppendLine("前排=前" + frontRows + "排，后排=后" + frontRows + "排，样本 "
                 + history.Count + " 份。");
 
@@ -442,28 +445,95 @@ namespace ClassSeating.WinUI.Pages
                 return string.Compare(a.Name, b.Name, StringComparison.Ordinal);
             });
 
-            SeatPalette palette = Visuals.Palette(this);
-            int shown = 0;
+            List<StudentFairness> eligible = [];
             foreach (StudentFairness f in list)
             {
+                // 既没有历史样本、当前也未入座的学生没有任何可展示的数据。
                 if (f.Samples == 0 && f.AvgRow <= 0) continue;
+                eligible.Add(f);
+            }
 
-                string value = "前 " + f.FrontCount + " · 后 " + f.BackCount
-                    + " · 均第 " + f.AvgRow.ToString("0.0", CultureInfo.InvariantCulture) + " 排";
-                if (f.DeskmateRepeatCount > 0)
-                    value += " · 同桌重复 " + f.DeskmateRepeatCount;
-
-                double ratio = room.Rows <= 1 ? 0.5 : 1.0 - (f.AvgRow - 1) / (room.Rows - 1);
-                Color color = f.Imbalance >= 2 ? palette.VisionAlert : palette.StatGroup;
-                AddStatRow(FairnessHost, f.Name, value, ratio, color);
-
-                _report.AppendLine(f.Name + "：前 " + f.FrontCount + " 次，后 " + f.BackCount
-                    + " 次，平均第 " + f.AvgRow.ToString("0.0", CultureInfo.InvariantCulture) + " 排"
-                    + (f.DeskmateRepeatCount > 0 ? "，与同一人同桌 " + f.DeskmateRepeatCount + " 次" : ""));
-                if (++shown >= 60) break;
+            SeatPalette palette = Visuals.Palette(this);
+            const int fairnessLimit = 60;
+            int shown = 0;
+            foreach (StudentFairness f in eligible)
+            {
+                if (shown >= fairnessLimit) break;
+                string value = FairnessValue(f);
+                double ratio = f.Samples == 0
+                    ? 0
+                    : (room.Rows <= 1 ? 0.5 : 1.0 - (f.AvgRow - 1) / (room.Rows - 1));
+                Color color = f.Samples == 0
+                    ? palette.StatEmpty
+                    : (f.Imbalance >= 2 ? palette.VisionAlert : palette.StatGroup);
+                AddStatRow(FairnessHost, f.Name, value, ratio, color, FairnessTooltip(f));
+                _report.AppendLine(FairnessReportLine(f));
+                shown++;
             }
 
             if (shown == 0) AddPlaceholder(FairnessHost, "暂无入座学生");
+            else if (eligible.Count > shown)
+            {
+                string more = "… 另有 " + (eligible.Count - shown) + " 名学生未显示（按差距从大到小仅列出前 "
+                    + shown + " 名）";
+                AddPlaceholder(FairnessHost, more);
+                _report.AppendLine("… 另有 " + (eligible.Count - shown) + " 名学生未列出（仅列出前 "
+                    + shown + " 名）。");
+            }
+        }
+
+        private static string FairnessValue(StudentFairness f)
+        {
+            if (f.Samples == 0)
+            {
+                return f.AvgRow > 0
+                    ? "无历史样本 · 当前第 " + f.AvgRow.ToString("0", CultureInfo.InvariantCulture) + " 排"
+                    : "无历史样本";
+            }
+            string value = "前 " + f.FrontCount + " · 后 " + f.BackCount
+                + " · 均第 " + f.AvgRow.ToString("0.0", CultureInfo.InvariantCulture) + " 排";
+            if (f.DeskmateRepeatCount > 0) value += " · 同桌重复 " + f.DeskmateRepeatCount;
+            if (f.SeatRepeatCount > 0) value += " · 同座重复 " + f.SeatRepeatCount;
+            return value;
+        }
+
+        private static string FairnessTooltip(StudentFairness f)
+        {
+            if (f.Samples == 0)
+            {
+                return f.AvgRow > 0
+                    ? "尚无历史快照样本；当前第 " + f.AvgRow.ToString("0", CultureInfo.InvariantCulture) + " 排"
+                    : "尚无历史快照样本";
+            }
+            StringBuilder sb = new();
+            sb.Append("历史样本 ").Append(f.Samples).Append(" 份")
+                .Append(" · 前 ").Append(f.FrontCount).Append(" 次")
+                .Append(" · 后 ").Append(f.BackCount).Append(" 次")
+                .Append(" · 平均第 ").Append(f.AvgRow.ToString("0.0", CultureInfo.InvariantCulture)).Append(" 排");
+            if (f.SeatRepeatCount > 0) sb.Append(" · 同座重复 ").Append(f.SeatRepeatCount).Append(" 次");
+            if (f.DeskmateRepeatCount > 0) sb.Append(" · 同桌重复 ").Append(f.DeskmateRepeatCount).Append(" 次");
+            if (f.ConsecutiveFront > 0) sb.Append(" · 当前连续前排 ").Append(f.ConsecutiveFront).Append(" 轮（含当前）");
+            if (f.ConsecutiveBack > 0) sb.Append(" · 当前连续后排 ").Append(f.ConsecutiveBack).Append(" 轮（含当前）");
+            return sb.ToString();
+        }
+
+        private static string FairnessReportLine(StudentFairness f)
+        {
+            if (f.Samples == 0)
+            {
+                return f.Name + "：无历史样本" + (f.AvgRow > 0
+                    ? "，当前第 " + f.AvgRow.ToString("0.0", CultureInfo.InvariantCulture) + " 排"
+                    : "");
+            }
+            StringBuilder sb = new();
+            sb.Append(f.Name).Append("：前 ").Append(f.FrontCount).Append(" 次，后 ")
+                .Append(f.BackCount).Append(" 次，平均第 ")
+                .Append(f.AvgRow.ToString("0.0", CultureInfo.InvariantCulture)).Append(" 排");
+            if (f.SeatRepeatCount > 0) sb.Append("，同座重复 ").Append(f.SeatRepeatCount).Append(" 次");
+            if (f.DeskmateRepeatCount > 0) sb.Append("，与同一人同桌 ").Append(f.DeskmateRepeatCount).Append(" 次");
+            if (f.ConsecutiveFront > 0) sb.Append("，当前连续前排 ").Append(f.ConsecutiveFront).Append(" 轮（含当前）");
+            if (f.ConsecutiveBack > 0) sb.Append("，当前连续后排 ").Append(f.ConsecutiveBack).Append(" 轮（含当前）");
+            return sb.ToString();
         }
 
         private void BuildSnapshotDiff(Classroom room, List<Student> students,
@@ -1249,7 +1319,7 @@ namespace ClassSeating.WinUI.Pages
             _report.AppendLine();
         }
 
-        private void BuildGenderStats(Classroom room)
+        private void BuildGenderStats(Classroom room, int unseated)
         {
             GenderStatsHost.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
@@ -1298,6 +1368,17 @@ namespace ClassSeating.WinUI.Pages
             if (emptyActive > 0)
                 AddStatRow(GenderStatsHost, "空座", emptyActive + " 个",
                     (double)emptyActive / Math.Max(baseline, emptyActive), palette.StatEmpty);
+
+            string scope = DistributionScopeText(unseated)
+                + (unknown > 0 ? "；性别比例按已填写性别的 " + total + " 人计算" : "");
+            AddFooter(GenderStatsHost, scope);
+            _report.AppendLine(scope + "。");
+            _report.AppendLine();
+        }
+
+        private static string DistributionScopeText(int unseated)
+        {
+            return "按已入座学生统计" + (unseated > 0 ? "（未入座 " + unseated + " 人未计入）" : "");
         }
 
         private static string Percent(int part, int total)
@@ -1310,7 +1391,7 @@ namespace ClassSeating.WinUI.Pages
 
         #region 视力 / 身高
 
-        private void BuildVisionStats(Classroom room)
+        private void BuildVisionStats(Classroom room, int unseated)
         {
             VisionStatsHost.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
@@ -1356,20 +1437,17 @@ namespace ClassSeating.WinUI.Pages
             _report.AppendLine("【视力分布】");
             for (int i = 0; i < 4; i++)
                 _report.AppendLine(VisionHelper.BandName(i) + "：" + bands[i] + " 人 · " + Percent(bands[i], counted));
-            if (missing > 0) _report.AppendLine("未填写：" + missing + " 人");
+            if (missing > 0) _report.AppendLine("未填写：" + missing + " 人（未计入）");
+            if (unseated > 0) _report.AppendLine("未入座：" + unseated + " 人（未计入）");
+            _report.AppendLine(DistributionScopeText(unseated) + "。");
             _report.AppendLine();
 
-            TextBlock footer = new()
-            {
-                FontSize = 11,
-                Foreground = Visuals.Brush(palette.SeatSubText),
-                Margin = new Thickness(0, 4, 0, 0),
-                Text = "视力低于 4.8 的学生建议安排前排" + (missing > 0 ? "（" + missing + " 人未填写视力，未计入）" : "")
-            };
-            VisionStatsHost.Children.Add(footer);
+            AddFooter(VisionStatsHost, "视力低于 4.8 的学生建议安排前排 · 按已入座学生统计"
+                + (missing > 0 ? "，未填写视力 " + missing + " 人未计入" : "")
+                + (unseated > 0 ? "，未入座 " + unseated + " 人未计入" : ""));
         }
 
-        private void BuildHeightStats(Classroom room)
+        private void BuildHeightStats(Classroom room, int unseated)
         {
             HeightStatsHost.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
@@ -1415,8 +1493,14 @@ namespace ClassSeating.WinUI.Pages
             _report.AppendLine("【身高分布】");
             for (int i = 0; i < names.Length; i++)
                 _report.AppendLine(names[i] + "：" + counts[i] + " 人 · " + Percent(counts[i], counted));
-            if (missing > 0) _report.AppendLine("未填写：" + missing + " 人");
+            if (missing > 0) _report.AppendLine("未填写：" + missing + " 人（未计入）");
+            if (unseated > 0) _report.AppendLine("未入座：" + unseated + " 人（未计入）");
+            _report.AppendLine(DistributionScopeText(unseated) + "。");
             _report.AppendLine();
+
+            AddFooter(HeightStatsHost, "按已入座学生统计"
+                + (missing > 0 ? "，未填写身高 " + missing + " 人未计入" : "")
+                + (unseated > 0 ? "，未入座 " + unseated + " 人未计入" : ""));
         }
 
         #endregion
@@ -1541,27 +1625,10 @@ namespace ClassSeating.WinUI.Pages
             }
         }
 
-        /// <summary>规则本身无效（引擎会静默按满足跳过）时返回原因，否则返回 null。</summary>
+        /// <summary>规则本身无效（引擎会按失败关闭计为未满足）时返回原因，否则返回 null。</summary>
         private string InvalidRuleReason(SeatingRule rule)
         {
-            if (rule == null) return null;
-            if (rule.TypeUnknown) return "规则类型未知，本版本无法识别";
-            if (!rule.IsComposite && rule.StudentSelector == StudentSelectorType.Individual)
-            {
-                if (rule.StudentIds == null || rule.StudentIds.Count == 0)
-                    return "作用对象为空，请重新指定学生";
-                // 名单被外部修改/旧文件残留时，指定的学号可能已全部不存在。
-                if (_state.Class != null && _state.Class.Students != null && _state.Class.Students.Count > 0)
-                {
-                    bool found = false;
-                    foreach (Student s in _state.Class.Students)
-                    {
-                        if (s != null && rule.StudentIds.Contains(s.Id)) { found = true; break; }
-                    }
-                    if (!found) return "指定的学生已不在名单中，请重新指定";
-                }
-            }
-            return null;
+            return _engine?.DescribeInvalidRule(rule);
         }
 
         private string RuleDescription(SeatingRule rule)
@@ -1585,7 +1652,8 @@ namespace ClassSeating.WinUI.Pages
 
         #region 行构建工具
 
-        private void AddStatRow(StackPanel host, string label, string value, double ratio, Color color)
+        private void AddStatRow(StackPanel host, string label, string value, double ratio, Color color,
+            string tooltip = null)
         {
             SeatPalette palette = Visuals.Palette(this);
             Grid row = new() { ColumnSpacing = 8 };
@@ -1628,11 +1696,24 @@ namespace ClassSeating.WinUI.Pages
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
-            ToolTipService.SetToolTip(valueText, value ?? "");
+            ToolTipService.SetToolTip(valueText, string.IsNullOrEmpty(tooltip) ? (value ?? "") : tooltip);
             Grid.SetColumn(valueText, 2);
             row.Children.Add(valueText);
 
             host.Children.Add(row);
+        }
+
+        private void AddFooter(StackPanel host, string text)
+        {
+            SeatPalette palette = Visuals.Palette(this);
+            host.Children.Add(new TextBlock
+            {
+                FontSize = 11,
+                Foreground = Visuals.Brush(palette.SeatSubText),
+                Margin = new Thickness(0, 4, 0, 0),
+                Text = text ?? "",
+                TextWrapping = TextWrapping.Wrap
+            });
         }
 
         private void AddPlaceholder(StackPanel host, string text)

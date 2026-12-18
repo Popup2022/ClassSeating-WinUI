@@ -14,50 +14,59 @@
                 <StackPanel Spacing="2" VerticalAlignment="Center">
                     <TextBlock Text="座位统计" Style="{StaticResource PageTitleStyle}" />
                     <TextBlock Style="{StaticResource PageSubtitleStyle}"
-                               Text="查看当前座位的分布情况与规则满足情况。" />
+                               Text="查看当前座位分布、规则满足情况与历史快照变化；各分布按当前已入座学生统计。" />
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"
                             VerticalAlignment="Center">
                     <Button Content="刷新统计" Style="{StaticResource QuietButtonStyle}"
-                            ToolTipService.ToolTip="数据变化时页面会自动刷新" Click="BtnRefresh_Click" />
-                    <Button Content="复制统计结果" Click="BtnCopy_Click" />
-                    <Button Content="结果详情" Click="BtnDetail_Click" />
+                            ToolTipService.ToolTip="立即按当前座位重新计算统计（数据变化时页面也会自动刷新）"
+                            Click="BtnRefresh_Click" />
+                    <Button Content="复制统计结果" Click="BtnCopy_Click"
+                            ToolTipService.ToolTip="把当前页全部统计内容复制为纯文本（复制前会按当前座位重新计算）" />
+                    <Button Content="结果详情" Click="BtnDetail_Click"
+                            ToolTipService.ToolTip="查看每条规则的满足程度、偏差与无效规则原因" />
                 </StackPanel>
             </Grid>
 
             <!-- 卡片最小宽度压到约 112px，960 宽窗口下 6 张指标卡也能排成一行，不浪费纵向空间。 -->
             <controls:WrappingPanel HorizontalSpacing="10" VerticalSpacing="10">
-                <Border Style="{StaticResource MetricCardStyle}" MinWidth="112">
+                <Border Style="{StaticResource MetricCardStyle}" MinWidth="112"
+                        ToolTipService.ToolTip="班级名单中的学生总数（包含尚未入座的学生）">
                     <StackPanel Spacing="2">
                         <TextBlock x:Name="LblStudents" Style="{StaticResource MetricValueStyle}" Text="0" />
                         <TextBlock Text="学生总数" Style="{StaticResource MetricLabelStyle}" />
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource MetricCardStyle}" MinWidth="112">
+                <Border Style="{StaticResource MetricCardStyle}" MinWidth="112"
+                        ToolTipService.ToolTip="当前座位图上的学生人数 / 名单学生总数">
                     <StackPanel Spacing="2">
                         <TextBlock x:Name="LblSeated" Style="{StaticResource MetricValueStyle}" Text="0" />
                         <TextBlock Text="已入座" Style="{StaticResource MetricLabelStyle}" />
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource MetricCardStyle}" MinWidth="112">
+                <Border Style="{StaticResource MetricCardStyle}" MinWidth="112"
+                        ToolTipService.ToolTip="空着的有效座位数 / 有效座位总数（停用座位不计入有效座位）">
                     <StackPanel Spacing="2">
                         <TextBlock x:Name="LblEmpty" Style="{StaticResource MetricValueStyle}" Text="0" />
                         <TextBlock Text="空座" Style="{StaticResource MetricLabelStyle}" />
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource MetricCardStyle}" MinWidth="122">
+                <Border Style="{StaticResource MetricCardStyle}" MinWidth="122"
+                        ToolTipService.ToolTip="已满足的硬约束规则数 / 硬约束规则总数；无效规则按未满足计入">
                     <StackPanel Spacing="2">
                         <TextBlock x:Name="LblHard" Style="{StaticResource MetricValueStyle}" Text="-" />
                         <TextBlock Text="硬约束满足" Style="{StaticResource MetricLabelStyle}" />
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource MetricCardStyle}" MinWidth="122">
+                <Border Style="{StaticResource MetricCardStyle}" MinWidth="122"
+                        ToolTipService.ToolTip="已满足的软约束（高/中/低优先级）规则数 / 软约束规则总数；无效规则按未满足计入">
                     <StackPanel Spacing="2">
                         <TextBlock x:Name="LblSoft" Style="{StaticResource MetricValueStyle}" Text="-" />
                         <TextBlock Text="软约束满足" Style="{StaticResource MetricLabelStyle}" />
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource MetricCardStyle}" MinWidth="112">
+                <Border Style="{StaticResource MetricCardStyle}" MinWidth="112"
+                        ToolTipService.ToolTip="当前布局所有未满足规则按优先级加权的罚分总和，数值越低越好">
                     <StackPanel Spacing="2">
                         <TextBlock x:Name="LblScore" Style="{StaticResource MetricValueStyle}" Text="-" />
                         <TextBlock Text="总罚分" Style="{StaticResource MetricLabelStyle}" />
@@ -75,7 +84,8 @@
                                     ToolTipService.ToolTip="查看最近一次自动排座的完整报告（违规、诊断、求解指标）"
                                     Click="BtnLatestReport_Click" />
                             <Button x:Name="BtnCopyHistory" Content="复制结果历史" Style="{StaticResource QuietButtonStyle}"
-                                    IsEnabled="False" Click="BtnCopyHistory_Click" />
+                                    IsEnabled="False" ToolTipService.ToolTip="把会话内所有排座结果历史复制为纯文本"
+                                    Click="BtnCopyHistory_Click" />
                         </StackPanel>
                     </Grid>
                     <TextBlock x:Name="LblResultSummary" Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
@@ -141,7 +151,7 @@
                 <StackPanel Spacing="8">
                     <TextBlock Text="公平性累计（历史快照）" Style="{StaticResource SectionTitleStyle}" />
                     <TextBlock x:Name="LblFairnessHint" Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
-                               Text="按最近快照统计前排/后排次数、平均排号与同桌重复情况。" />
+                               Text="按历史快照统计前排/后排次数、平均排号、同桌/同座重复与连续前后排轮次。" />
                     <StackPanel x:Name="FairnessHost" Spacing="4" />
                 </StackPanel>
             </Border>
@@ -150,13 +160,17 @@
                 <StackPanel Spacing="8">
                     <TextBlock Text="跨快照指标" Style="{StaticResource SectionTitleStyle}" />
                     <TextBlock Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
-                               Text="选择统计指标与对象，查看它在历次快照中的变化趋势、平均数与中位数。快照布局变化时，排号与距离仅作近似比较。" />
+                               Text="选择统计指标与对象，查看它在历次已保存且有人入座的快照（按时间从旧到新）中的变化趋势、平均数与中位数；距离 = 排差 + 列差。快照布局变化时，排号与距离仅作近似比较。" />
                     <controls:WrappingPanel HorizontalSpacing="10" VerticalSpacing="8">
-                        <ComboBox x:Name="CboMetric" Header="指标" MinWidth="190" />
-                        <ComboBox x:Name="CboMetricSubject" Header="统计对象" MinWidth="160" />
-                        <ComboBox x:Name="CboMetricAnchor" Header="参照同学" MinWidth="160" />
+                        <ComboBox x:Name="CboMetric" Header="指标" MinWidth="190"
+                                  ToolTipService.ToolTip="选择要查看的指标：排号 1 为靠讲台第一排，列号 1 为最左列；距离 = 排差 + 列差" />
+                        <ComboBox x:Name="CboMetricSubject" Header="统计对象" MinWidth="160"
+                                  ToolTipService.ToolTip="选择统计对象：全班平均或班级名单中的某名学生" />
+                        <ComboBox x:Name="CboMetricAnchor" Header="参照同学" MinWidth="160"
+                                  ToolTipService.ToolTip="距离类指标需要选择一名参照同学；统计对象与参照相同时会自动改选其他同学" />
                         <Button Content="复制指标数据" Style="{StaticResource QuietButtonStyle}"
-                                VerticalAlignment="Bottom" Click="BtnCopyMetric_Click" />
+                                VerticalAlignment="Bottom" Click="BtnCopyMetric_Click"
+                                ToolTipService.ToolTip="把当前跨快照指标复制为 CSV 文本（含每份快照的取值）" />
                     </controls:WrappingPanel>
                     <Grid x:Name="MetricChartHost" Height="160" SizeChanged="MetricChart_SizeChanged">
                         <Canvas x:Name="MetricCanvas" />

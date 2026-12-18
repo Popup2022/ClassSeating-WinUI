@@ -255,6 +255,54 @@ namespace ClassSeating.Services
             return hasScoredChild;
         }
 
+        /// <summary>
+        /// 返回规则本身无效（引擎会按失败关闭计为未满足）的原因，供统计页与预检/评价口径保持一致。
+        /// 自定义备注与结构有效但子规则全部停用的规则返回 null；停用状态由调用方按 IsScoredRule 判断。
+        /// </summary>
+        public string DescribeInvalidRule(SeatingRule rule)
+        {
+            if (rule == null) return null;
+            if (rule.TypeUnknown) return "规则类型未知，本版本无法识别";
+
+            bool composite = rule.IsComposite || IsCompositeType(rule.RuleType);
+            if (composite)
+            {
+                if (rule.HasInvalidCompositeReferences)
+                    return "规则组包含无效或缺失的子规则引用";
+                if (rule.ChildRuleIds == null || rule.ChildRuleIds.Count == 0)
+                    return "规则组还没有子规则";
+                EnsureGraph();
+                List<SeatingRule> children = [];
+                if (!TryGetCompositeChildren(rule, children))
+                    return "规则组包含无效、重复或缺失的子规则";
+                return null;
+            }
+
+            if (rule.HasInvalidStudentReferences
+                && (rule.StudentSelector == StudentSelectorType.Individual
+                    || rule.StudentSelector == StudentSelectorType.All))
+                return "包含已不存在或无效的学生引用，请重新指定";
+
+            if (rule.StudentSelector == StudentSelectorType.Individual)
+            {
+                if (rule.StudentIds == null || rule.StudentIds.Count == 0)
+                    return "作用对象为空，请重新指定学生";
+                if (!AllStudentIdsExist(rule.StudentIds))
+                    return "指定的学生已不在名单中，请重新指定";
+                RuleTypeInfo info = RuleCatalog.Get(rule.GetEffectiveType());
+                if (info != null && info.Subject == RuleSubjectKind.StudentPair
+                    && CountDistinctIds(rule.StudentIds) < 2)
+                    return "两人关系规则至少需要 2 名不同的学生";
+            }
+            else if (rule.StudentSelector == StudentSelectorType.All
+                && rule.StudentIds != null && rule.StudentIds.Count > 0
+                && !AllStudentIdsExist(rule.StudentIds))
+            {
+                return "包含已不存在或无效的学生引用，请重新指定";
+            }
+            return null;
+        }
+
         private bool TryGetCompositeChildren(SeatingRule rule, List<SeatingRule> children)
         {
             children.Clear();

@@ -278,6 +278,7 @@ internal static class Program
             Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
             Test("零人班求解清理残留座位引用", ZeroStudentSolveClearsResidualSeatReferences),
             Test("Hard层严格优先不受偏差容差抵消", HardPriorityCannotYieldToSoftTolerance),
+            Test("规则无效原因与引擎口径一致", InvalidRuleReasonsMatchEngine),
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
@@ -5913,6 +5914,130 @@ internal static class Program
         Assert(engine.CollectPreflightMessages().Count > 0, "异常规则缺少预检说明");
     }
 
+    private static void InvalidRuleReasonsMatchEngine()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var validChild = new SeatingRule(RuleType.MustInSeatRange, "有效子规则")
+        {
+            Id = "valid-child",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var disabledChild = new SeatingRule(RuleType.MustInSeatRange, "停用子规则")
+        {
+            Id = "disabled-child",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly,
+            IsEnabled = false,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var emptyGroup = new SeatingRule(RuleType.CompositeAnd, "空规则组")
+        {
+            Id = "empty-group", IsComposite = true, ChildRuleIds = []
+        };
+        var missingGroup = new SeatingRule(RuleType.CompositeAnd, "缺失子规则")
+        {
+            Id = "missing-group", IsComposite = true, ChildRuleIds = ["valid-child", "missing"]
+        };
+        var disabledGroup = new SeatingRule(RuleType.CompositeAnd, "全部停用")
+        {
+            Id = "disabled-group", IsComposite = true, ChildRuleIds = ["disabled-child"]
+        };
+        var pairOne = new SeatingRule(RuleType.SameRowRequired, "单人两人关系")
+        {
+            Id = "pair-one",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"]
+        };
+        var missingStudent = new SeatingRule(RuleType.MustInSeatRange, "悬空学生")
+        {
+            Id = "missing-student",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["ghost"],
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var emptySelection = new SeatingRule(RuleType.MustInSeatRange, "空对象")
+        {
+            Id = "empty-selection",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [],
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var invalidAll = new SeatingRule(RuleType.MustInSeatRange, "旧名单失效")
+        {
+            Id = "invalid-all",
+            StudentSelector = StudentSelectorType.All,
+            StudentIds = ["ghost"],
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var legacyFlag = new SeatingRule(RuleType.MustInSeatRange, "加载清理标记")
+        {
+            Id = "legacy-flag",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            HasInvalidStudentReferences = true,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var unknown = new SeatingRule(RuleType.Custom, "未知类型") { Id = "unknown", TypeUnknown = true };
+        var customNote = new SeatingRule(RuleType.Custom, "备注")
+        {
+            Id = "custom-note",
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = ""
+        };
+        var validRule = new SeatingRule(RuleType.MustInSeatRange, "正常规则")
+        {
+            Id = "valid-rule",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a", "b"],
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        var engine = new RuleEngine(room, [a, b],
+        [
+            validChild, disabledChild, emptyGroup, missingGroup, disabledGroup, pairOne,
+            missingStudent, emptySelection, invalidAll, legacyFlag, unknown, customNote, validRule
+        ]);
+
+        foreach ((SeatingRule rule, string label) in new[]
+        {
+            (emptyGroup, "空规则组"), (missingGroup, "缺失子规则组"), (pairOne, "仅 1 名学生的两人关系规则"),
+            (missingStudent, "悬空学生规则"), (emptySelection, "空名单个体规则"), (invalidAll, "All 显式名单失效规则"),
+            (legacyFlag, "带加载失效标记的规则"), (unknown, "未知类型规则")
+        })
+        {
+            Assert(engine.DescribeInvalidRule(rule) != null, label + "未识别为无效");
+        }
+        Assert(engine.DescribeInvalidRule(disabledGroup) == null && !engine.IsScoredRule(disabledGroup),
+            "子规则全部停用的有效规则组不应标为无效或参与评分");
+        Assert(engine.DescribeInvalidRule(customNote) == null && !engine.IsScoredRule(customNote),
+            "自定义备注不应标为无效或参与评分");
+        Assert(engine.DescribeInvalidRule(validRule) == null,
+            "正常规则被误报无效：" + engine.DescribeInvalidRule(validRule));
+        foreach (SeatingRule invalid in new[]
+        {
+            emptyGroup, missingGroup, pairOne, missingStudent, emptySelection, invalidAll, legacyFlag
+        })
+        {
+            Assert(engine.IsScoredRule(invalid) && !engine.EvaluateRule(invalid),
+                "无效规则“" + invalid.Name + "”未按引擎失败关闭计为未满足");
+        }
+        var zeroEngine = new RuleEngine(room, [], [missingStudent]);
+        Assert(zeroEngine.DescribeInvalidRule(missingStudent) != null && !zeroEngine.EvaluateRule(missingStudent),
+            "零学生班级中指定学生的规则应标为无效并由引擎失败关闭");
+    }
+
     private static void LeaderFalseAndDistanceExplicitIds()
     {
         var room = new Classroom(2, 1);
@@ -8075,6 +8200,8 @@ internal static class Program
             "单排快照同时计入前排与后排：前=" + fairness.FrontCount + " 后=" + fairness.BackCount);
         Assert(fairness.ConsecutiveFront == 2 && fairness.ConsecutiveBack == 0,
             "单排连续前后排次数错误：前=" + fairness.ConsecutiveFront + " 后=" + fairness.ConsecutiveBack);
+        Assert(fairness.SeatRepeatCount == 1 && fairness.Samples == 1,
+            "单排同座重复/样本统计错误：repeat=" + fairness.SeatRepeatCount + " samples=" + fairness.Samples);
     }
 
     private static void CsvStrayQuoteDoesNotSwallowColumns()
