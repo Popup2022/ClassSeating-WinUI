@@ -11,6 +11,15 @@ namespace ClassSeating.WinUI.Helpers
     /// </summary>
     public static class SeatingReportHtml
     {
+        /// <summary>导出报告与排座报告对话框共用的“字段缺失自动跳过”说明，避免 HTML/纯文本/对话框措辞不一致。</summary>
+        public const string SkipStatsHint = "以下学生因关键字段未填或缺省值，已自动跳过对应规则约束，自由排座：";
+
+        /// <summary>导出报告与排座报告对话框共用的历史快照使用说明。</summary>
+        public static string HistoryUsageText(bool usedHistory)
+        {
+            return usedHistory ? "已参考历史快照" : "未使用（无可用历史快照）";
+        }
+
         public static string BuildHtml(SeatingResult result, ClassGroup cls, List<string> diagnosis)
         {
             StringBuilder sb = new();
@@ -50,6 +59,9 @@ namespace ClassSeating.WinUI.Helpers
             else statusText = result.IsSuccess ? "全部硬约束已满足" : "存在未满足的硬约束";
             sb.AppendLine("<div class=\"muted\">生成时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
                 + " · " + Enc(statusText) + "</div>");
+            if (!string.IsNullOrEmpty(result.Message))
+                sb.AppendLine("<div class=\"muted\">" + Enc(result.Message) + "</div>");
+            sb.AppendLine("<div class=\"muted\">历史对比：" + Enc(HistoryUsageText(result.UsedHistory)) + "</div>");
 
             sb.AppendLine("<div class=\"cards\">");
             Card(sb, "满意度", result.GetSatisfactionPercentage().ToString("0.0", CultureInfo.InvariantCulture) + "%");
@@ -117,7 +129,7 @@ namespace ClassSeating.WinUI.Helpers
             if (result.SkipStats != null && result.SkipStats.Count > 0)
             {
                 sb.AppendLine("<h2>字段缺失（自动跳过）</h2><ul>");
-                sb.AppendLine("<li class=\"hint\">以下学生因关键字段未填，已自动跳过对应规则约束：</li>");
+                sb.AppendLine("<li class=\"hint\">" + Enc(SkipStatsHint) + "</li>");
                 foreach (var kv in result.SkipStats)
                     sb.AppendLine("<li>" + Enc(kv.Key) + "：跳过 " + kv.Value + " 名学生</li>");
                 sb.AppendLine("</ul>");
@@ -138,7 +150,7 @@ namespace ClassSeating.WinUI.Helpers
             sb.AppendLine(result.Message ?? "");
             sb.AppendLine("停止原因：" + result.GetStopReasonText());
             sb.AppendLine("随机种子：" + ResultComparisonFormatter.FormatSeed(result.Seed));
-            sb.AppendLine("历史对比：" + (result.UsedHistory ? "已使用" : "未使用（无可用历史快照）"));
+            sb.AppendLine("历史对比：" + HistoryUsageText(result.UsedHistory));
 
             if (diagnosis != null && diagnosis.Count > 0)
             {
@@ -192,7 +204,7 @@ namespace ClassSeating.WinUI.Helpers
             {
                 sb.AppendLine();
                 sb.AppendLine("【字段缺失（自动跳过）】");
-                sb.AppendLine("以下学生因关键字段未填，已自动跳过对应规则约束：");
+                sb.AppendLine(SkipStatsHint);
                 foreach (var kv in result.SkipStats)
                     sb.AppendLine("· " + kv.Key + "：跳过 " + kv.Value + " 名学生");
             }

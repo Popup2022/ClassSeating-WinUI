@@ -29,6 +29,7 @@ namespace ClassSeating.WinUI.Helpers
             DateTime exportTime)
         {
             if (room == null) return "";
+            string titleClassName = string.IsNullOrEmpty(className) ? "未命名班级" : className;
             bool vertical = room.Direction == ClassroomDirection.East || room.Direction == ClassroomDirection.West;
             int vRows = vertical ? room.Columns : room.Rows;
             int vCols = vertical ? room.Rows : room.Columns;
@@ -68,7 +69,7 @@ namespace ClassSeating.WinUI.Helpers
             sb.AppendLine("@media print{@page{size:A4 landscape;margin:12mm;}body{margin:0;}"
                 + "h1,.meta{page-break-after:avoid;}table{page-break-inside:auto;}}");
             sb.AppendLine("</style></head><body>");
-            sb.AppendLine("<h1>" + Html(className) + " · 座位表</h1>");
+            sb.AppendLine("<h1>" + Html(titleClassName) + " · 座位表</h1>");
             sb.AppendLine("<p class=\"meta\">" + room.Rows + " 排 × " + room.Columns + " 列 · 讲台在" +
                 DirectionName(room.Direction) + "</p>");
             sb.AppendLine("<div class=\"stage\">");

@@ -285,6 +285,9 @@ internal static class Program
             Test("统计页规则分析复用缓存且结果一致", StatsRuleAnalysisReusesEvaluationCache),
             Test("设置恢复默认值复位数据卡开关并保留用户路径", SettingsResetDataCardPreservesUserPaths),
             Test("报告导出策略与统计口径及耗时格式一致", ReportExportPolicyMatchesStatsLabels),
+            Test("统计座位分布单次扫描边界对账", StatsSeatBreakdownBoundariesReconcile),
+            Test("结果详情规则顺序与报告导出一致", StatsRuleOrderAndReportExportConsistency),
+            Test("历史快照跳过未入座与跨快照缺失单点多点对账", StatsHistoryAndCrossSnapshotBoundaries),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
             Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
@@ -13405,6 +13408,350 @@ internal static class Program
         Assert(html.Contains("<div class=\"card\">耗时<b>1.5s</b></div>")
             && !html.Contains("1500 ms"),
             "HTML 报告耗时应与统计页/结果对比共用 FormatElapsed 格式");
+    }
+
+    private static void StatsSeatBreakdownBoundariesReconcile()
+    {
+        // 1) 停用座位残留学生 + 停用空座 + 空座 + 未入座 + 名单多于可用容量 + 同名学生 + 字段部分未填写。
+        var room = new Classroom(2, 3);
+        var a = Student("a", "甲"); a.Gender = Gender.Male; a.Group = "A"; a.Height = 165; a.Vision = 5.0;
+        var b = Student("b", "同名"); b.Gender = Gender.Female; b.Group = "A";
+        var c = Student("c", "丙"); c.Gender = Gender.Other; c.Group = "A"; c.Height = 150; c.Vision = 4.2;
+        var d = Student("d", "同名"); d.Gender = Gender.Unspecified; d.Group = "B"; d.Height = 185;
+        var e = Student("e", "戊"); e.Gender = Gender.Male; e.Group = "B";
+        var f = Student("f", "己"); f.Gender = Gender.Male; f.Group = "C";
+        var g = Student("g", "庚"); g.Gender = Gender.Female; g.Group = "C";
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].IsActive = false;
+        room.Seats[0, 2].Student = c; // 停在用座位上的残留学生（不在当前名单中）
+        room.Seats[1, 0].IsActive = false; // 停用空座
+        room.Seats[1, 2].Student = d; // 有效空座位于 (1,1)
+        var roster = new List<Student> { a, b, d, e, f, g };
+
+        SeatOccupancySummary occ = SeatOccupancySummary.From(room, roster.Count);
+        Assert(occ.StudentCount == 6 && occ.ActiveSeats == 4 && occ.Seated == 4
+            && occ.OccupiedActive == 3 && occ.InactiveOccupied == 1 && occ.Capacity == 5
+            && occ.Empty == 1 && occ.Unseated == 2 && occ.Capacity - occ.Seated == occ.Empty,
+            "边界占用与预期不一致：" + occ.Seated + "/" + occ.Capacity + " 空 " + occ.Empty);
+
+        StatsSeatBreakdown bd = StatsSeatBreakdown.Build(room, roster);
+        Assert(bd.Rows == 2 && bd.Columns == 3
+            && bd.Occupancy.StudentCount == occ.StudentCount && bd.Occupancy.ActiveSeats == occ.ActiveSeats
+            && bd.Occupancy.Seated == occ.Seated && bd.Occupancy.OccupiedActive == occ.OccupiedActive
+            && bd.Occupancy.InactiveOccupied == occ.InactiveOccupied && bd.Occupancy.Capacity == occ.Capacity
+            && bd.Occupancy.Empty == occ.Empty && bd.Occupancy.Unseated == occ.Unseated,
+            "单次扫描占用汇总与 SeatOccupancySummary 不一致");
+        Assert(bd.RowSeated.Length == 2 && bd.RowCapacity.Length == 2
+            && bd.RowSeated[0] == 3 && bd.RowCapacity[0] == 3
+            && bd.RowSeated[1] == 1 && bd.RowCapacity[1] == 2
+            && bd.RowSeated[0] + bd.RowSeated[1] == occ.Seated
+            && bd.RowCapacity[0] + bd.RowCapacity[1] == occ.Capacity,
+            "每排分布与顶部占用口径不一致：" + string.Join("/", bd.RowSeated) + " vs "
+            + string.Join("/", bd.RowCapacity));
+        Assert(bd.Male == 1 && bd.Female == 1 && bd.Other == 1 && bd.UnknownGender == 1
+            && bd.EmptyActiveSeats == occ.Empty,
+            "性别/空座计数与占用口径不一致");
+        Assert(bd.VisionCounted == 2 && bd.VisionMissing == 2
+            && bd.VisionBands[VisionHelper.Band(5.0)] == 1
+            && bd.VisionBands[VisionHelper.Band(4.2)] == 1,
+            "视力分布计数错误：已填 " + bd.VisionCounted + " 未填 " + bd.VisionMissing);
+        Assert(bd.HeightCounted == 3 && bd.HeightMissing == 1
+            && bd.HeightBuckets[0] == 0 && bd.HeightBuckets[1] == 1 && bd.HeightBuckets[2] == 1
+            && bd.HeightBuckets[3] == 0 && bd.HeightBuckets[4] == 1,
+            "身高分布分档错误");
+        Assert(bd.ListedStudents == 6 && bd.GroupOrder.Count == 3
+            && bd.GroupTotal["A"] == 3 && bd.GroupSeated["A"] == 3
+            && bd.GroupTotal["B"] == 2 && bd.GroupSeated["B"] == 1
+            && bd.GroupTotal["C"] == 2 && bd.GroupSeated["C"] == 0
+            && bd.GroupSeated["A"] + bd.GroupSeated["B"] + bd.GroupSeated["C"] == occ.Seated,
+            "小组分布总数/已入座与占用口径不一致");
+
+        // 可打印座位表 / CSV 与统计占用、停用残余、空座口径一致；未命名班级标题统一回退。
+        DateTime exportTime = new(2026, 12, 19, 4, 5, 0);
+        string html = SeatingPrintableHtml.Build(room, "", roster.Count, 4, exportTime);
+        Assert(html.Contains("<h1>未命名班级 · 座位表</h1>"),
+            "可打印座位表未命名班级标题与统计/报告回退不一致");
+        Assert(html.Contains("已入座 4/5 人") && html.Contains("学生 6 人")
+            && html.Contains("丙（已停用）") && html.Contains("停用<small>2排1列")
+            && html.Contains("空<small>2排2列"),
+            "可打印座位表边界占用/停用/空座显示不一致");
+        string csv = SeatingCsvExporter.BuildCsv(room);
+        string[] csvLines = csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert(csvLines.Length == 6, "CSV 应导出行数=表头+4个有效/占用座位+1个有效空座，实际 " + csvLines.Length);
+        string[] emptySeatCells = csvLines[4].TrimEnd('\r').Split(',');
+        Assert(csv.Contains("1,1,甲") && csv.Contains("1,3,丙") && csv.Contains("座位已停用")
+            && emptySeatCells.Length == 11 && emptySeatCells[0] == "2" && emptySeatCells[1] == "2"
+            && emptySeatCells[10] == "空座" && !csv.Contains("\n2,1,"),
+            "CSV 停用残余/停用空座/有效空座口径不一致");
+
+        // 2) 性别/视力/身高全部未填写：已入座但无有效字段。
+        var missingRoom = new Classroom(1, 2);
+        var x = Student("x", "缺一");
+        var y = Student("y", "缺二");
+        missingRoom.Seats[0, 0].Student = x;
+        missingRoom.Seats[0, 1].Student = y;
+        var missingRoster = new List<Student> { x, y };
+        StatsSeatBreakdown missingBd = StatsSeatBreakdown.Build(missingRoom, missingRoster);
+        Assert(missingBd.Occupancy.Seated == 2 && missingBd.Occupancy.Empty == 0
+            && missingBd.Male + missingBd.Female + missingBd.Other == 0 && missingBd.UnknownGender == 2
+            && missingBd.VisionCounted == 0 && missingBd.VisionMissing == 2
+            && missingBd.HeightCounted == 0 && missingBd.HeightMissing == 2
+            && missingBd.GroupOrder.Count == 1 && missingBd.GroupTotal[StatsSeatBreakdown.UngroupedName] == 2
+            && missingBd.GroupSeated[StatsSeatBreakdown.UngroupedName] == 2,
+            "全字段未填写班级的分布计数错误");
+        Assert(StatsDisplayFormatter.GenderEmptyMessage(missingBd.UnknownGender)
+                == "暂无已填写性别的学生（2 人未填写）"
+            && StatsDisplayFormatter.GenderScope(0, missingBd.UnknownGender, 0)
+                .Contains("未填写性别 2 人未计入比例")
+            && StatsDisplayFormatter.DistributionFooter(0, missingBd.VisionMissing, "视力")
+                == "按已入座学生统计，未填写视力 2 人未计入",
+            "全未填写空态脚注与计数不一致");
+
+        // 3) 空班级：无学生时容量/空座/分组/分布均为零或有效座位。
+        var emptyRoom = new Classroom(2, 3);
+        StatsSeatBreakdown emptyBd = StatsSeatBreakdown.Build(emptyRoom, []);
+        Assert(emptyBd.Occupancy.StudentCount == 0 && emptyBd.Occupancy.Seated == 0
+            && emptyBd.Occupancy.Capacity == 6 && emptyBd.Occupancy.Empty == 6
+            && emptyBd.EmptyActiveSeats == 6 && emptyBd.ListedStudents == 0
+            && emptyBd.GroupOrder.Count == 0 && emptyBd.UnknownGender == 0
+            && emptyBd.VisionCounted == 0 && emptyBd.VisionMissing == 0
+            && emptyBd.HeightCounted == 0 && emptyBd.HeightMissing == 0,
+            "空班级分布汇总错误");
+        string emptyHtml = SeatingPrintableHtml.Build(emptyRoom, null, 0, 0, exportTime);
+        Assert(emptyHtml.Contains("<h1>未命名班级 · 座位表</h1>")
+            && emptyHtml.Contains("已入座 0/6 人") && emptyHtml.Contains("学生 0 人"),
+            "空班级可打印座位表标题/页脚口径错误");
+
+        // 4) 大班级（60+）：8×8 共 64 格、61 名学生入座、1 个停用空座、2 个有效空座。
+        var bigRoom = new Classroom(8, 8);
+        var bigRoster = new List<Student>();
+        for (int i = 0; i < 61; i++)
+        {
+            Student s = Student("s" + i, "学生" + i);
+            s.Group = "G";
+            s.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            s.Height = 150 + (i % 5) * 10;
+            s.Vision = 4.5 + (i % 5) * 0.1;
+            bigRoster.Add(s);
+            bigRoom.Seats[i / 8, i % 8].Student = s;
+        }
+        bigRoom.Seats[7, 7].IsActive = false; // 剩余空位 (7,5)(7,6) 有效空座，(7,7) 停用空座
+        StatsSeatBreakdown bigBd = StatsSeatBreakdown.Build(bigRoom, bigRoster);
+        int rowSeatTotal = 0, rowCapTotal = 0;
+        for (int r = 0; r < bigBd.Rows; r++)
+        {
+            rowSeatTotal += bigBd.RowSeated[r];
+            rowCapTotal += bigBd.RowCapacity[r];
+        }
+        Assert(bigBd.Rows == 8 && bigBd.Columns == 8 && bigBd.ListedStudents == 61
+            && bigBd.GroupTotal.Count == 1 && bigBd.GroupTotal["G"] == 61 && bigBd.GroupSeated["G"] == 61
+            && bigBd.Occupancy.StudentCount == 61 && bigBd.Occupancy.ActiveSeats == 63
+            && bigBd.Occupancy.Seated == 61 && bigBd.Occupancy.Capacity == 63
+            && bigBd.Occupancy.Empty == 2 && bigBd.Occupancy.Unseated == 0
+            && rowSeatTotal == 61 && rowCapTotal == 63
+            && bigBd.RowSeated[7] == 5 && bigBd.RowCapacity[7] == 7
+            && bigBd.VisionCounted == 61 && bigBd.VisionMissing == 0
+            && bigBd.HeightCounted == 61 && bigBd.HeightMissing == 0,
+            "60+ 大班级单次扫描分布汇总错误");
+
+        // 5) 报告 HTML/纯文本导出与对话框共用文案：结果消息、历史快照使用状态、字段缺失说明。
+        var cls = new ClassGroup { Name = "", Classroom = room };
+        foreach (Student s in roster) cls.Students.Add(s);
+        var result = new SeatingResult
+        {
+            Message = "学生数量(6)>可用座位(4) <提示>",
+            UsedHistory = true,
+            HardConstraintsSatisfied = 0,
+            HardConstraintsTotal = 0,
+            SoftConstraintsSatisfied = 0,
+            SoftConstraintsTotal = 0,
+            SkipStats = new Dictionary<string, int> { ["身高"] = 1 }
+        };
+        Assert(SeatingReportHtml.HistoryUsageText(true) == "已参考历史快照"
+            && SeatingReportHtml.HistoryUsageText(false) == "未使用（无可用历史快照）",
+            "历史快照使用状态文案口径不一致");
+        string reportHtml = SeatingReportHtml.BuildHtml(result, cls, null);
+        string reportPlain = SeatingReportHtml.BuildPlainText(result, cls, null);
+        string encodedMessage = "学生数量(6)&gt;可用座位(4) &lt;提示&gt;";
+        Assert(reportHtml.Contains(encodedMessage)
+            && reportHtml.Contains("历史对比：" + SeatingReportHtml.HistoryUsageText(true))
+            && reportHtml.Contains(SeatingReportHtml.SkipStatsHint)
+            && reportHtml.Contains("身高：跳过 1 名学生"),
+            "HTML 报告应包含结果消息、历史使用状态与统一的字段缺失说明");
+        Assert(reportPlain.Contains(result.Message)
+            && reportPlain.Contains("历史对比：" + SeatingReportHtml.HistoryUsageText(true))
+            && reportPlain.Contains(SeatingReportHtml.SkipStatsHint),
+            "纯文本报告与 HTML/对话框的字段缺失或历史口径不一致");
+        Assert(reportHtml.Contains("<h1>排座报告 · 未命名班级</h1>"),
+            "空班级名称报告应回退为“未命名班级”");
+    }
+
+    private static void StatsRuleOrderAndReportExportConsistency()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        a.Height = 150; a.Vision = 4.2;
+        b.Height = 190; b.Vision = 5.0;
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 0].Student = b;
+        var students = new List<Student> { a, b };
+
+        var disabled = new SeatingRule(RuleType.HeightSort, "停用规则")
+        {
+            Id = "disabled", IsEnabled = false, StudentSelector = StudentSelectorType.All
+        };
+        var invalid = new SeatingRule(RuleType.MustInSeatRange, "悬空规则")
+        {
+            Id = "invalid", StudentSelector = StudentSelectorType.Individual, StudentIds = ["ghost"],
+            SeatRange = SeatRangeType.FrontRows, SeatRangeValue = "1", Priority = RulePriority.Hard
+        };
+        var note = new SeatingRule(RuleType.Custom, "备注")
+        {
+            Id = "note", StudentSelector = StudentSelectorType.ByCustom, StudentSelectorValue = "",
+            Priority = RulePriority.Low
+        };
+        var height = new SeatingRule(RuleType.HeightSort, "按身高")
+        {
+            Id = "height", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+        };
+        var strict = new SeatingRule(RuleType.MustInSeatRange, "甲前排")
+        {
+            Id = "strict", StudentSelector = StudentSelectorType.Individual, StudentIds = ["a"],
+            SeatRange = SeatRangeType.FrontRows, SeatRangeValue = "1", Priority = RulePriority.Hard
+        };
+        var rules = new List<SeatingRule> { disabled, invalid, note, height, strict };
+        var engine = new RuleEngine(room, students, rules);
+        engine.EvaluateAllRules(out _, out _, out _, out _, out _);
+
+        List<StatsRuleDisplayEntry> entries = StatsRuleDisplay.Build(engine, rules);
+        Assert(entries.Count == 4, "独立规则分类应排除停用规则并保留其余 4 条，实际 " + entries.Count);
+        Assert(entries[0].Rule.Id == "invalid" && entries[0].InvalidReason != null
+            && !entries[0].Scored && entries[0].Analysis == null,
+            "无效规则应保持原顺序且标记无效原因");
+        Assert(entries[1].Rule.Id == "note" && entries[1].InvalidReason == null
+            && !entries[1].Scored && entries[1].Analysis == null,
+            "不参与评分的自定义备注应保持原顺序且不分析");
+        Assert(entries[2].Rule.Id == "height" && entries[2].Scored && entries[2].Analysis != null
+            && entries[2].Analysis.IsGraded && entries[2].Analysis.RuleId == "height",
+            "参与评分的宽泛规则应保留原顺序并带分析");
+        Assert(entries[3].Rule.Id == "strict" && entries[3].Scored && entries[3].Analysis != null
+            && !entries[3].Analysis.IsGraded && entries[3].Analysis.IsSatisfied,
+            "参与评分的严格规则应保留原顺序并带分析");
+        AssertRuleAnalysisEquivalent(entries[2].Analysis, engine.AnalyzeRule(height),
+            "统计页规则分类缓存分析与精确分析");
+        AssertRuleAnalysisEquivalent(entries[3].Analysis, engine.AnalyzeRule(strict),
+            "统计页严格规则缓存分析与精确分析");
+        Assert(entries[2].Analysis.Description == height.GetFriendlyDescription(students)
+            && entries[3].Analysis.Description == strict.GetFriendlyDescription(students),
+            "统计页/结果详情规则描述应与规则友好描述一致");
+
+        var disabledOnly = new RuleEngine(room, students, [disabled]);
+        Assert(StatsRuleDisplay.Build(disabledOnly, [disabled]).Count == 0
+            && StatsRuleDisplay.Build(null, rules).Count == 0
+            && StatsRuleDisplay.Build(engine, null).Count == 0,
+            "无独立生效规则或空参数时规则分类应为空");
+    }
+
+    private static void StatsHistoryAndCrossSnapshotBoundaries()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 0].Student = b;
+        var students = new List<Student> { a, b, c };
+
+        var snapNew = new SeatingSnapshot
+        {
+            Name = "新", CreateTime = new DateTime(2026, 12, 18, 9, 0, 0), Rows = 2, Columns = 2
+        };
+        snapNew.Assignments.Add(Pair("b", 1, 1)); // a 未入座
+
+        var snapMid = new SeatingSnapshot
+        {
+            Name = "中", CreateTime = new DateTime(2026, 12, 18, 8, 0, 0), Rows = 2, Columns = 2
+        };
+        snapMid.Assignments.Add(Pair("a", 1, 0)); // b 未入座
+
+        var snapOld = new SeatingSnapshot
+        {
+            Name = "旧", CreateTime = new DateTime(2026, 12, 18, 7, 0, 0), Rows = 2, Columns = 2,
+            InactiveSeats = [2] // (1,0) 停用
+        };
+        snapOld.Assignments.Add(Pair("a", 0, 1));
+        snapOld.Assignments.Add(Pair("b", 1, 1));
+        snapOld.Assignments.Add(Pair("c", 1, 0)); // 停在用座位，统计时应按未入座跳过
+        var snapshots = new List<SeatingSnapshot> { snapNew, snapMid, snapOld };
+
+        // 无当前快照（CurrentSnapshotIndex = -1）但存在历史快照：全部作为历史，不被误排除。
+        List<SeatingSnapshot> history = SeatingSnapshotQuery.BuildHistoryForCurrentState(snapshots, -1, room);
+        Assert(history.Count == 3 && ReferenceEquals(history[0], snapNew)
+            && ReferenceEquals(history[2], snapOld),
+            "无当前快照时历史快照应全部保留并保持新→旧顺序");
+
+        // 历史快照跳过未入座/停在用座位记录：samples 只计有效入座次数。
+        List<StudentFairness> fairness = FairnessAnalyzer.Analyze(room, students, history);
+        StudentFairness fa = fairness.Single(f => f.StudentId == "a");
+        StudentFairness fb = fairness.Single(f => f.StudentId == "b");
+        StudentFairness fc = fairness.Single(f => f.StudentId == "c");
+        Assert(fa.Samples == 2 && Math.Abs(fa.AvgRow - 1.5) < 1e-9
+            && fa.FrontCount == 1 && fa.BackCount == 1 && fa.ConsecutiveFront == 1,
+            "甲公平统计应跳过未入座快照并汇总有效排号：" + fa.Samples + "/" + fa.AvgRow);
+        Assert(fb.Samples == 2 && Math.Abs(fb.AvgRow - 2.0) < 1e-9
+            && fb.FrontCount == 0 && fb.BackCount == 2 && fb.ConsecutiveBack == 2,
+            "乙公平统计应跳过中间未入座快照：" + fb.Samples + "/" + fb.AvgRow);
+        Assert(fc.Samples == 0 && fc.AvgRow == 0,
+            "只停在用座位上的历史记录不应计入公平统计样本");
+
+        // 与上一份历史快照对比：新增未入座过的新学生、同排平移、停用座位记录忽略。
+        SnapshotDiff diff = FairnessAnalyzer.Diff(room, students, history[0]);
+        Assert(diff.CurrentSeated == 2 && diff.Added == 1 && diff.Unchanged == 0 && diff.Moved == 1
+            && diff.Forward == 0 && diff.Backward == 0 && diff.Sideways == 1
+            && diff.Common == 1 && diff.Removed == 0
+            && Math.Abs(diff.AvgRowDelta) < 1e-9,
+            "与上一快照对比的未入座/平移/平均排号统计错误：" + diff.Added + "/" + diff.Moved
+            + "/" + diff.Common + "/" + diff.AvgRowDelta);
+
+        // 跨快照指标：缺一份快照产生 NaN、单点有效与多点有效（最早/最新均取有效样本）。
+        Assert(StatsSnapshotMetrics.Compute(snapOld, "a", null, SnapshotMetricKind.RowNo) == 1
+            && StatsSnapshotMetrics.Compute(snapMid, "a", null, SnapshotMetricKind.RowNo) == 2
+            && double.IsNaN(StatsSnapshotMetrics.Compute(snapNew, "a", null, SnapshotMetricKind.RowNo)),
+            "甲的跨快照排号样本应跳过未入座快照");
+        List<double> aValues = [];
+        for (int i = snapshots.Count - 1; i >= 0; i--) // 按新→旧保存的逆序（旧→新）取值
+        {
+            double v = StatsSnapshotMetrics.Compute(snapshots[i], "a", null, SnapshotMetricKind.RowNo);
+            if (!double.IsNaN(v)) aValues.Add(v);
+        }
+        Assert(aValues.Count == 2 && aValues[0] == 1 && aValues[1] == 2
+            && StatsSnapshotMetrics.Mean(aValues) == 1.5 && StatsSnapshotMetrics.Median(aValues) == 1.5
+            && aValues[aValues.Count - 1] - aValues[0] == 1,
+            "多点有效跨快照序列的平均/中位数/变化错误");
+        double bMid = StatsSnapshotMetrics.Compute(snapMid, "b", null, SnapshotMetricKind.RowNo);
+        Assert(double.IsNaN(bMid)
+            && StatsSnapshotMetrics.Compute(snapNew, "b", null, SnapshotMetricKind.RowNo) == 2,
+            "乙在缺失快照中应为无样本，其余快照有值");
+        Assert(StatsSnapshotMetrics.Mean([2]) == 2 && StatsSnapshotMetrics.Median([2]) == 2,
+            "单点有效样本平均值/中位数应为该值");
+        Assert(double.IsNaN(StatsSnapshotMetrics.Compute(snapOld, "c", null, SnapshotMetricKind.RowNo))
+            && !StatsSnapshotMetrics.HasAnyActiveAssignment(new SeatingSnapshot { Rows = 1, Columns = 1, InactiveSeats = [0], Assignments = [Pair("x", 0, 0)] }),
+            "停在用座位记录不应产生指标样本或算作有效快照");
+
+        // 空班级但保留历史快照：当前统计为空、对比把历史有效记录全部计为移除。
+        var emptyRoom = new Classroom(2, 2);
+        StatsSeatBreakdown emptyBd = StatsSeatBreakdown.Build(emptyRoom, []);
+        Assert(emptyBd.Occupancy.StudentCount == 0 && emptyBd.Occupancy.Seated == 0
+            && emptyBd.Occupancy.Empty == 4 && emptyBd.GroupOrder.Count == 0,
+            "空班级单次扫描汇总错误");
+        List<StudentFairness> emptyFairness = FairnessAnalyzer.Analyze(emptyRoom, [], history);
+        Assert(emptyFairness.Count == 0, "空班级公平统计不应凭空产生学生行");
+        SnapshotDiff emptyDiff = FairnessAnalyzer.Diff(emptyRoom, [], snapOld);
+        Assert(emptyDiff.CurrentSeated == 0 && emptyDiff.Removed == 2 && emptyDiff.Added == 0
+            && emptyDiff.Common == 0 && emptyDiff.Moves.Count == 0,
+            "空班级对比历史快照应仅把历史有效入座（跳过停用座位）计为移除");
     }
 
     private static void AssertRuleAnalysisEquivalent(RuleAnalysis left, RuleAnalysis right, string context)

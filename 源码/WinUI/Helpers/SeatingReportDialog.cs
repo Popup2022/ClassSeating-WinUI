@@ -35,7 +35,7 @@ namespace ClassSeating.WinUI.Helpers
 
             panel.Children.Add(MakeText(result.GetSummary(), 13, true));
             panel.Children.Add(MakeText((result.Message ?? "") + " · "
-                + (result.UsedHistory ? "已参考历史快照" : "无可用历史快照")
+                + SeatingReportHtml.HistoryUsageText(result.UsedHistory)
                 + " · 迭代 " + result.Iterations + " 次", 12, false));
             panel.Children.Add(MakeSectionTitle("求解指标与目标分层"));
             panel.Children.Add(MakeText(GetSearchSettingsText(result), 12, false));
@@ -164,7 +164,7 @@ namespace ClassSeating.WinUI.Helpers
             if (result.SkipStats != null && result.SkipStats.Count > 0)
             {
                 panel.Children.Add(MakeSectionTitle("字段缺失（自动跳过）"));
-                panel.Children.Add(MakeText("以下学生因关键字段未填或缺省值，已自动跳过对应规则约束，自由排座：", 11, false));
+                panel.Children.Add(MakeText(SeatingReportHtml.SkipStatsHint, 11, false));
                 foreach (var kv in result.SkipStats)
                     panel.Children.Add(MakeBullet(kv.Key + "：跳过 " + kv.Value + " 名学生", false));
             }

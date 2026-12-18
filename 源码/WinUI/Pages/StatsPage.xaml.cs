@@ -29,8 +29,7 @@ namespace ClassSeating.WinUI.Pages
         private int _hardTotal;
         private int _softSatisfied;
         private int _softTotal;
-        private List<RuleAnalysis> _ruleAnalyses = [];
-        private RuleEngine _engine;
+        private List<StatsRuleDisplayEntry> _ruleEntries = [];
         private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _refreshTimer;
 
         private sealed class MetricSample
@@ -134,8 +133,18 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("当前没有打开的班级，无法刷新统计");
                 return;
             }
-            RefreshStats();
+            RefreshStatsImmediately();
             _state.RaiseStatus("统计已刷新");
+        }
+
+        /// <summary>
+        /// 显式刷新/复制/详情前立即按当前文档重算，并取消可能仍挂起的座位变动自动刷新定时器，
+        /// 避免同一次操作后再触发一次全量统计刷新。
+        /// </summary>
+        private void RefreshStatsImmediately()
+        {
+            _refreshTimer?.Stop();
+            RefreshStats();
         }
 
         private async void BtnDetail_Click(object sender, RoutedEventArgs e)
@@ -150,23 +159,46 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("当前没有打开的班级，无法查看统计详情");
                 return;
             }
-            RefreshStats();
+            RefreshStatsImmediately();
             StringBuilder sb = new();
             sb.AppendLine("总罚分：" + _score);
             sb.AppendLine("硬约束：" + (_hardTotal == 0 ? "无" : StatsDisplayFormatter.ConstraintCount(_hardSatisfied, _hardTotal) + " 满足"));
             sb.AppendLine("软约束：" + (_softTotal == 0 ? "无" : StatsDisplayFormatter.ConstraintCount(_softSatisfied, _softTotal) + " 满足"));
             sb.AppendLine();
-            if (_ruleAnalyses.Count == 0)
+            // 与统计页规则满足情况/复制报告保持同一顺序（规则列表顺序）：
+            // 参与评分、无效、不参与评分的独立规则按原位置交错列出，不把无效/不参与评分项挪到末尾。
+            bool hasScored = false;
+            foreach (StatsRuleDisplayEntry entry in _ruleEntries)
+            {
+                if (entry != null && entry.Scored) { hasScored = true; break; }
+            }
+            if (!hasScored)
             {
                 sb.AppendLine("当前没有参与评分的独立生效规则。");
             }
             else
             {
                 sb.AppendLine("规则满足程度：");
-                foreach (RuleAnalysis analysis in _ruleAnalyses)
+            }
+            foreach (StatsRuleDisplayEntry entry in _ruleEntries)
+            {
+                if (entry == null || entry.Rule == null) continue;
+                SeatingRule rule = entry.Rule;
+                if (entry.InvalidReason != null)
                 {
+                    sb.AppendLine("· [无效] [" + StatsDisplayFormatter.RulePriorityName(rule.Priority) + "] "
+                        + RuleDescription(rule) + "：" + entry.InvalidReason);
+                }
+                else if (!entry.Scored)
+                {
+                    sb.AppendLine("· [不参与评分] [" + StatsDisplayFormatter.RulePriorityName(rule.Priority) + "] "
+                        + RuleDescription(rule) + "：不参与评分，不计入硬/软约束");
+                }
+                else if (entry.Analysis != null)
+                {
+                    RuleAnalysis analysis = entry.Analysis;
                     sb.Append("· [").Append(StatsDisplayFormatter.RulePriorityName(analysis.Priority)).Append("] ")
-                        .Append(analysis.Description).Append("：");
+                        .Append(RuleDescription(rule)).Append("：");
                     if (analysis.IsGraded)
                         sb.Append("满足程度 ").Append(analysis.SatisfactionPercentage.ToString("0.0", CultureInfo.InvariantCulture)).Append("%");
                     else
@@ -175,29 +207,6 @@ namespace ClassSeating.WinUI.Pages
                     if (!string.IsNullOrEmpty(metric)) sb.Append("（").Append(metric).Append("）");
                     if (!string.IsNullOrEmpty(analysis.Explanation)) sb.Append(" · ").Append(analysis.Explanation);
                     sb.AppendLine();
-                }
-            }
-            // 无效规则与是否有可分析的独立规则无关，始终列出，避免用户误以为当前规则全部有效；
-            // 与“规则满足情况”/规则页一致，只统计启用且独立生效的顶层规则（停用、子规则不在此列）。
-            if (_state.Class != null)
-            {
-                foreach (SeatingRule rule in _state.Class.Rules)
-                {
-                    if (rule == null || !_engine.IsStandaloneRule(rule)) continue;
-                    string reason = InvalidRuleReason(rule);
-                    if (reason != null)
-                    {
-                        sb.AppendLine("· [无效] [" + StatsDisplayFormatter.RulePriorityName(rule.Priority) + "] "
-                            + RuleDescription(rule) + "：" + reason);
-                    }
-                }
-                // 自定义备注、子规则全部停用的规则组等不参与评分的独立规则也应与统计页一致地列出。
-                foreach (SeatingRule rule in _state.Class.Rules)
-                {
-                    if (rule == null || !_engine.IsStandaloneRule(rule)) continue;
-                    if (InvalidRuleReason(rule) != null || _engine.IsScoredRule(rule)) continue;
-                    sb.AppendLine("· [不参与评分] [" + StatsDisplayFormatter.RulePriorityName(rule.Priority) + "] "
-                        + RuleDescription(rule) + "：不参与评分，不计入硬/软约束");
                 }
             }
             await DialogHelper.ShowMessageAsync(this.XamlRoot, "排座结果详情", sb.ToString(), "关闭");
@@ -210,8 +219,9 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("当前没有打开的班级，无法复制统计结果");
                 return;
             }
-            // 座位变动后的刷新有节流延迟，复制前先按当前文档重算，避免复制到旧布局的统计。
-            RefreshStats();
+            // 座位变动后的刷新有节流延迟，复制前先按当前文档重算，避免复制到旧布局的统计；
+            // 立即刷新会取消挂起的自动刷新定时器，避免随后重复全量计算。
+            RefreshStatsImmediately();
             if (ClipboardHelper.SetText(_report.ToString()))
                 _state.RaiseStatus("已复制统计结果到剪贴板");
             else
@@ -228,7 +238,9 @@ namespace ClassSeating.WinUI.Pages
 
             // ---------- 基础计数 ----------
             // 与可打印座位表、状态栏共用同一口径：容量把“停用但仍有人”计入，容量 - 已入座 = 空座。
-            SeatOccupancySummary occupancy = SeatOccupancySummary.From(room, students.Count);
+            // 顶部占用、每排/小组/性别/视力/身高分布共用同一次全表扫描，不重复扫描 60×60 等大教室。
+            StatsSeatBreakdown breakdown = StatsSeatBreakdown.Build(room, students);
+            SeatOccupancySummary occupancy = breakdown.Occupancy;
 
             LblStudents.Text = occupancy.StudentCount.ToString(CultureInfo.InvariantCulture);
             LblSeated.Text = occupancy.Seated + " / " + occupancy.StudentCount;
@@ -238,7 +250,6 @@ namespace ClassSeating.WinUI.Pages
             List<SeatingSnapshot> history = _state.GetHistorySnapshotsForCurrentState();
             RuleEngine engine = new(room, students, _state.Class.Rules);
             engine.SetHistorySnapshots(history);
-            _engine = engine;
             int score = engine.EvaluateAllRules(out int hardSatisfied, out int hardTotal,
                 out int softSatisfied, out int softTotal, out _);
 
@@ -267,12 +278,12 @@ namespace ClassSeating.WinUI.Pages
             _report.AppendLine();
 
             BuildResultHistory();
-            BuildRowStats(room, occupancy.Seated);
-            BuildGroupStats(room, students);
+            BuildRowStats(breakdown);
+            BuildGroupStats(breakdown);
             int unseated = occupancy.Unseated;
-            BuildGenderStats(room, unseated);
-            BuildVisionStats(room, unseated);
-            BuildHeightStats(room, unseated);
+            BuildGenderStats(breakdown, unseated);
+            BuildVisionStats(breakdown, unseated);
+            BuildHeightStats(breakdown, unseated);
             BuildRuleStats(engine);
             BuildFairnessStats(room, students, history);
             BuildCrossSnapshotMetrics();
@@ -1204,8 +1215,9 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("当前没有打开的班级，无法复制指标数据");
                 return;
             }
-            // 与“复制统计结果”一致：座位变动后的刷新有节流延迟，复制前先按当前文档重算指标样本。
-            RefreshStats();
+            // 与“复制统计结果”一致：座位变动后的刷新有节流延迟，复制前先按当前文档重算指标样本；
+            // 立即刷新会取消挂起的自动刷新定时器，避免随后重复全量计算。
+            RefreshStatsImmediately();
             bool hasValidSample = false;
             foreach (MetricSample sample in _metricSamples)
             {
@@ -1269,27 +1281,19 @@ namespace ClassSeating.WinUI.Pages
 
         #region 每排 / 小组 / 性别
 
-        private void BuildRowStats(Classroom room, int seated)
+        private void BuildRowStats(StatsSeatBreakdown breakdown)
         {
             RowStatsHost.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
 
-            int[] counts = new int[room.Rows];
-            int[] capacity = new int[room.Rows];
+            int rows = breakdown.Rows;
+            int[] counts = breakdown.RowSeated;
+            int[] capacity = breakdown.RowCapacity;
             int max = 0;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Seat seat = room.Seats[r, c];
-                    // 停用座位上若残留学生（异常/历史数据），容量计入该占用，避免显示“1 / 0 座”。
-                    if (seat.IsActive || seat.Student != null) capacity[r]++;
-                    if (seat.Student != null) counts[r]++;
-                }
+            for (int r = 0; r < rows; r++)
                 max = Math.Max(max, counts[r]);
-            }
 
-            if (room.Rows == 0)
+            if (rows == 0)
             {
                 AddPlaceholder(RowStatsHost, "暂无座位数据");
                 _report.AppendLine("【每排分布】");
@@ -1299,7 +1303,7 @@ namespace ClassSeating.WinUI.Pages
             }
 
             _report.AppendLine("【每排分布】");
-            for (int r = 0; r < room.Rows; r++)
+            for (int r = 0; r < rows; r++)
             {
                 // 按班级方向换算成“第几排（从讲台数起）”
                 int rowNo = DisplayRowNo(r);
@@ -1311,8 +1315,8 @@ namespace ClassSeating.WinUI.Pages
             }
 
             int emptyRows = 0;
-            for (int r = 0; r < room.Rows; r++) if (counts[r] == 0) emptyRows++;
-            string footerText = "共 " + room.Rows + " 排 · 已入座 " + seated + " 人"
+            for (int r = 0; r < rows; r++) if (counts[r] == 0) emptyRows++;
+            string footerText = "共 " + rows + " 排 · 已入座 " + breakdown.Occupancy.Seated + " 人"
                 + (emptyRows > 0 ? " · " + emptyRows + " 排为空" : "");
             _report.AppendLine(footerText);
             _report.AppendLine();
@@ -1332,38 +1336,16 @@ namespace ClassSeating.WinUI.Pages
             return row + 1;
         }
 
-        private void BuildGroupStats(Classroom room, List<Student> students)
+        private void BuildGroupStats(StatsSeatBreakdown breakdown)
         {
             GroupStatsHost.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
 
-            Dictionary<string, int> total = [];
-            Dictionary<string, int> seated = [];
-            List<string> order = [];
-            int listedCount = 0;
-            foreach (Student s in students)
-            {
-                if (s == null) continue;
-                listedCount++;
-                string g = string.IsNullOrEmpty(s.Group) ? "(未分组)" : s.Group;
-                if (!total.ContainsKey(g)) { total[g] = 0; seated[g] = 0; order.Add(g); }
-                total[g]++;
-            }
-
-            int seatedCount = 0;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Student s = room.Seats[r, c].Student;
-                    if (s == null) continue;
-                    seatedCount++;
-                    string g = string.IsNullOrEmpty(s.Group) ? "(未分组)" : s.Group;
-                    if (!total.ContainsKey(g)) { total[g] = 0; seated[g] = 0; order.Add(g); }
-                    seated[g]++;
-                    if (total[g] < seated[g]) total[g] = seated[g];
-                }
-            }
+            List<string> order = [.. breakdown.GroupOrder];
+            Dictionary<string, int> total = breakdown.GroupTotal;
+            Dictionary<string, int> seated = breakdown.GroupSeated;
+            int listedCount = breakdown.ListedStudents;
+            int seatedCount = breakdown.Occupancy.Seated;
 
             if (order.Count == 0)
             {
@@ -1403,31 +1385,16 @@ namespace ClassSeating.WinUI.Pages
             _report.AppendLine();
         }
 
-        private void BuildGenderStats(Classroom room, int unseated)
+        private void BuildGenderStats(StatsSeatBreakdown breakdown, int unseated)
         {
             GenderStatsHost.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
 
-            int male = 0, female = 0, other = 0, unknown = 0, emptyActive = 0;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Seat seat = room.Seats[r, c];
-                    if (seat.Student == null)
-                    {
-                        if (seat.IsActive) emptyActive++;
-                        continue;
-                    }
-                    switch (seat.Student.Gender)
-                    {
-                        case Gender.Male: male++; break;
-                        case Gender.Female: female++; break;
-                        case Gender.Other: other++; break;
-                        default: unknown++; break;
-                    }
-                }
-            }
+            int male = breakdown.Male;
+            int female = breakdown.Female;
+            int other = breakdown.Other;
+            int unknown = breakdown.UnknownGender;
+            int emptyActive = breakdown.EmptyActiveSeats;
 
             int total = male + female + other;
             if (total == 0)
@@ -1486,24 +1453,14 @@ namespace ClassSeating.WinUI.Pages
 
         #region 视力 / 身高
 
-        private void BuildVisionStats(Classroom room, int unseated)
+        private void BuildVisionStats(StatsSeatBreakdown breakdown, int unseated)
         {
             VisionStatsHost.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
 
-            int[] bands = new int[4];
-            int counted = 0, missing = 0;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Student s = room.Seats[r, c].Student;
-                    if (s == null) continue;
-                    if (!s.HasVision) { missing++; continue; }
-                    bands[VisionHelper.Band(s.Vision)]++;
-                    counted++;
-                }
-            }
+            int[] bands = breakdown.VisionBands;
+            int counted = breakdown.VisionCounted;
+            int missing = breakdown.VisionMissing;
 
             if (counted == 0)
             {
@@ -1551,32 +1508,15 @@ namespace ClassSeating.WinUI.Pages
                 + StatsDisplayFormatter.DistributionFooter(unseated, missing, "视力"));
         }
 
-        private void BuildHeightStats(Classroom room, int unseated)
+        private void BuildHeightStats(StatsSeatBreakdown breakdown, int unseated)
         {
             HeightStatsHost.Children.Clear();
             SeatPalette palette = Visuals.Palette(this);
 
             string[] names = { "150cm 以下", "150-159cm", "160-169cm", "170-179cm", "180cm 及以上" };
-            int[] counts = new int[names.Length];
-            int counted = 0, missing = 0;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Student s = room.Seats[r, c].Student;
-                    if (s == null) continue;
-                    if (!s.HasHeight) { missing++; continue; }
-                    int h = s.Height;
-                    int idx;
-                    if (h < 150) idx = 0;
-                    else if (h < 160) idx = 1;
-                    else if (h < 170) idx = 2;
-                    else if (h < 180) idx = 3;
-                    else idx = 4;
-                    counts[idx]++;
-                    counted++;
-                }
-            }
+            int[] counts = breakdown.HeightBuckets;
+            int counted = breakdown.HeightCounted;
+            int missing = breakdown.HeightMissing;
 
             if (counted == 0)
             {
@@ -1623,17 +1563,18 @@ namespace ClassSeating.WinUI.Pages
             SeatPalette palette = Visuals.Palette(this);
 
             List<SeatingRule> rules = _state.Class.Rules;
-            _ruleAnalyses.Clear();
+            _ruleEntries = StatsRuleDisplay.Build(engine, rules);
             int shown = 0;
 
             _report.AppendLine("【规则满足情况】");
-            foreach (SeatingRule rule in rules)
+            foreach (StatsRuleDisplayEntry entry in _ruleEntries)
             {
-                if (rule == null || !engine.IsStandaloneRule(rule)) continue;
+                if (entry == null || entry.Rule == null) continue;
+                SeatingRule rule = entry.Rule;
                 shown++;
 
-                string invalidReason = InvalidRuleReason(rule);
-                bool scored = engine.IsScoredRule(rule);
+                string invalidReason = entry.InvalidReason;
+                bool scored = entry.Scored;
                 bool satisfied = false;
                 RuleAnalysis analysis = null;
                 string iconText;
@@ -1654,11 +1595,10 @@ namespace ClassSeating.WinUI.Pages
                 }
                 else
                 {
-                    // EvaluateAllRules 刚完成同一布局的顶层评价，分析复用缓存避免大型排序规则重复 O(N²) 求解；
-                    // 诊断明细仍由 AnalyzeRuleUsingCache 按规则类型生成。
-                    analysis = engine.AnalyzeRuleUsingCache(rule);
-                    _ruleAnalyses.Add(analysis);
-                    satisfied = analysis.IsSatisfied;
+                    // 与结果详情/复制报告共用同一分类顺序；分析由 StatsRuleDisplay 复用顶层评价缓存，
+                    // 避免大型排序规则重复 O(N²) 求解，诊断明细仍按规则类型生成。
+                    analysis = entry.Analysis;
+                    satisfied = analysis != null && analysis.IsSatisfied;
                     iconText = satisfied ? "✓" : "✗";
                     iconColor = satisfied ? palette.StatOk : palette.StatBad;
                 }
@@ -1743,12 +1683,6 @@ namespace ClassSeating.WinUI.Pages
                 AddPlaceholder(RulesHost, "还没有独立生效的规则，可在“排座规则”里添加");
                 _report.AppendLine("（还没有独立生效的规则）");
             }
-        }
-
-        /// <summary>规则本身无效（引擎会按失败关闭计为未满足）时返回原因，否则返回 null。</summary>
-        private string InvalidRuleReason(SeatingRule rule)
-        {
-            return _engine?.DescribeInvalidRule(rule);
         }
 
         private string RuleDescription(SeatingRule rule)
