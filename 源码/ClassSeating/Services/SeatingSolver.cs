@@ -691,6 +691,27 @@ namespace ClassSeating.Services
                         && _curDeviationSums[RuleEngine.PriorityLevelCount - 1] >= 0.5)
                         PolishFirstImprovement(token, 4096, ref bestAssignment);
                     CaptureCurrentIfBetterExact(ref bestAssignment);
+                    // 严格逐项补刀后若仍只剩单个 Low 规则且偏差和大于 0.5（存在空座时布局弹性更大），
+                    // 再按与评分一致的“层内未满足数→偏差和→最坏偏差（含容差）”口径补刀：
+                    // 只在每一层官方比较均不劣化时接受，使容差内已视为同分的轻微波动可让位于 Low 层改善。
+                    if (_curViolations[RuleEngine.PriorityLevelCount - 1] == 1
+                        && _curDeviationSums[RuleEngine.PriorityLevelCount - 1] > 0.5
+                        && activeSeats.Count > _students.Count)
+                    {
+                        _polishLayerwiseAcceptance = true;
+                        try
+                        {
+                            PolishFirstImprovement(token, 2000, ref bestAssignment);
+                            if (_lastPolishTripleImproved
+                                && _curDeviationSums[RuleEngine.PriorityLevelCount - 1] > 0.5)
+                                PolishFirstImprovement(token, 4096, ref bestAssignment);
+                        }
+                        finally
+                        {
+                            _polishLayerwiseAcceptance = false;
+                        }
+                        CaptureCurrentIfBetterExact(ref bestAssignment);
+                    }
                 }
                 if (finalRepairDeadlineMs != long.MaxValue && sw.ElapsedMilliseconds >= finalRepairDeadlineMs)
                     reachedStageDeadline = true;
@@ -1720,6 +1741,7 @@ namespace ClassSeating.Services
         }
 
         private bool _lastPolishTripleImproved;
+        private bool _polishLayerwiseAcceptance;
 
         /// <summary>
         /// 确定性首次改进补刀：按座位顺序枚举可移动学生与所有有效座位的两两交换，
@@ -2100,11 +2122,26 @@ namespace ClassSeating.Services
             return 0;
         }
 
-        /// <summary>逐层逐项（未满足数、偏差和、最坏偏差）比较：任一项变差即拒绝，至少一项严格改善才接受。</summary>
-        private static int CompareComponentwiseImprovement(int[] leftViolations, double[] leftDeviationSums,
+        /// <summary>
+        /// 逐层逐项（未满足数、偏差和、最坏偏差）比较：默认任一项变差即拒绝，至少一项严格改善才接受。
+        /// 逐层口径补刀模式下改用评分同款层内比较（含 0.001 容差），只要求每一层的官方层比较均不劣化。
+        /// </summary>
+        private int CompareComponentwiseImprovement(int[] leftViolations, double[] leftDeviationSums,
             double[] leftWorstDeviations, int[] rightViolations, double[] rightDeviationSums,
             double[] rightWorstDeviations)
         {
+            if (_polishLayerwiseAcceptance)
+            {
+                bool layerBetter = false;
+                for (int level = 0; level < RuleEngine.PriorityLevelCount; level++)
+                {
+                    int comparison = CompareLevel(level, leftViolations, leftDeviationSums,
+                        leftWorstDeviations, rightViolations, rightDeviationSums, rightWorstDeviations);
+                    if (comparison > 0) return 1;
+                    if (comparison < 0) layerBetter = true;
+                }
+                return layerBetter ? -1 : 0;
+            }
             bool anyBetter = false;
             for (int level = 0; level < RuleEngine.PriorityLevelCount; level++)
             {

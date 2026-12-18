@@ -281,6 +281,7 @@ internal static class Program
             Test("Hard层严格优先不受偏差容差抵消", HardPriorityCannotYieldToSoftTolerance),
             Test("规则无效原因与引擎口径一致", InvalidRuleReasonsMatchEngine),
             Test("三桌全排列补刀逐层不劣化且遵守硬允许域", PolishTriplePermutationImprovesAndRespectsHardDomain),
+            Test("逐层补刀模式按官方层比较容差判定不劣化", PolishLayerwiseAcceptanceUsesOfficialLayerCaliber),
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
@@ -1655,6 +1656,41 @@ internal static class Program
         var second = Run();
         Assert(first.Layout == second.Layout && first.BadDesks == second.BadDesks,
             "三桌全排列补刀结果不确定：" + first.Layout + " / " + second.Layout);
+    }
+
+    private static void PolishLayerwiseAcceptanceUsesOfficialLayerCaliber()
+    {
+        var solver = new SeatingSolver(new Classroom(1, 2), [], []);
+        MethodInfo method = typeof(SeatingSolver).GetMethod("CompareComponentwiseImprovement",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert(method != null, "找不到逐层补刀比较入口");
+        int Compare(int[] lv, double[] ls, double[] lw, int[] rv, double[] rs, double[] rw)
+        {
+            return (int)method.Invoke(solver, [lv, ls, lw, rv, rs, rw]);
+        }
+
+        int[] rightViolations = [0, 0, 0, 1];
+        double[] rightSums = [0, 0, 0.5, 0.6];
+        double[] rightWorst = [0, 0, 0.5, 0.6];
+        int[] leftViolations = [0, 0, 0, 1];
+        double[] leftSums = [0, 0, 0.5005, 0.55];
+        double[] leftWorst = [0, 0, 0.5005, 0.6];
+
+        Assert(Compare(leftViolations, leftSums, leftWorst, rightViolations, rightSums, rightWorst) == 1,
+            "严格逐项补刀不应接受容差内的同层劣化");
+        SetSolverField(solver, "_polishLayerwiseAcceptance", true);
+        Assert(Compare(leftViolations, leftSums, leftWorst, rightViolations, rightSums, rightWorst) == -1,
+            "逐层口径补刀应接受官方层比较不劣化的 Low 层改善");
+
+        double[] clearlyWorseMedium = [0, 0, 0.502, 0.55];
+        Assert(Compare(leftViolations, clearlyWorseMedium, leftWorst, rightViolations, rightSums, rightWorst) == 1,
+            "逐层口径补刀不应接受 Medium 偏差和超出容差的劣化");
+        double[] worseWorstMedium = [0, 0, 0.5005, 0.55];
+        double[] leftWorstWorse = [0, 0, 0.502, 0.6];
+        Assert(Compare(leftViolations, worseWorstMedium, leftWorstWorse, rightViolations, rightSums, rightWorst) == 1,
+            "逐层口径补刀在偏差和同分时不应接受 Medium 最坏偏差超出容差的劣化");
+        Assert(Compare(rightViolations, rightSums, rightWorst, rightViolations, rightSums, rightWorst) == 0,
+            "逐层口径补刀不应把完全同分布局视为改善");
     }
 
     private static void PreflightFixedClaimDedupe()
