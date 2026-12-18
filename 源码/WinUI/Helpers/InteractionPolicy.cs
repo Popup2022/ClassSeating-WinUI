@@ -33,5 +33,20 @@ namespace ClassSeating.WinUI.Helpers
             if (isDialogOpen) return true;
             return isPresentationMode && !isEscape;
         }
+
+        /// <summary>
+        /// 规则列表“按优先级/按名称”只是视图排序，底层顺序与显示顺序不一致；
+        /// 此时禁止上移/下移，避免点击后界面看似无变化或跨层级交换。
+        /// </summary>
+        public static bool CanMoveRuleUp(int index, bool sortedView)
+        {
+            return !sortedView && index > 0;
+        }
+
+        /// <summary>规则列表中下移可用性：仅在“按层级”视图且未处于末尾时可下移。</summary>
+        public static bool CanMoveRuleDown(int index, int totalCount, bool sortedView)
+        {
+            return !sortedView && index >= 0 && index < totalCount - 1;
+        }
     }
 }

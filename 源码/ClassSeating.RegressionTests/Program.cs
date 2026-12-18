@@ -298,7 +298,9 @@ internal static class Program
             Test("按区域选择器诊断不误报静态冲突", ByAreaDiagnosisAvoidsStaticConflict),
             Test("历史补偿与连续诊断停用座位口径一致", HistoryIssueDescriptionMatchesInactiveSeatSemantics),
             Test("无实际变化的撤销守卫判定", UndoNoOpGuards),
-            Test("求解期只读缓存与增量评价结果一致", SolverScopedCachesMatchUncachedEvaluation)
+            Test("求解期只读缓存与增量评价结果一致", SolverScopedCachesMatchUncachedEvaluation),
+            Test("规则预设与子预设目录参数方向一致", PresetSubPresetCatalogConsistency),
+            Test("旧seat规范化往返只读复核", LegacySeatRoundTripNormalizationStable)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -7284,6 +7286,17 @@ internal static class Program
             && !InteractionPolicy.ShouldSuppressGlobalShortcut(false, false, false)
             && !InteractionPolicy.ShouldSuppressGlobalShortcut(false, false, true),
             "全局快捷键拦截策略与演示模式/对话框状态不一致");
+
+        // 规则上移/下移：仅在“按层级”视图且未越界时可用，按优先级/名称视图只改显示顺序不得错位交换。
+        Assert(InteractionPolicy.CanMoveRuleUp(1, false)
+            && !InteractionPolicy.CanMoveRuleUp(0, false)
+            && !InteractionPolicy.CanMoveRuleUp(-1, false)
+            && !InteractionPolicy.CanMoveRuleUp(1, true)
+            && InteractionPolicy.CanMoveRuleDown(0, 2, false)
+            && !InteractionPolicy.CanMoveRuleDown(1, 2, false)
+            && !InteractionPolicy.CanMoveRuleDown(-1, 2, false)
+            && !InteractionPolicy.CanMoveRuleDown(0, 2, true),
+            "规则上移/下移可用性与排序视图/边界不一致");
     }
 
     private static void SolverEmptySeatScanAndActiveSeatCache()
@@ -8571,6 +8584,27 @@ internal static class Program
         Assert(cycleClones[0].ChildRuleIds.Contains(cycleClones[1].Id)
             && cycleClones[1].ChildRuleIds.Contains(cycleClones[0].Id),
             "循环子树副本引用映射不完整");
+
+        // 仅设置组合 RuleType 而 IsComposite=false 的对象，引擎/目录都按规则组处理，
+        // 深拷贝也必须连同子规则一起复制并重映射，不能只复制外壳。
+        Assert(RuleTree.IsCompositeRule(cycleA) && !RuleTree.IsCompositeRule(leaf) && !RuleTree.IsCompositeRule(null),
+            "RuleTree.IsCompositeRule 口径异常");
+        var typeOnlyRoot = new SeatingRule(RuleType.CompositeOr, "仅类型组合")
+        {
+            Id = "type-only-root", IsComposite = false, ChildRuleIds = ["type-only-child"]
+        };
+        var typeOnlyChild = new SeatingRule(RuleType.MustInSeatRange, "仅类型组合子规则")
+        {
+            Id = "type-only-child", Usage = RuleUsage.SubRuleOnly
+        };
+        Assert(RuleTree.IsCompositeRule(typeOnlyRoot), "仅类型为组合的规则未被识别为规则组");
+        List<SeatingRule> typeOnlyClones = RuleTree.CloneSubtree([typeOnlyRoot, typeOnlyChild], typeOnlyRoot);
+        Assert(typeOnlyClones.Count == 2
+            && typeOnlyClones[0].RuleType == RuleType.CompositeOr
+            && typeOnlyClones[0].ChildRuleIds.Count == 1
+            && typeOnlyClones[0].ChildRuleIds[0] == typeOnlyClones[1].Id
+            && typeOnlyClones[1].Usage == RuleUsage.SubRuleOnly,
+            "仅类型为组合的规则组深拷贝未包含/重映射子规则");
     }
 
     private static void SnapshotQueryFilterAndSort()
@@ -12500,6 +12534,281 @@ internal static class Program
         List<SeatingRule> duplicateInput = [preset.Rules[0], RuleTree.CloneRule(preset.Rules[0])];
         List<SeatingRule> deduped = RulePresetApplicator.Instantiate(duplicateInput, [], false, out int skipped4);
         Assert(deduped.Count == 1 && skipped4 == 1, "预设内部重复规则应去重");
+
+        // 追加判重与编辑器/预检/诊断口径一致：停用、仅子规则或被规则组引用的等价规则不算生效规则，
+        // 不应阻止预设补入一条启用且独立生效的等价规则。
+        List<SeatingRule> inactiveExisting = [];
+        for (int i = 0; i < preset.Rules.Count; i++)
+        {
+            SeatingRule copy = RuleTree.CloneRule(preset.Rules[i]);
+            copy.Id = "inactive-" + i;
+            inactiveExisting.Add(copy);
+        }
+        inactiveExisting[0].IsEnabled = false;
+        inactiveExisting[1].Usage = RuleUsage.SubRuleOnly;
+        inactiveExisting[2].Usage = RuleUsage.SubRuleOnly;
+        inactiveExisting[3].Usage = RuleUsage.SubRuleOnly;
+        var inactiveParent = new SeatingRule(RuleType.CompositeAnd, "引用第 3 条规则的停用组")
+        {
+            Id = "inactive-group",
+            IsComposite = true,
+            IsEnabled = false,
+            ChildRuleIds = [inactiveExisting[2].Id]
+        };
+        inactiveExisting.Add(inactiveParent);
+        List<SeatingRule> rescued = RulePresetApplicator.Instantiate(
+            preset.Rules, inactiveExisting, false, out int skippedRescued);
+        Assert(rescued.Count == originalCount && skippedRescued == 0,
+            "已停用/仅子规则/被组引用的等价规则不应阻止预设追加：新增 "
+            + rescued.Count + " 跳过 " + skippedRescued);
+        Assert(rescued.TrueForAll(r => r.IsEnabled && r.Usage == RuleUsage.Standalone),
+            "补入的预设规则应为启用且独立生效");
+        Assert(inactiveExisting[0].IsEnabled == false
+            && inactiveExisting[1].Usage == RuleUsage.SubRuleOnly
+            && inactiveExisting[2].Usage == RuleUsage.SubRuleOnly
+            && inactiveExisting[3].Usage == RuleUsage.SubRuleOnly
+            && inactiveParent.ChildRuleIds.Contains(inactiveExisting[2].Id),
+            "追加预设不应改动现有停用/子规则状态");
+
+        // 若已有启用且独立生效的等价顶层规则，则按原口径跳过该条并只补入其余规则。
+        SeatingRule activeExisting = RuleTree.CloneRule(preset.Rules[0]);
+        activeExisting.Id = "active-existing";
+        activeExisting.IsEnabled = true;
+        activeExisting.Usage = RuleUsage.Standalone;
+        inactiveExisting.Add(activeExisting);
+        List<SeatingRule> partial = RulePresetApplicator.Instantiate(
+            preset.Rules, inactiveExisting, false, out int skippedPartial);
+        Assert(partial.Count == originalCount - 1 && skippedPartial == 1,
+            "启用且独立生效的等价顶层规则应只跳过一条：新增 "
+            + partial.Count + " 跳过 " + skippedPartial);
+    }
+
+    private static void PresetSubPresetCatalogConsistency()
+    {
+        List<RulePreset> presets = RulePresets.All();
+        Assert(presets.Count >= 5, "内置规则预设不完整");
+        HashSet<string> globalSignatures = new(StringComparer.Ordinal);
+        foreach (RulePreset preset in presets)
+        {
+            Assert(!string.IsNullOrWhiteSpace(preset.Name) && !string.IsNullOrWhiteSpace(preset.Description),
+                "预设缺少名称或说明");
+            Assert(preset.Rules != null && preset.Rules.Count > 0, "预设缺少规则：" + preset.Name);
+            HashSet<string> localSignatures = new(StringComparer.Ordinal);
+            foreach (SeatingRule rule in preset.Rules)
+            {
+                Assert(rule != null && rule.IsEnabled,
+                    "预设规则应默认启用：" + preset.Name + " / " + rule?.Name);
+                Assert(!rule.TypeUnknown && !rule.HasInvalidStudentReferences
+                    && !rule.HasInvalidCompositeReferences,
+                    "预设规则不应带未知类型或失效引用标记：" + preset.Name + " / " + rule.Name);
+                Assert(!RuleCatalog.IsNegativeOnlyType(rule.RuleType),
+                    "预设应以正向动作 + 方向存储：" + preset.Name + " / " + rule.Name);
+                RuleTypeInfo info = RuleCatalog.Get(rule.RuleType);
+                Assert(info != null, "预设引用了目录外类型：" + preset.Name + " / " + rule.RuleType);
+                Assert(RuleInput.ValidateParams(rule, out string paramProblem),
+                    "预设规则参数未通过目录校验：" + preset.Name + " / " + rule.Name + " " + paramProblem);
+                Assert(RuleInput.ValidateSelector(rule, 20, null, out RuleInputIssue selectorIssue),
+                    "预设规则作用对象取值未通过校验：" + preset.Name + " / " + rule.Name
+                    + " " + selectorIssue.Message);
+                if (RuleCatalog.UsesSeatRange(rule.RuleType) || info.Subject == RuleSubjectKind.SeatRange)
+                {
+                    Assert(RuleInput.ValidateSeatRange(rule.SeatRange, rule.SeatRangeValue, 20, 20,
+                            out string rangeProblem),
+                        "预设规则默认座位范围无效：" + preset.Name + " / " + rule.Name + " " + rangeProblem);
+                }
+                RuleTypeInfo effective = RuleCatalog.Get(rule.GetEffectiveType());
+                if (effective != null)
+                {
+                    foreach (RuleParamSpec spec in effective.Params)
+                        Assert(rule.HasParam(spec.Key),
+                            "预设规则缺少目录参数 " + spec.Key + "：" + preset.Name + " / " + rule.Name);
+                }
+                string signature = rule.GetSemanticSignature();
+                Assert(localSignatures.Add(signature),
+                    "同一预设内出现等价/重复规则：" + preset.Name + " / " + rule.Name);
+                Assert(globalSignatures.Add(signature),
+                    "不同预设间出现等价规则：" + preset.Name + " / " + rule.Name);
+            }
+        }
+
+        RulePreset vision = presets.Find(p => p.Name == "视力保护");
+        SeatingRule visionFront = vision?.Rules.Find(r => r.RuleType == RuleType.MustInSeatRange);
+        Assert(visionFront != null && visionFront.Polarity == RulePolarity.Positive
+            && visionFront.StudentSelector == StudentSelectorType.ByVisionRange
+            && visionFront.StudentSelectorValue == "3.0-4.7"
+            && visionFront.SeatRange == SeatRangeType.FrontRows && visionFront.SeatRangeValue == "2",
+            "视力保护预设的方向、选择器或默认座位范围与目录口径不一致");
+        RulePreset discipline = presets.Find(p => p.Name == "纪律优先");
+        SeatingRule consecutive = discipline?.Rules.Find(r => r.RuleType == RuleType.NotConsecutiveInSeatRange);
+        Assert(consecutive != null && consecutive.Polarity == RulePolarity.Positive
+            && consecutive.SeatRange == SeatRangeType.BackRows && consecutive.SeatRangeValue == "1"
+            && consecutive.GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2,
+            "纪律优先预设的约束方向/座位范围/连续次数与目录口径不一致");
+
+        HashSet<RuleType> selectableTypes = new(RuleCatalog.ByCategory(null).Select(info => info.Type));
+        HashSet<string> subIds = new(StringComparer.Ordinal);
+        foreach (RuleSubPreset preset in RuleSubPresetCatalog.All)
+        {
+            Assert(subIds.Add(preset.Id), "规则子预设 Id 重复：" + preset.Id);
+            Assert(selectableTypes.Contains(preset.ParentType),
+                "子预设应挂在可选通用动作下：" + preset.Id);
+            Assert(!RuleTree.IsCompositeType(preset.ParentType),
+                "子预设不应挂在规则组下：" + preset.Id);
+            Assert(!RuleCatalog.IsNegativeOnlyType(preset.TargetType),
+                "子预设目标不能是隐藏的反向别名：" + preset.Id);
+            if (RuleCatalog.IsLegacySpecialType(preset.TargetType))
+            {
+                Assert(preset.ParentType == RuleType.NotConsecutiveInSeatRange
+                    && (preset.TargetType == RuleType.SameEdgeAsPrev
+                        || preset.TargetType == RuleType.SameCornerAsPrev),
+                    "历史边角子预设挂载位置异常：" + preset.Id);
+            }
+            else
+            {
+                Assert(selectableTypes.Contains(preset.TargetType),
+                    "子预设目标动作不在可选动作列表中：" + preset.Id);
+            }
+            Assert(preset.ChangesRuleType == (preset.TargetType != preset.ParentType),
+                "子预设 ChangesRuleType 与目标动作不一致：" + preset.Id);
+            Assert(RuleSubPresetCatalog.ForType(preset.ParentType).Contains(preset),
+                "ForType 未返回对应子预设：" + preset.Id);
+
+            SeatingRule built = preset.CreateRule();
+            Assert(built.IsEnabled && built.RuleType == preset.TargetType
+                && built.Polarity == preset.Polarity,
+                "子预设生成规则动作/方向/启用状态错误：" + preset.Id);
+            bool builtParamsValid = RuleInput.ValidateParams(built, out string builtParamProblem);
+            Assert(!built.TypeUnknown && builtParamsValid,
+                "子预设生成规则参数校验失败：" + preset.Id + " " + builtParamProblem);
+            Assert(RuleInput.ValidateSelector(built, 20, null, out RuleInputIssue builtSelectorIssue),
+                "子预设生成规则作用对象无效：" + preset.Id + " " + builtSelectorIssue.Message);
+            RuleTypeInfo targetInfo = RuleCatalog.Get(preset.TargetType);
+            Assert(targetInfo != null, "子预设目标类型缺失目录条目：" + preset.Id);
+            if (RuleCatalog.UsesSeatRange(preset.TargetType)
+                || targetInfo.Subject == RuleSubjectKind.SeatRange)
+            {
+                Assert(RuleInput.ValidateSeatRange(built.SeatRange, built.SeatRangeValue, 20, 20,
+                        out string builtRangeProblem),
+                    "子预设生成规则座位范围无效：" + preset.Id + " " + builtRangeProblem);
+            }
+            foreach (KeyValuePair<string, string> kv in preset.Parameters)
+            {
+                Assert(built.GetParamString(kv.Key, "") == kv.Value,
+                    "子预设参数未写入：" + preset.Id + " " + kv.Key);
+            }
+            if (preset.SeatRange.HasValue)
+            {
+                Assert(built.SeatRange == preset.SeatRange.Value
+                    && built.SeatRangeValue == preset.SeatRangeValue,
+                    "子预设座位范围未写入：" + preset.Id);
+            }
+            bool expectNegative = preset.Id.StartsWith("not-", StringComparison.Ordinal)
+                || preset.Id == "continuous-edges" || preset.Id == "continuous-corners"
+                || preset.Id == "distance-at-least" || preset.Id == "distance-at-most";
+            Assert(built.IsNegativeDirection == expectNegative,
+                "子预设约束方向与名称/目录口径不一致：" + preset.Id);
+
+            var draft = new SeatingRule(RuleType.MustInSeatRange, "草稿规则")
+            {
+                Id = "draft-id",
+                Priority = RulePriority.Hard,
+                Description = "保留说明",
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["s1"]
+            };
+            preset.Apply(draft);
+            Assert(draft.Id == "draft-id" && draft.Name == "草稿规则"
+                && draft.Priority == RulePriority.Hard && draft.Description == "保留说明"
+                && draft.StudentSelector == StudentSelectorType.Individual
+                && draft.StudentIds.Count == 1 && draft.StudentIds[0] == "s1"
+                && draft.RuleType == preset.TargetType && draft.Polarity == preset.Polarity,
+                "子预设应用到草稿丢失既有字段或动作/方向错误：" + preset.Id);
+            foreach (KeyValuePair<string, string> kv in preset.Parameters)
+            {
+                Assert(draft.GetParamString(kv.Key, "") == kv.Value,
+                    "子预设应用到草稿未写入参数：" + preset.Id + " " + kv.Key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 只读复核旧 .seat 的类型/参数/动作兼容：加载规范化后保存再加载，
+    /// 已知规则语义签名与字段保持等价，未知规则原始类型、参数与说明不丢失。
+    /// </summary>
+    private static void LegacySeatRoundTripNormalizationStable()
+    {
+        string path = TempFile("legacy-normalize-audit.seat");
+        WriteLegacyRuleFile(path,
+            "Rule=Id=alias-dist|Type=DistanceAtLeast|Name=旧距离至少|Priority=High|Selector=Individual|Students=a,b|Params=Distance=2|Description=保持说明",
+            "Rule=Id=front|Type=MustBeFrontRow|Name=旧前排|Selector=Individual|Students=a|Numeric=2|Params=|Description=",
+            "Rule=Id=consec|Type=NotBackRowConsecutive|Name=旧连续|Selector=Individual|Students=a|Params=Count=2|Description=",
+            "Rule=Id=desk37|Type=37|Name=旧同桌|Selector=Individual|Students=a,b|Params=|Description=",
+            "Rule=Id=edge|Type=NotSameEdgeAsPrev|Name=旧边|Selector=Individual|Students=a|HistoryCount=2|HistoryAll=0|Params=Edges=四条边|Description=",
+            "Rule=Id=future|Type=FutureRuleX|Name=未来规则|Priority=High|Selector=All|Params=FutureParam=保留|Description=未来说明");
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Rules.Count == 6, "旧规则加载数量异常：" + loaded.Rules.Count);
+        Dictionary<string, SeatingRule> byId = loaded.Rules.ToDictionary(rule => rule.Id);
+        Assert(byId["alias-dist"].RuleType == RuleType.DistanceLessThan
+            && byId["alias-dist"].Polarity == RulePolarity.Negative
+            && byId["alias-dist"].GetParamInt(SeatingRule.ParamKeys.Distance, 0) == 2
+            && byId["alias-dist"].Description == "保持说明"
+            && byId["alias-dist"].Priority == RulePriority.High,
+            "旧距离至少别名未规范或丢失字段");
+        Assert(byId["front"].RuleType == RuleType.MustInSeatRange
+            && byId["front"].Polarity == RulePolarity.Positive
+            && byId["front"].SeatRange == SeatRangeType.FrontRows
+            && byId["front"].SeatRangeValue == "2"
+            && !byId["front"].HasParam(SeatingRule.ParamKeys.N),
+            "旧前后排特例未折叠为座位范围或残留 N");
+        Assert(byId["consec"].RuleType == RuleType.NotConsecutiveInSeatRange
+            && byId["consec"].Polarity == RulePolarity.Positive
+            && byId["consec"].SeatRange == SeatRangeType.BackRows
+            && byId["consec"].SeatRangeValue == "1"
+            && byId["consec"].GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2
+            && !byId["consec"].HasParam(SeatingRule.ParamKeys.N),
+            "旧连续后排规则未规范为通用座位范围连续规则");
+        Assert(byId["desk37"].RuleType == RuleType.DeskmatePair && !byId["desk37"].TypeUnknown,
+            "旧同桌枚举 37 未迁移");
+        Assert(byId["edge"].RuleType == RuleType.SameEdgeAsPrev
+            && byId["edge"].Polarity == RulePolarity.Negative
+            && byId["edge"].GetParamString(SeatingRule.ParamKeys.Edges, "") == "四条边"
+            && byId["edge"].GetParamInt(SeatingRule.ParamKeys.Count, 0) == 2
+            && !byId["edge"].GetParamBool(SeatingRule.ParamKeys.All, true),
+            "旧边角反向别名/参数未规范保留");
+        SeatingRule future = byId["future"];
+        Assert(future.TypeUnknown && future.OriginalTypeName == "FutureRuleX"
+            && future.Priority == RulePriority.High
+            && future.Description == "未来说明"
+            && future.GetParamString("FutureParam", "") == "保留",
+            "未知规则类型/原始参数/说明加载后丢失");
+
+        Dictionary<string, string> signaturesBefore = loaded.Rules.ToDictionary(
+            rule => rule.Id, rule => rule.GetSemanticSignature());
+        string roundTrip = TempFile("legacy-normalize-audit-roundtrip.seat");
+        ClassFileService.Save(loaded, roundTrip);
+        string savedText = File.ReadAllText(roundTrip);
+        Assert(!savedText.Contains("Type=DistanceAtLeast")
+            && !savedText.Contains("Type=MustBeFrontRow")
+            && !savedText.Contains("Type=NotBackRowConsecutive")
+            && !savedText.Contains("Type=NotSameEdgeAsPrev")
+            && !savedText.Contains("Type=37")
+            && savedText.Contains("Type=FutureRuleX")
+            && savedText.Contains("FutureParam=保留"),
+            "规范化保存仍写回旧类型/枚举，或未知规则信息丢失");
+        ClassGroup reloaded = ClassFileService.Load(roundTrip);
+        Assert(reloaded.Rules.Count == loaded.Rules.Count, "旧规则保存/重载数量变化");
+        foreach (SeatingRule rule in reloaded.Rules)
+        {
+            Assert(signaturesBefore.TryGetValue(rule.Id, out string before)
+                && before == rule.GetSemanticSignature(),
+                "旧规则规范化保存/重载后语义签名变化：" + rule.Id);
+            Assert(rule.Priority == byId[rule.Id].Priority && rule.IsEnabled == byId[rule.Id].IsEnabled,
+                "旧规则规范化保存/重载后优先级或启用状态变化：" + rule.Id);
+        }
+        Assert(reloaded.Rules.Find(rule => rule.Id == "future").OriginalTypeName == "FutureRuleX"
+            && reloaded.Rules.Find(rule => rule.Id == "future").Description == "未来说明"
+            && reloaded.Rules.Find(rule => rule.Id == "future").GetParamString("FutureParam", "") == "保留",
+            "未知规则规范化保存/重载后丢失原始类型、说明或参数");
     }
 
     private static void SmallExhaustiveSolverSemanticsMatrix()

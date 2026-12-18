@@ -23,6 +23,15 @@ namespace ClassSeating.Models
         }
 
         /// <summary>
+        /// 是否按规则组处理：兼容仅设置了组合类型而未同步 IsComposite 标志的旧/手工构造对象，
+        /// 与引擎、诊断、剪贴板导入的判断口径保持一致。
+        /// </summary>
+        public static bool IsCompositeRule(SeatingRule rule)
+        {
+            return rule != null && (rule.IsComposite || IsCompositeType(rule.RuleType));
+        }
+
+        /// <summary>
         /// 组合类型 -> 组合运算符
         /// </summary>
         public static CompositeOperator OperatorOf(RuleType type)
@@ -195,7 +204,7 @@ namespace ClassSeating.Models
                 copy.Id = Guid.NewGuid().ToString("N");
                 if (sourceId.Length > 0) idMap[sourceId] = copy;
                 pairs.Add(new KeyValuePair<SeatingRule, SeatingRule>(src, copy));
-                if (!src.IsComposite || src.ChildRuleIds == null) return;
+                if (!IsCompositeRule(src) || src.ChildRuleIds == null) return;
                 foreach (string childId in src.ChildRuleIds)
                 {
                     if (string.IsNullOrEmpty(childId)) continue;
@@ -211,7 +220,7 @@ namespace ClassSeating.Models
             {
                 SeatingRule src = pair.Key;
                 SeatingRule copy = pair.Value;
-                if (src.IsComposite && src.ChildRuleIds != null)
+                if (IsCompositeRule(src) && src.ChildRuleIds != null)
                 {
                     List<string> mapped = [];
                     foreach (string childId in src.ChildRuleIds)

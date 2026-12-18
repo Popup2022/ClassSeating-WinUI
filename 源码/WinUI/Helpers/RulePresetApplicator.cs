@@ -20,7 +20,7 @@ namespace ClassSeating.WinUI.Helpers
             if (!replaceExisting && existingRules != null)
             {
                 foreach (SeatingRule rule in existingRules)
-                    if (rule != null) existingSignatures.Add(Signature(rule));
+                    if (IsActiveStandalone(rule, existingRules)) existingSignatures.Add(Signature(rule));
             }
             HashSet<string> seenInPreset = new(StringComparer.Ordinal);
             foreach (SeatingRule source in presetRules)
@@ -52,6 +52,29 @@ namespace ClassSeating.WinUI.Helpers
         public static string Signature(SeatingRule rule)
         {
             return rule == null ? "" : rule.GetSemanticSignature();
+        }
+
+        /// <summary>
+        /// 追加预设时的“已存在”口径与编辑器保存判重/预检/诊断保持一致：
+        /// 只有当前已启用、非组合、非“仅子规则”且没有被任何规则组引用的顶层规则才算生效规则；
+        /// 停用规则、子规则或失效类型不应阻止预设补入一条可用的等价规则。
+        /// </summary>
+        private static bool IsActiveStandalone(SeatingRule rule, List<SeatingRule> rules)
+        {
+            if (rule == null || !rule.IsEnabled || rule.TypeUnknown || string.IsNullOrEmpty(rule.Id))
+                return false;
+            if (RuleTree.IsCompositeRule(rule)) return false;
+            if (rule.Usage == RuleUsage.SubRuleOnly) return false;
+            if (rules != null)
+            {
+                foreach (SeatingRule candidate in rules)
+                {
+                    if (candidate == null || ReferenceEquals(candidate, rule)) continue;
+                    if (!RuleTree.IsCompositeRule(candidate) || candidate.ChildRuleIds == null) continue;
+                    if (candidate.ChildRuleIds.Contains(rule.Id)) return false;
+                }
+            }
+            return true;
         }
     }
 }
