@@ -232,6 +232,8 @@ internal static class Program
             Test("多人桌性别平衡按整桌轮换", MultiDeskGenderBalanceWithinRows),
             Test("LNS重建死路通过轻量换位回溯修复", LnsDeadEndUsesRelocationBacktracking),
             Test("固定基准跨种子确定且LNS回溯生效", FixedBenchmarkDeterministic),
+            Test("确定性LNS低层主要违规邻域改善残余", DeterministicLnsLowMajorOffenderNeighborhood),
+            Test("确定性LNS空座充足时聚焦低层最大偏差规则", DeterministicLnsLowFocusWithAmpleEmptySeats),
             Test("撤销保存点只认当前保存令牌", UndoSavePointTracksLatestSave),
             Test("撤销历史跨标签导出恢复保持栈顺序", UndoHistoryTransferPreservesStackOrder),
             Test("隐藏页面刷新门闩延迟到激活合并刷新", DeferredRefreshGateSkipsHiddenUntilActivated),
@@ -10148,6 +10150,58 @@ internal static class Program
         Assert((int)GetSolverField(solver, "_lnsRebuildCompleted") == 1,
             "轻量回溯修复后重建仍被计为未完成");
         AssertLayout(room, ["a", "b", "c"]);
+    }
+
+    private static SeatingResult SolveDiagnosticScenario(SeatingQualityDiagnostics.Scenario sc)
+    {
+        var solver = new SeatingSolver(sc.Room, sc.Students, sc.Rules)
+        {
+            Strength = sc.Strength,
+            MaxSeconds = sc.MaxSeconds,
+            Seed = SeatingQualityDiagnostics.FixedSeed,
+            SearchRandomness = sc.Randomness,
+            UseGeneticAlgorithm = sc.Ga,
+            UseParetoPopulation = false
+        };
+        if (sc.History.Count > 0) solver.SetHistorySnapshots(sc.History);
+        return solver.Solve();
+    }
+
+    private static void DeterministicLnsLowMajorOffenderNeighborhood()
+    {
+        var sc = SeatingQualityDiagnostics.BuildS3();
+        SeatingResult result = SolveDiagnosticScenario(sc);
+        Assert(result.IsSuccess && result.HardConstraintsSatisfied == result.HardConstraintsTotal,
+            "S3 诊断场景应满足全部硬约束");
+        Assert(result.BestObjective[RulePriority.Medium].UnmetCount == 3
+            && result.BestObjective[RulePriority.Medium].DeviationSum <= 0.3207
+            && result.BestObjective[RulePriority.Medium].WorstDeviation <= 0.25 + 1e-9,
+            "S3 确定性 Low 重大违规邻域收尾未按预期降低 Medium 偏差");
+        Assert(result.BestObjective[RulePriority.Low].UnmetCount == 2,
+            "S3 低优先级违规规则数偏离预期");
+        Assert(SeatingQualityDiagnostics.LayoutHash(sc.Room) == "7861676116A3D8E1",
+            "S3 诊断指纹漂移：" + SeatingQualityDiagnostics.LayoutHash(sc.Room));
+        Assert(result.Evaluations == 33174,
+            "S3 评估次数偏离锁定值：" + result.Evaluations);
+    }
+
+    private static void DeterministicLnsLowFocusWithAmpleEmptySeats()
+    {
+        var sc = SeatingQualityDiagnostics.BuildS5();
+        SeatingResult result = SolveDiagnosticScenario(sc);
+        Assert(result.IsSuccess && result.HardConstraintsSatisfied == result.HardConstraintsTotal,
+            "S5 诊断场景应满足全部硬约束");
+        Assert(result.BestObjective[RulePriority.Medium].UnmetCount == 4
+            && result.BestObjective[RulePriority.Medium].DeviationSum <= 0.1368
+            && result.BestObjective[RulePriority.Medium].WorstDeviation <= 0.0439 + 1e-9,
+            "S5 低层规则聚焦未按预期降低 Medium 偏差");
+        Assert(result.BestObjective[RulePriority.Low].UnmetCount == 1
+            && result.BestObjective[RulePriority.Low].DeviationSum <= 0.4643 + 1e-9,
+            "S5 低层规则聚焦未按预期降低 Low 偏差");
+        Assert(SeatingQualityDiagnostics.LayoutHash(sc.Room) == "A7C6EE83398C995F",
+            "S5 诊断指纹漂移：" + SeatingQualityDiagnostics.LayoutHash(sc.Room));
+        Assert(result.Evaluations == 36990,
+            "S5 评估次数偏离锁定值：" + result.Evaluations);
     }
 
     private static void FixedBenchmarkDeterministic()

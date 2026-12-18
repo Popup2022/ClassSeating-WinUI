@@ -10,7 +10,7 @@ using ClassSeating.Services;
 
 internal static class SeatingQualityDiagnostics
 {
-    private const int FixedSeed = 20261215;
+    internal const int FixedSeed = 20261215;
 
     public static int Run()
     {
@@ -27,7 +27,7 @@ internal static class SeatingQualityDiagnostics
         return 0;
     }
 
-    private sealed class Scenario
+    internal sealed class Scenario
     {
         public Classroom Room;
         public List<Student> Students;
@@ -82,7 +82,7 @@ internal static class SeatingQualityDiagnostics
         }
     }
 
-    private static string LayoutHash(Classroom room)
+    internal static string LayoutHash(Classroom room)
     {
         StringBuilder b = new();
         for (int r = 0; r < room.Rows; r++)
@@ -244,7 +244,7 @@ internal static class SeatingQualityDiagnostics
         return sc;
     }
 
-    private static Scenario BuildS3()
+    internal static Scenario BuildS3()
     {
         var sc = NewScenario(8, 6, 45, 2, 4);
         GroupRange(sc, "一组左区", "第1组", SeatRangeType.LeftColumns, "3", RulePriority.Hard);
@@ -290,7 +290,7 @@ internal static class SeatingQualityDiagnostics
         return sc;
     }
 
-    private static Scenario BuildS5()
+    internal static Scenario BuildS5()
     {
         var sc = NewScenario(8, 8, 60, 2, 4);
         GroupRange(sc, "一组左区", "第1组", SeatRangeType.LeftColumns, "2", RulePriority.Hard);

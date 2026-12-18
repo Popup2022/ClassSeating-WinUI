@@ -146,6 +146,9 @@ namespace ClassSeating.Services
         private const int GaMaximumSliceMs = 750;
         private const double LnsBudgetRatio = 0.20;
         private const int LnsLevelRoundAttempts = 8;
+        // 确定性 LNS 的 Low 层聚焦阈值：主要规则偏差达到 50% 且空座充足时集中突破。
+        private const double LnsMajorRuleDeviation = 0.5;
+        private const int LnsLowFocusMinimumEmptySeats = 4;
         private const int PolishCycleEvaluationCap = 3000;
         private const int PolishChainEvaluationCap = 6000;
         private const int PolishTripleEvaluationCap = 8000;
@@ -1759,6 +1762,19 @@ namespace ClassSeating.Services
             return changed;
         }
 
+        /// <summary>读取指定违规规则的当前偏差（满足时返回 0），复用规则评价缓存。</summary>
+        private double GetRuleDeviation(string ruleId)
+        {
+            if (string.IsNullOrEmpty(ruleId)) return 0;
+            foreach (SeatingRule rule in _rules)
+            {
+                if (rule == null || rule.Id != ruleId) continue;
+                RuleAnalysis analysis = _ruleEngine.AnalyzeRuleUsingCache(rule);
+                return analysis.IsSatisfied ? 0 : analysis.Deviation;
+            }
+            return 0;
+        }
+
         private bool HasActiveDeskmateGradeBalanceRule()
         {
             foreach (SeatingRule rule in _rules)
@@ -2651,9 +2667,34 @@ namespace ClassSeating.Services
                     Array.Copy(_bestWorstDeviations, _curWorstDeviations, RuleEngine.PriorityLevelCount);
                 }
                 List<string> targetRules = _ruleEngine.GetViolatedRuleIds(_lnsTargetLevel);
-                _lnsTargetRuleId = targetRules.Count == 0
-                    ? ""
-                    : targetRules[(attempts - 1) % targetRules.Count];
+                if (targetRules.Count == 0)
+                {
+                    _lnsTargetRuleId = "";
+                }
+                else
+                {
+                    string roundRobinId = targetRules[(attempts - 1) % targetRules.Count];
+                    _lnsTargetRuleId = roundRobinId;
+                    // 确定性模式下空座充足且 Low 层同时存在多条违规规则时，
+                    // 若某条规则偏差已达到 50%，优先聚焦偏差最大者而不是轮转，集中预算突破主要残余。
+                    if (SearchRandomness <= 0 && targetRules.Count > 1
+                        && _lnsTargetLevel == RuleEngine.PriorityLevelCount - 1
+                        && GetActiveSeatsCached().Count - _students.Count >= LnsLowFocusMinimumEmptySeats)
+                    {
+                        double largestDeviation = 0;
+                        foreach (string ruleId in targetRules)
+                        {
+                            double deviation = GetRuleDeviation(ruleId);
+                            if (deviation > largestDeviation + 1e-12)
+                            {
+                                largestDeviation = deviation;
+                                _lnsTargetRuleId = ruleId;
+                            }
+                        }
+                        if (largestDeviation < LnsMajorRuleDeviation)
+                            _lnsTargetRuleId = roundRobinId;
+                    }
+                }
                 if (!string.IsNullOrEmpty(_lnsTargetRuleId))
                     _lnsTargetedRuleIds.Add(_lnsTargetRuleId);
                 bool improved = false;
@@ -2762,6 +2803,15 @@ namespace ClassSeating.Services
                     return comparison != 0 ? comparison : SeatKey(a).CompareTo(SeatKey(b));
                 });
                 foreach (Seat seat in cluster) Add(seat);
+            }
+            else if (SearchRandomness <= 0 && _lnsTargetLevel == RuleEngine.PriorityLevelCount - 1
+                && offenders.Count > 0 && GetActiveSeatsCached().Count > _students.Count
+                && GetRuleDeviation(_lnsTargetRuleId) >= LnsMajorRuleDeviation)
+            {
+                // 确定性模式 Low 层主要规则偏差≥50% 且存在空座时，破坏邻域优先选取该规则的违规座位，
+                // 而不是退化为按座位顺序前缀取样，便于覆盖分散的违规同桌/小组。
+                foreach (Seat seat in movable)
+                    if (offenders.Contains(SeatKey(seat))) Add(seat);
             }
             else
             {
