@@ -109,6 +109,7 @@ namespace ClassSeating.WinUI
         private string _autoSaveTabId;
         private bool _tabsInitialized;
         private string _startupFilePath;
+        private string _pendingConfigLoadWarning;
         private static readonly string TabRecoveryDirectory = Path.Combine(
             Path.GetDirectoryName(AppSettings.GetDefaultConfigPath()) ?? Path.GetTempPath(), "tabs");
         private static readonly string SessionStatePath = Path.Combine(
@@ -126,8 +127,9 @@ namespace ClassSeating.WinUI
             AppSettings settings = AppSettings.Load(AppSettings.GetDefaultConfigPath());
             if (settings.LoadFailed)
             {
-                ShowStartupInfo("配置文件读取失败（" + (settings.LoadError ?? "未知原因")
-                    + "），本次使用默认设置；下次保存配置前会自动备份原文件。");
+                // 延后到启动恢复提示都生成后再追加显示，避免被后续提示覆盖。
+                _pendingConfigLoadWarning = "配置文件读取失败（" + (settings.LoadError ?? "未知原因")
+                    + "），本次使用默认设置；下次保存配置前会自动备份原文件。";
             }
             string dataMigrationNotice = MigrateLegacyDataIfNeeded(settings);
             CleanupOrphanedTempFiles(settings);
@@ -156,6 +158,12 @@ namespace ClassSeating.WinUI
             AddInitialTab();
             ShowLoadWarningsForCurrent();
             ShowDataMigrationNotice(dataMigrationNotice);
+            if (!string.IsNullOrEmpty(_pendingConfigLoadWarning))
+            {
+                AppendStartupInfo(_pendingConfigLoadWarning);
+                _pendingConfigLoadWarning = null;
+            }
+            ShowConfigSaveWarningIfAny();
 
             AddKeyboardAccelerators();
             this.Closed += MainWindow_Closed;
@@ -188,6 +196,19 @@ namespace ClassSeating.WinUI
                 }
                 AutoSaveProvenance.CleanupOrphanedTempFiles(Path.GetDirectoryName(SessionStatePath),
                     Path.GetFileName(SessionStatePath), IsProcessAlive);
+                string configPath = AppSettings.GetDefaultConfigPath();
+                string configDir = Path.GetDirectoryName(configPath);
+                if (!string.IsNullOrEmpty(configDir))
+                {
+                    AutoSaveProvenance.CleanupOrphanedTempFiles(configDir,
+                        Path.GetFileName(configPath), IsProcessAlive);
+                    AutoSaveProvenance.CleanupOrphanedTempFiles(configDir,
+                        Path.GetFileName(CrashGuard.LockPath), IsProcessAlive);
+                    AutoSaveProvenance.CleanupOrphanedTempFilesByPrefix(configDir,
+                        "activation-", IsProcessAlive);
+                }
+                AutoSaveProvenance.CleanupOrphanedTempFilesByPrefix(TabRecoveryDirectory,
+                    "tab-", IsProcessAlive);
             }
             catch (Exception ex)
             {
@@ -981,6 +1002,17 @@ namespace ClassSeating.WinUI
             }
         }
 
+        private void AppendStartupInfo(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return;
+            if (StartupInfo.IsOpen && !string.IsNullOrEmpty(StartupInfo.Message))
+            {
+                StartupInfo.Message = StartupInfo.Message + "\n\n" + message;
+                return;
+            }
+            ShowStartupInfo(message);
+        }
+
         private void ShowLoadWarningsForCurrent()
         {
             ClassGroup cls = _state?.Class;
@@ -991,8 +1023,16 @@ namespace ClassSeating.WinUI
             for (int i = 0; i < shown; i++)
                 sb.Append("\n· ").Append(cls.LoadWarnings[i]);
             if (cls.LoadWarnings.Count > shown)
-                sb.Append("\n…其余 ").Append(cls.LoadWarnings.Count - shown).Append(" 条已忽略。");
-            ShowStartupInfo(sb.ToString());
+                sb.Append("\n…其余 ").Append(cls.LoadWarnings.Count - shown).Append(" 条未展开。");
+            AppendStartupInfo(sb.ToString());
+        }
+
+        /// <summary>若最近一次配置/最近打开列表写入失败，向用户显示一次明确提示。</summary>
+        private void ShowConfigSaveWarningIfAny(string messagePrefix = "配置文件写入失败（最近打开列表或应用设置可能未保存）：")
+        {
+            string error = _state?.ConsumeConfigSaveError();
+            if (string.IsNullOrEmpty(error)) return;
+            AppendStartupInfo(messagePrefix + error);
         }
 
         private void ShowStartupInfo(string message)
@@ -1086,6 +1126,7 @@ namespace ClassSeating.WinUI
                 _state.RaiseStatus("已打开：" + fullPath);
                 StartupInfo.IsOpen = false;
                 ShowLoadWarningsForCurrent();
+                ShowConfigSaveWarningIfAny();
                 return true;
             }
             catch (Exception ex)
@@ -1353,13 +1394,25 @@ namespace ClassSeating.WinUI
                 AtomicFile.WriteAllText(path,
                     SeatingPrintableHtml.Build(room, _state.Class.Name, studentCount, ruleCount, DateTime.Now),
                     new UTF8Encoding(true), createBackup: false);
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("ExportPrintableHtml.Write", ex.ToString());
+                ShowStartupInfo("生成座位表失败：" + UserErrorText.Describe(ex, "生成座位表", path));
+                return;
+            }
+            try
+            {
                 Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
                 _state.RaiseStatus("已生成可打印座位表：" + path);
             }
             catch (Exception ex)
             {
-                CrashLog.Note("ExportPrintableHtml", ex.ToString());
-                ShowStartupInfo("生成座位表失败：" + UserErrorText.Describe(ex, "生成座位表", path));
+                // 文件已成功写入，打开浏览器失败不能再误报为生成失败。
+                CrashLog.Note("ExportPrintableHtml.Open", ex.ToString());
+                _state.RaiseStatus("已生成可打印座位表，但无法自动打开：" + path);
+                ShowStartupInfo("已生成可打印座位表：\n" + path
+                    + "\n但无法自动用浏览器打开，请手动打开该文件。");
             }
         }
 
@@ -1541,9 +1594,12 @@ namespace ClassSeating.WinUI
                 UpdateStatus();
                 if (!sessionSaved)
                 {
-                    ShowStartupInfo("班级文件已保存，但标签会话写入失败。请检查数据目录写入权限。");
+                    string configError = _state.ConsumeConfigSaveError();
+                    ShowStartupInfo("班级文件已保存，但标签会话写入失败。请检查数据目录写入权限。"
+                        + (string.IsNullOrEmpty(configError) ? "" : "\n配置文件也写入失败：" + configError));
                     return false;
                 }
+                ShowConfigSaveWarningIfAny("班级文件已保存，但配置文件写入失败：");
                 return true;
             }
             catch (Exception ex)
@@ -2508,6 +2564,7 @@ namespace ClassSeating.WinUI
             UpdateTabHeaders();
             UpdateStatus();
             SaveSessionState();
+            ShowConfigSaveWarningIfAny();
             return true;
         }
 
@@ -2611,6 +2668,7 @@ namespace ClassSeating.WinUI
             }
             if (previous != null) previous.UndoHistory = previousHistory;
             SaveSessionState();
+            ShowConfigSaveWarningIfAny();
             return true;
         }
 
@@ -2752,6 +2810,7 @@ namespace ClassSeating.WinUI
                     return false;
                 }
                 tab.IsDirty = false;
+                ShowConfigSaveWarningIfAny("班级文件已保存，但配置文件写入失败：");
                 if (tab.HasRecovery)
                 {
                     TryDeleteRecovery(tab);
@@ -2931,6 +2990,7 @@ namespace ClassSeating.WinUI
                     if (_pages.TryGetValue("students", out FrameworkElement studentPage) && studentPage is StudentsPage students)
                         students.ResetViewState();
                     DocTabs.SelectedItem = fallback.Item;
+                    ShowConfigSaveWarningIfAny();
                 }
             }
             else
@@ -3363,6 +3423,7 @@ namespace ClassSeating.WinUI
                 UpdateStatus();
                 SaveSessionState();
                 _state.RaiseStatus("已复制到新标签页：" + newTab.DisplayName);
+                ShowConfigSaveWarningIfAny();
             }
             catch (Exception ex)
             {

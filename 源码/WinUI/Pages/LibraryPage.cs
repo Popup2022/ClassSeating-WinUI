@@ -418,8 +418,10 @@ namespace ClassSeating.WinUI.Pages
 
             try
             {
+                List<string> scanWarnings = [];
                 List<LibraryItem> items = await Task.Run(
-                    () => ClassLibraryService.BuildItems(favorites, recents, folders, search, cts.Token));
+                    () => ClassLibraryService.BuildItems(favorites, recents, folders, search, cts.Token,
+                        scanWarnings));
                 if (cts.IsCancellationRequested || generation != _refreshGeneration) return;
                 string currentSearch = _searchBox.Text ?? "";
                 if (LibraryFocusPolicy.ShouldRescheduleStaleSearch(true, search, currentSearch))
@@ -432,8 +434,14 @@ namespace ClassSeating.WinUI.Pages
                 }
                 _items = items;
                 string countPrefix = string.IsNullOrWhiteSpace(search) ? "共 " : "匹配 ";
+                string warningText = scanWarnings.Count == 0 ? ""
+                    : "；另有 " + scanWarnings.Count + " 个目录未能扫描：" + scanWarnings[0]
+                        + (scanWarnings.Count > 1 ? " 等" : "");
                 _lblHint.Text = countPrefix + _items.Count + " 个文件 · 已扫描 " + folders.Count
-                    + " 个目录（单层 *.seat）；收藏、最近打开、当前文件/自动保存/自动备份目录均已纳入。";
+                    + " 个目录（单层 *.seat）；收藏、最近打开、当前文件/自动保存/自动备份目录均已纳入。"
+                    + warningText;
+                ToolTipService.SetToolTip(_lblHint, scanWarnings.Count == 0 ? null
+                    : string.Join("\n", scanWarnings));
                 if (!string.IsNullOrEmpty(_pendingFocusPath)) ApplyPendingFocus(true);
                 else ApplyFilter(selectedPath);
             }

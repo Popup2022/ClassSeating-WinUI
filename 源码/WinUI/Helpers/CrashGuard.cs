@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using ClassSeating.Models;
 
 namespace ClassSeating.WinUI.Helpers
@@ -46,7 +47,11 @@ namespace ClassSeating.WinUI.Helpers
                 // 多实例时不要覆盖另一个仍在运行的实例所持有的标记文件，
                 // 否则对方的心跳/异常退出判定会被破坏，而且它正常退出时会误删本实例的标记。
                 _ownsLock = !HasOtherLiveOwner(_lockPath);
-                if (_ownsLock) Write(DateTime.UtcNow.Ticks);
+                if (_ownsLock)
+                {
+                    TryDeleteBackupFile();
+                    Write(DateTime.UtcNow.Ticks);
+                }
             }
         }
 
@@ -76,11 +81,26 @@ namespace ClassSeating.WinUI.Helpers
                         return;
                     }
                     File.Delete(_lockPath);
+                    TryDeleteBackupFile();
                 }
                 catch
                 {
                 }
                 _ownsLock = false;
+            }
+        }
+
+        /// <summary>旧版本心跳写入 running.lock 时可能遗留 .bak，清理本实例持有的锁时一并移除。</summary>
+        private static void TryDeleteBackupFile()
+        {
+            if (string.IsNullOrEmpty(_lockPath)) return;
+            try
+            {
+                string backup = _lockPath + ".bak";
+                if (File.Exists(backup)) File.Delete(backup);
+            }
+            catch
+            {
             }
         }
 
@@ -167,10 +187,12 @@ namespace ClassSeating.WinUI.Helpers
         {
             try
             {
+                // 心跳锁文件是临时状态，不应生成 running.lock.bak。
                 AtomicFile.WriteAllText(_lockPath,
                     _pid.ToString(CultureInfo.InvariantCulture) + "|"
                     + _startTicks.ToString(CultureInfo.InvariantCulture) + "|"
-                    + savedTicks.ToString(CultureInfo.InvariantCulture));
+                    + savedTicks.ToString(CultureInfo.InvariantCulture),
+                    new UTF8Encoding(false), createBackup: false);
             }
             catch
             {

@@ -112,10 +112,16 @@ namespace ClassSeating.WinUI.Services
         }
 
         public static List<LibraryItem> ScanFolder(string folder, List<string> favorites,
-            string search, string source, CancellationToken token = default(CancellationToken))
+            string search, string source, CancellationToken token = default(CancellationToken),
+            IList<string> warnings = null)
         {
             List<LibraryItem> result = [];
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return result;
+            if (string.IsNullOrEmpty(folder)) return result;
+            if (!Directory.Exists(folder))
+            {
+                warnings?.Add("扫描目录不存在：" + folder);
+                return result;
+            }
             try
             {
                 string[] files = Directory.GetFiles(folder, "*.seat", SearchOption.TopDirectoryOnly);
@@ -148,9 +154,10 @@ namespace ClassSeating.WinUI.Services
                     result.Add(item);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!(ex is OperationCanceledException))
             {
                 CrashLog.Note("ClassLibraryService.ScanFolder", folder + " :: " + ex);
+                warnings?.Add("无法扫描目录“" + folder + "”：" + UserErrorText.Describe(ex, "扫描目录", folder));
             }
             return result;
         }
@@ -168,7 +175,8 @@ namespace ClassSeating.WinUI.Services
         /// 搜索词会传入每个目录的扫描，使超出单目录 300 条上限的旧文件也能按关键词命中。
         /// </summary>
         public static List<LibraryItem> BuildItems(List<string> favorites, List<string> recents,
-            List<string> folders, string search, CancellationToken token = default(CancellationToken))
+            List<string> folders, string search, CancellationToken token = default(CancellationToken),
+            IList<string> warnings = null)
         {
             List<LibraryItem> items = [];
             Dictionary<string, LibraryItem> seen = new(StringComparer.OrdinalIgnoreCase);
@@ -224,7 +232,8 @@ namespace ClassSeating.WinUI.Services
                 string folderPath = PathIdentity.NormalizeDirectoryPath(folder);
                 if (string.IsNullOrEmpty(folderPath) || !seenFolders.Add(folderPath)) continue;
                 List<LibraryItem> scanned = ScanFolder(
-                    folderPath, favoriteList, search, "目录 · " + FolderLabel(folderPath), token);
+                    folderPath, favoriteList, search, "目录 · " + FolderLabel(folderPath), token,
+                    warnings);
                 foreach (LibraryItem item in scanned)
                 {
                     string key = PathIdentity.NormalizePath(item.Path) ?? item.Path;

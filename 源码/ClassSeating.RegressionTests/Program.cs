@@ -372,7 +372,12 @@ internal static class Program
             Test("大班排序违规定位中规模快速路径与逐对一致", LargeSortIssueFastPathMidScaleMatchesPairCount),
             Test("大班历史座位与同桌预计算缓存评价一致", LargeHistoryCacheMatchesBruteForce),
             Test("可访问性标签与菜单键判定一致", AccessibilityKeyboardAndTextConsistency),
-            Test("规则评价与违规明细热点优化口径一致", RuleEvaluationDetailOptimizationParity)
+            Test("规则评价与违规明细热点优化口径一致", RuleEvaluationDetailOptimizationParity),
+            Test("文件兼容未知枚举缺ID与异常记录修复提示", FileCompatibilityRepairsWarnClearly),
+            Test("保存替换失败错误映射准确", ReplaceFailureErrorMappingIsAccurate),
+            Test("配置损坏备份失败与关闭动作枚举校验", SettingsCorruptBackupAndCloseActionValidation),
+            Test("数据目录目标占用检测与孤儿临时文件前缀清理", DataDirectoryTargetAndTabTempCleanup),
+            Test("导入超长字段提示与重复学号空行边界", ImportLongFieldsAndDuplicateNumberBoundaries)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -18857,6 +18862,292 @@ internal static class Program
         }
         VerifyEngine(solveEngine, "求解缓存清理后");
         VerifyEngine(engine, "普通路径复验");
+    }
+
+    private static void FileCompatibilityRepairsWarnClearly()
+    {
+        string empty = TempFile("empty-compat.seat");
+        File.WriteAllBytes(empty, Array.Empty<byte>());
+        ClassFileException emptyError = null;
+        try { ClassFileService.Load(empty); }
+        catch (ClassFileException ex) { emptyError = ex; }
+        Assert(emptyError != null && emptyError.Message.Contains("为空") && emptyError.Message.Contains("0 字节"),
+            "空文件未给出明确为空提示：" + (emptyError == null ? "<未抛出异常>" : emptyError.Message));
+
+        string blank = TempFile("blank-compat.seat");
+        File.WriteAllText(blank, "   \r\n\t\n");
+        ClassFileException blankError = null;
+        try { ClassFileService.Load(blank); }
+        catch (ClassFileException ex) { blankError = ex; }
+        Assert(blankError != null && blankError.Message.Contains("为空"),
+            "仅含空白内容的文件未给出明确提示：" + (blankError == null ? "<未抛出异常>" : blankError.Message));
+
+        string legacy = TempFile("abnormal-enums-ids.seat");
+        File.WriteAllText(legacy,
+            "CLSSEAT 3\n"
+            + "[Class]\nId=compat-36\nName=异常提示班\n"
+            + "[ClassSettings]\nSetting=OnlyKey\n"
+            + "[Classroom]\nRows=61\nColumns=3\nDirection=Sideways\nHasDeskmates=Maybe\n"
+            + "StudentsPerDesk=9\nPodiumWidth=999\n"
+            + "[Students]\n"
+            + "Student=s1|甲|UnknownGender|170|5.0|001|一组|False|90|备注\n"
+            + "Student=|无ID|Female|160|5.0|002||True|88|\n"
+            + "Student=badonly\n"
+            + "StudentProp=bad\n"
+            + "[Rules]\n"
+            + "Rule=Id=fu|Type=FutureRule|Name=未来|Priority=Extreme|Polarity=Unknown|Usage=Bad"
+            + "|Enabled=maybe|Composite=maybe|CompOp=XorBad|Selector=Bad|SeatRange=Bad|PairAll=maybe"
+            + "|Students=|Children=|Params=|Description=保留\n"
+            + "Rule=Type=SameRowRequired|Name=缺ID规则|Priority=Medium|Selector=All"
+            + "|Params=MinSatisfaction=100|Description=\n"
+            + "[RuleFolders]\nFolder=Name=缺ID规则架|Parent=\n"
+            + "[Snapshots]\n"
+            + "Snapshot=Name=损坏快照|Type=BadType|Direction=BadDir|Rows=61|Columns=2"
+            + "|HasDeskmates=Maybe|InactiveSeats=abc,0,0,999|DeskmateGroups=0,5,0"
+            + "|StudentsPerDesk=9|PodiumWidth=500\n"
+            + "SnapshotSeat=snap|s1|0\n"
+            + "SnapshotSeat=missingSnap|s1|0|0\n"
+            + "[End]\n");
+        ClassGroup loaded = ClassFileService.Load(legacy);
+        string warnings = string.Join("|", loaded.LoadWarnings);
+        Assert(loaded.Classroom.Rows == 60 && loaded.Classroom.Columns == 3
+            && loaded.Classroom.Direction == ClassroomDirection.North
+            && loaded.Classroom.StudentsPerDesk == 6 && loaded.Classroom.PodiumWidth == 300,
+            "异常教室数值/方向未按支持范围修复：" + warnings);
+        Assert(warnings.Contains("教室行列数超出支持范围") && warnings.Contains("教室方向值“Sideways”无法识别")
+            && warnings.Contains("教室同桌标记“Maybe”无法识别")
+            && warnings.Contains("教室每桌人数超出支持范围") && warnings.Contains("教室讲台宽度超出支持范围"),
+            "教室异常字段缺少明确载入提示：" + warnings);
+
+        Assert(loaded.Students.Count == 2, "格式不完整的学生记录未被忽略或正常学生丢失：" + loaded.Students.Count);
+        Student first = loaded.Students[0];
+        Student second = loaded.Students[1];
+        Assert(first.Id == "s1" && first.Gender == Gender.Male && !first.IsLeader,
+            "学生未知性别/False 班干部回退错误：" + first.Gender + "/" + first.IsLeader);
+        Assert(!string.IsNullOrEmpty(second.Id) && second.Id != "s1" && second.IsLeader,
+            "缺少 ID 的学生未分配新 ID 或 True 班干部解析错误");
+        Assert(warnings.Contains("学生“甲”的性别值“UnknownGender”无法识别")
+            && warnings.Contains("发现缺少 ID 的学生，已自动分配新 ID")
+            && warnings.Contains("发现格式不完整的学生记录")
+            && warnings.Contains("发现格式不完整的学生自定义属性记录")
+            && warnings.Contains("发现格式不完整的班级设置记录"),
+            "学生/设置异常记录缺少明确载入提示：" + warnings);
+
+        Assert(loaded.Rules.Count == 2, "规则数量异常：" + loaded.Rules.Count);
+        SeatingRule future = loaded.Rules.Single(r => r.Name == "未来");
+        Assert(future.Id == "fu" && future.TypeUnknown && future.OriginalTypeName == "FutureRule"
+            && future.Description == "保留" && future.IsEnabled && !future.IsComposite && future.PairAllRequired
+            && future.Priority == RulePriority.Medium && future.Polarity == RulePolarity.Positive
+            && future.Usage == RuleUsage.Standalone && future.CompositeOp == CompositeOperator.And
+            && future.StudentSelector == StudentSelectorType.All && future.SeatRange == SeatRangeType.BackRows,
+            "未知规则或非法枚举/布尔值回退异常");
+        SeatingRule missingId = loaded.Rules.Single(r => r.Name == "缺ID规则");
+        Assert(!string.IsNullOrEmpty(missingId.Id), "缺少 ID 的规则未分配新 ID");
+        Assert(warnings.Contains("规则“未来”的类型“FutureRule”无法识别")
+            && warnings.Contains("启用状态“maybe”无法识别")
+            && warnings.Contains("组合标记“maybe”无法识别")
+            && warnings.Contains("成对全部标记“maybe”无法识别")
+            && warnings.Contains("规则“未来”的优先级值“Extreme”无法识别")
+            && warnings.Contains("发现缺少 ID 的规则，已自动分配新 ID"),
+            "规则异常字段缺少明确载入提示：" + warnings);
+
+        Assert(loaded.RuleFolders.Count == 1 && !string.IsNullOrEmpty(loaded.RuleFolders[0].Id)
+            && warnings.Contains("发现缺少 ID 的规则架，已自动分配新 ID"),
+            "缺少 ID 的规则架被静默丢弃或未提示：" + warnings);
+
+        Assert(loaded.Snapshots.Count == 1, "快照数量异常：" + loaded.Snapshots.Count);
+        SeatingSnapshot snap = loaded.Snapshots[0];
+        Assert(!string.IsNullOrEmpty(snap.Id) && snap.Rows == 60 && snap.Columns == 2
+            && snap.Type == SnapshotType.Manual && snap.Direction == ClassroomDirection.North
+            && snap.HasDeskmates && snap.StudentsPerDesk == 6 && snap.PodiumWidth == 300
+            && snap.InactiveSeats != null && snap.InactiveSeats.SequenceEqual([0])
+            && snap.DeskmateGroups != null && snap.DeskmateGroups.Count == 1
+            && snap.DeskmateGroups[0].SequenceEqual([0]),
+            "快照异常字段/坐标/分组清理结果不正确");
+        Assert(warnings.Contains("快照“损坏快照”的停用座位记录包含 1 个无效坐标")
+            && warnings.Contains("快照“损坏快照”的停用座位序号超出布局范围或重复，已清理 2 项")
+            && warnings.Contains("快照“损坏快照”的分组列超出布局范围或重复，已清理 2 项")
+            && warnings.Contains("快照“损坏快照”的每桌人数超出支持范围")
+            && warnings.Contains("快照“损坏快照”的讲台宽度超出支持范围")
+            && warnings.Contains("发现缺少 ID 的快照，已自动分配新 ID")
+            && warnings.Contains("发现格式不完整的快照座位记录")
+            && warnings.Contains("快照座位记录引用了不存在的快照"),
+            "快照异常记录缺少明确载入提示：" + warnings);
+
+        // 60×60 为合法上限：正常文件不应产生任何载入警告，也不应被钳制成更小布局。
+        string maxPath = TempFile("max-60x60.seat");
+        File.WriteAllText(maxPath,
+            "CLSSEAT 3\n[Class]\nId=max60\nName=最大教室班\n[Classroom]\nRows=60\nColumns=60\n[End]\n");
+        ClassGroup maxLoaded = ClassFileService.Load(maxPath);
+        Assert(maxLoaded.Classroom.Rows == 60 && maxLoaded.Classroom.Columns == 60
+            && maxLoaded.LoadWarnings.Count == 0,
+            "合法 60×60 上限文件不应产生警告：" + string.Join("|", maxLoaded.LoadWarnings));
+    }
+
+    private static void ReplaceFailureErrorMappingIsAccurate()
+    {
+        foreach (int code in new[] { 112, 39, 8 })
+        {
+            string message = ClassFileService.DescribeReplaceFailure(@"C:\data\a.seat", code);
+            Assert(message.Contains("无法替换文件") && message.Contains("磁盘空间不足")
+                && message.Contains("原文件未被修改") && message.Contains("系统错误 " + code),
+                "磁盘空间不足替换失败映射不准确：" + message);
+            Assert(ClassFileService.DescribeFileError(new IOException(message), "保存", @"C:\data\a.seat") == message,
+                "已生成的中文替换失败提示被二次改写：" + message);
+        }
+        foreach (int code in new[] { 32, 33 })
+        {
+            string message = ClassFileService.DescribeReplaceFailure("a.seat", code);
+            Assert(message.Contains("占用") && message.Contains("关闭占用") && !message.Contains("磁盘空间不足"),
+                "文件占用替换失败映射不准确：" + message);
+        }
+        foreach (int code in new[] { 5, 19 })
+        {
+            string message = ClassFileService.DescribeReplaceFailure("a.seat", code);
+            Assert(message.Contains("只读") && message.Contains("关闭占用") && !message.Contains("磁盘空间不足"),
+                "无权限/只读替换失败映射缺少准确说明：" + message);
+        }
+        foreach (int code in new[] { 2, 3, 123, 206 })
+        {
+            string message = ClassFileService.DescribeReplaceFailure("a.seat", code);
+            Assert(message.Contains("不存在") || message.Contains("路径格式无效"),
+                "路径无效替换失败映射不准确：" + message);
+        }
+        string unknown = ClassFileService.DescribeReplaceFailure("a.seat", 9999);
+        Assert(unknown.Contains("无法替换文件") && unknown.Contains("原文件未被修改"),
+            "未识别替换错误码缺少保守说明：" + unknown);
+    }
+
+    private static void SettingsCorruptBackupAndCloseActionValidation()
+    {
+        string config = TempFile("settings-close-action.ini");
+        File.WriteAllText(config,
+            "[General]\nCloseLastTabAction=99\n[AutoSave]\nAutoSaveEnabled=False\n");
+        AppSettings invalid = AppSettings.Load(config);
+        Assert(!invalid.LoadFailed && invalid.CloseLastTabAction == CloseLastTabAction.CloseWindow
+            && !invalid.AutoSaveEnabled,
+            "未知关闭动作枚举未被拒绝或配置读取异常：" + invalid.CloseLastTabAction);
+        File.WriteAllText(config, "[General]\nCloseLastTabAction=newtab\n");
+        Assert(AppSettings.Load(config).CloseLastTabAction == CloseLastTabAction.NewTab,
+            "关闭动作有效枚举（忽略大小写）未正确读取");
+
+        string corruptPath = TempFile("settings-corrupt.ini");
+        File.WriteAllText(corruptPath, "[General]\nThisIsNotValidLine\nUnknownKey=保留值\n");
+        AppSettings settings = AppSettings.Load(corruptPath);
+        // 模拟读取异常后进入“损坏配置”状态，并独占锁定让损坏备份无法完成。
+        settings.LoadFailed = true;
+        settings.LoadError = "模拟读取失败";
+        string before = File.ReadAllText(corruptPath);
+        bool lockedSaved;
+        string lockedError;
+        using (FileStream hold = new(corruptPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            lockedSaved = AppSettings.SaveWithError(settings, corruptPath, out lockedError);
+        }
+        Assert(!lockedSaved && !string.IsNullOrEmpty(lockedError)
+            && lockedError.Contains("备份") && lockedError.Contains("取消保存")
+            && !lockedError.Contains("IOException"),
+            "损坏配置备份失败时应取消保存并给出中文原因：" + lockedError);
+        Assert(settings.LoadFailed && File.ReadAllText(corruptPath) == before,
+            "损坏配置备份失败后不应覆盖原文件或清除 LoadFailed");
+        Assert(!Directory.GetFiles(Path.GetDirectoryName(corruptPath),
+                Path.GetFileName(corruptPath) + ".corrupt-*").Any(),
+            "备份失败时不应留下伪备份文件");
+
+        Assert(AppSettings.SaveWithError(settings, corruptPath, out string savedError),
+            "解除占用后损坏配置应可备份并保存：" + savedError);
+        string corruptBackup = Directory.GetFiles(Path.GetDirectoryName(corruptPath),
+            Path.GetFileName(corruptPath) + ".corrupt-*").SingleOrDefault();
+        Assert(corruptBackup != null && File.ReadAllText(corruptBackup) == before,
+            "损坏配置备份内容应保留原始文件");
+        Assert(!settings.LoadFailed && settings.LoadError == null
+            && File.ReadAllText(corruptPath).Contains("CloseLastTabAction="),
+            "保存成功后应清除损坏状态并写入合法配置");
+    }
+
+    private static void DataDirectoryTargetAndTabTempCleanup()
+    {
+        string root = Path.Combine(TempRoot, "data-target-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        Assert(!DataDirectoryPolicy.HasExistingData(root, AppSettings.AutoSaveFileName,
+            AppSettings.BackupFolderName), "空目录不应判定为已有数据");
+        Assert(!DataDirectoryPolicy.HasExistingData(Path.Combine(root, "missing"),
+            AppSettings.AutoSaveFileName, AppSettings.BackupFolderName), "不存在目录不应判定为已有数据");
+        File.WriteAllText(Path.Combine(root, "无关.txt"), "x");
+        Assert(!DataDirectoryPolicy.HasExistingData(root, AppSettings.AutoSaveFileName,
+            AppSettings.BackupFolderName), "只有无关文件时不应判定为已有自动保存数据");
+
+        File.WriteAllText(Path.Combine(root, AppSettings.AutoSaveFileName), "body");
+        Assert(DataDirectoryPolicy.HasExistingData(root, AppSettings.AutoSaveFileName,
+            AppSettings.BackupFolderName), "存在自动保存正文时未判定为已有数据");
+        File.Delete(Path.Combine(root, AppSettings.AutoSaveFileName));
+        File.WriteAllText(Path.Combine(root, AppSettings.AutoSaveFileName + ".meta"), "meta");
+        Assert(DataDirectoryPolicy.HasExistingData(root, AppSettings.AutoSaveFileName,
+            AppSettings.BackupFolderName), "仅存在自动保存元数据时未判定为已有数据");
+        File.Delete(Path.Combine(root, AppSettings.AutoSaveFileName + ".meta"));
+        string backup = Path.Combine(root, AppSettings.BackupFolderName);
+        Directory.CreateDirectory(backup);
+        Assert(!DataDirectoryPolicy.HasExistingData(root, AppSettings.AutoSaveFileName,
+            AppSettings.BackupFolderName), "空白备份目录不应判定为已有数据");
+        File.WriteAllText(Path.Combine(backup, "旧备份.seat"), "backup");
+        Assert(DataDirectoryPolicy.HasExistingData(root, AppSettings.AutoSaveFileName,
+            AppSettings.BackupFolderName), "备份目录含文件时未判定为已有数据");
+
+        string tabDir = Path.Combine(TempRoot, "tabs-cleanup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tabDir);
+        string live = Path.Combine(tabDir, "tab-a.seat.4242.aaa.tmp");
+        string dead = Path.Combine(tabDir, "tab-b.seat.999999.bbb.tmp");
+        string bodyFile = Path.Combine(tabDir, "tab-c.seat");
+        string unrelated = Path.Combine(tabDir, "other.seat.999999.ccc.tmp");
+        string malformed = Path.Combine(tabDir, "tab-d.seat.notapid.tmp");
+        foreach (string path in new[] { live, dead, bodyFile, unrelated, malformed })
+            File.WriteAllText(path, "x");
+        int removed = AutoSaveProvenance.CleanupOrphanedTempFilesByPrefix(tabDir, "tab-",
+            pid => pid == 4242);
+        Assert(removed == 1 && File.Exists(live) && !File.Exists(dead)
+            && File.Exists(bodyFile) && File.Exists(unrelated) && File.Exists(malformed),
+            "前缀孤儿临时文件清理范围不正确：" + removed);
+    }
+
+    private static void ImportLongFieldsAndDuplicateNumberBoundaries()
+    {
+        string longName = new string('姓', 24);
+        string longNumber = "2026" + new string('8', 20);
+        string longGroup = new string('组', 23);
+        string csv = "姓名,学号,小组,备注\n"
+            + "\n"
+            + "# 注释行\n"
+            + longName + "," + longNumber + "," + longGroup + ",保留备注\n"
+            + "缺列同学\n"
+            + ",1001,,\n"
+            + "甲,9001,一组,\n"
+            + "乙,9001,二组,\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 5, "空行/注释行/缺姓名行过滤结果异常：" + rows.Count);
+        StudentImportRow longRow = rows[0];
+        Assert(longRow.Error == null && longRow.Student != null
+            && longRow.Student.Name == longName && longRow.Student.StudentNumber == longNumber
+            && longRow.Student.Group == longGroup,
+            "超长字段不应被截断或阻断导入");
+        Assert(longRow.Warnings.Any(w => w.Contains("姓名超过 20 字") && w.Contains("原值"))
+            && longRow.Warnings.Any(w => w.Contains("学号超过 20 字"))
+            && longRow.Warnings.Any(w => w.Contains("小组超过 20 字")),
+            "超长字段缺少明确提示：" + string.Join("|", longRow.Warnings));
+        Assert(rows[1].Error == null && rows[1].Student.Name == "缺列同学"
+            && rows[1].Student.StudentNumber == "" && rows[1].Student.Group == ""
+            && rows[1].Student.Notes == "",
+            "缺少可选列时应按空值导入而非报错：" + rows[1].Error);
+        Assert(rows[2].Error == "缺少姓名", "空姓名行未按缺少姓名处理：" + rows[2].Error);
+        Assert(rows[3].Error == null && rows[3].Student.StudentNumber == "9001"
+            && rows[4].Error == null && rows[4].Student.StudentNumber == "9001",
+            "较短行/同号行基础解析异常");
+
+        StudentImportPlan skip = StudentImportPlanner.Build(rows, [], ImportConflictStrategy.Skip);
+        Assert(skip.AddedCount == 3 && skip.SkippedCount == 2 && skip.Actions[4].Status.Contains("学号重复"),
+            "重复学号在跳过策略下未一致提示：" + skip.Actions[4].Status);
+        StudentImportPlan overwrite = StudentImportPlanner.Build(rows, [], ImportConflictStrategy.Overwrite);
+        Assert(overwrite.AddedCount == 3 && overwrite.SkippedCount == 2,
+            "无既有学生时重复学号覆盖策略不应重复新增：" + overwrite.AddedCount + "/" + overwrite.SkippedCount);
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,

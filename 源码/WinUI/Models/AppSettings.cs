@@ -361,9 +361,13 @@ namespace ClassSeating.Models
                 {
                     string corrupt = filePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
                     try { File.Copy(filePath, corrupt, true); }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                    settings.LoadFailed = false;
+                    catch (Exception ex) when (ClassSeating.Services.ClassFileService.IsFileAccessException(ex))
+                    {
+                        error = "配置文件读取失败后的备份未成功（"
+                            + ClassSeating.Services.ClassFileService.DescribeFileError(ex, "备份配置文件", corrupt)
+                            + "），为避免覆盖原配置已取消保存。请先手动备份该文件或检查文件占用/权限后重试。";
+                        return false;
+                    }
                 }
                 using (StringWriter sw = new())
                 {
@@ -611,7 +615,9 @@ namespace ClassSeating.Models
 
         private static CloseLastTabAction ParseCloseAction(string val)
         {
-            if (Enum.TryParse(val, out CloseLastTabAction action)) return action;
+            if (Enum.TryParse(val, true, out CloseLastTabAction action)
+                && Enum.IsDefined(typeof(CloseLastTabAction), action))
+                return action;
             return CloseLastTabAction.CloseWindow;
         }
 

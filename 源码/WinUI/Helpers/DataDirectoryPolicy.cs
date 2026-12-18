@@ -55,5 +55,35 @@ namespace ClassSeating.WinUI.Helpers
             }
             return defaultDirectory;
         }
+
+        /// <summary>
+        /// 目标自动保存目录是否已有自动保存正文/元数据或备份文件。
+        /// 切换目录前据此阻止覆盖另一份工作区；无法枚举时保守按“已有数据”处理。
+        /// </summary>
+        public static bool HasExistingData(string directory, string autoSaveFileName, string backupFolderName)
+        {
+            if (string.IsNullOrWhiteSpace(directory)) return false;
+            try
+            {
+                if (!Directory.Exists(directory)) return false;
+                string autoName = autoSaveFileName ?? "";
+                if (autoName.Length > 0)
+                {
+                    if (File.Exists(Path.Combine(directory, autoName))) return true;
+                    if (File.Exists(Path.Combine(directory, autoName + ".meta"))) return true;
+                }
+                string backupName = backupFolderName ?? "";
+                if (backupName.Length > 0)
+                {
+                    string backupDir = Path.Combine(directory, backupName);
+                    if (Directory.Exists(backupDir) && Directory.GetFiles(backupDir).Length > 0) return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
     }
 }

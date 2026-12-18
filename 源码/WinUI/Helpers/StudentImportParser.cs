@@ -153,8 +153,21 @@ namespace ClassSeating.WinUI.Helpers
                 if (header != null) MapHeaderFields(row, student, parts, header);
                 else MapPositionalFields(row, student, parts);
                 row.Student = student;
+                AddFieldLengthWarnings(row, student);
             }
             return result;
+        }
+
+        /// <summary>超长字段不截断原值，但提示超过界面编辑框上限，避免用户不知道后续编辑可能受限。</summary>
+        private static void AddFieldLengthWarnings(StudentImportRow row, Student student)
+        {
+            const int EditorLimit = 20;
+            if ((student.Name ?? "").Length > EditorLimit)
+                row.Warnings.Add("姓名超过 " + EditorLimit + " 字，已按原值导入；界面编辑框上限为 " + EditorLimit + " 字");
+            if ((student.StudentNumber ?? "").Length > EditorLimit)
+                row.Warnings.Add("学号超过 " + EditorLimit + " 字，已按原值导入；界面编辑框上限为 " + EditorLimit + " 字");
+            if ((student.Group ?? "").Length > EditorLimit)
+                row.Warnings.Add("小组超过 " + EditorLimit + " 字，已按原值导入；界面编辑框上限为 " + EditorLimit + " 字");
         }
 
         /// <summary>

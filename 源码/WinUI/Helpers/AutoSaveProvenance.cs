@@ -321,26 +321,41 @@ namespace ClassSeating.WinUI.Helpers
         public static int CleanupOrphanedTempFiles(string directory, string baseFileName,
             Func<int, bool> isProcessAlive)
         {
-            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(baseFileName)
-                || !Directory.Exists(directory))
+            if (string.IsNullOrEmpty(baseFileName)) return 0;
+            string prefix = baseFileName + ".";
+            return CleanupOrphanedTempFilesCore(directory,
+                name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase), isProcessAlive);
+        }
+
+        /// <summary>按文件名前缀清理孤儿临时文件（如 tabs 目录下的 tab-*.seat.*.tmp）。</summary>
+        public static int CleanupOrphanedTempFilesByPrefix(string directory, string filePrefix,
+            Func<int, bool> isProcessAlive)
+        {
+            if (string.IsNullOrEmpty(filePrefix)) return 0;
+            return CleanupOrphanedTempFilesCore(directory,
+                name => name.StartsWith(filePrefix, StringComparison.OrdinalIgnoreCase), isProcessAlive);
+        }
+
+        private static int CleanupOrphanedTempFilesCore(string directory, Func<string, bool> matches,
+            Func<int, bool> isProcessAlive)
+        {
+            if (string.IsNullOrEmpty(directory) || matches == null || !Directory.Exists(directory))
                 return 0;
             int removed = 0;
-            string prefix = baseFileName + ".";
             IEnumerable<string> files;
             try { files = Directory.EnumerateFiles(directory); }
             catch { return 0; }
             foreach (string path in files)
             {
                 string name = Path.GetFileName(path);
-                if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                    || !name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                if (!name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || !matches(name))
                     continue;
-                string middle = name.Substring(prefix.Length, name.Length - prefix.Length - 4);
-                int guidDot = middle.LastIndexOf('.');
+                string stem = name[..^4];
+                int guidDot = stem.LastIndexOf('.');
                 if (guidDot <= 0) continue;
-                string beforeGuid = middle.Substring(0, guidDot);
-                int pidDot = beforeGuid.LastIndexOf('.');
-                string pidText = pidDot >= 0 ? beforeGuid.Substring(pidDot + 1) : beforeGuid;
+                int pidDot = stem.LastIndexOf('.', guidDot - 1);
+                if (pidDot < 0 || pidDot + 1 >= guidDot) continue;
+                string pidText = stem[(pidDot + 1)..guidDot];
                 if (!int.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture,
                     out int pid) || pid <= 0)
                     continue;

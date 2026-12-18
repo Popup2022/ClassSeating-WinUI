@@ -111,6 +111,16 @@ namespace ClassSeating.WinUI
         public string LastAutoSaveError { get; private set; }
         /// <summary>最近一次手动保存失败的原因；保存成功后清空。</summary>
         public string LastSaveError { get; private set; }
+        /// <summary>最近一次切换班级或保存后写入配置文件/最近打开列表失败的原因。</summary>
+        public string LastConfigSaveError { get; private set; }
+
+        /// <summary>取出并清空最近一次配置文件写入失败原因，供主窗口一次性提示用户。</summary>
+        public string ConsumeConfigSaveError()
+        {
+            string error = LastConfigSaveError;
+            LastConfigSaveError = null;
+            return error;
+        }
         public string AutoSavePath { get { return Settings == null ? "" : Settings.GetAutoSavePath(); } }
         /// <summary>当前自动保存写入归属的标签页 Id，由主窗口在活动标签切换时同步。</summary>
         public string AutoSaveTabId { get; set; }
@@ -448,6 +458,7 @@ namespace ClassSeating.WinUI
             LastAutoSaveTime = null;
             LastAutoSaveError = null;
             LastSaveError = null;
+            LastConfigSaveError = null;
             NotifyAutoSave();
             SetDirty(false);
 
@@ -462,7 +473,11 @@ namespace ClassSeating.WinUI
                 Settings.LastClassFile = path;
             }
             if (!AppSettings.SaveWithError(Settings, AppSettings.GetDefaultConfigPath(), out string configError))
-                CrashLog.Note("SetClass.SaveConfig", configError ?? "无法写入配置文件");
+            {
+                LastConfigSaveError = string.IsNullOrWhiteSpace(configError)
+                    ? "无法写入配置文件" : configError;
+                CrashLog.Note("SetClass.SaveConfig", LastConfigSaveError);
+            }
 
             RaiseClassChanged();
             RaiseSeatingChanged();
@@ -484,6 +499,7 @@ namespace ClassSeating.WinUI
             // 保存前先把仍在输入中的内联班级名称编辑提交为单个撤销步骤，
             // 这样保存后撤销能回到旧名称且正确显示为未保存，重做回到已保存状态。
             CommitInlineRenameEdit();
+            LastConfigSaveError = null;
             try
             {
                 ClassFileService.Save(Class, path);
@@ -500,8 +516,12 @@ namespace ClassSeating.WinUI
             SetDirty(false);
             Settings.LastClassFile = path;
             Settings.AddRecentFile(path);
-            if (!AppSettings.Save(Settings, AppSettings.GetDefaultConfigPath()))
+            if (!AppSettings.SaveWithError(Settings, AppSettings.GetDefaultConfigPath(), out string configError))
+            {
+                LastConfigSaveError = string.IsNullOrWhiteSpace(configError)
+                    ? "无法写入配置文件" : configError;
                 RaiseStatus("已保存班级文件，但配置文件写入失败");
+            }
             else
                 RaiseStatus("已保存：" + path);
             // 保存成功后立即把自动保存同步到刚保存的内容（来源路径已更新为新路径）；

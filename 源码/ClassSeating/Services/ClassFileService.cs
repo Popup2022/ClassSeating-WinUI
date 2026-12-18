@@ -205,6 +205,25 @@ namespace ClassSeating.Services
         /// 不会先把原文件移走，因此替换失败时原文件始终存在。
         /// 供 ClassFileService 与 WinUI 的 AtomicFile 共用。
         /// </summary>
+        /// <summary>
+        /// 将 MoveFileEx 替换失败的 Win32 错误码转换为准确的中文说明；
+        /// 原文件在失败时始终未被修改，提示需区分占用/只读、磁盘空间不足与路径无效。
+        /// </summary>
+        public static string DescribeReplaceFailure(string filePath, int code)
+        {
+            string prefix = "无法替换文件“" + filePath + "”（系统错误 " + code + "）。";
+            if (code == 112 || code == 39 || code == 8)
+                return prefix + "原文件未被修改；磁盘空间不足，请清理磁盘空间或换一个保存位置后重试。";
+            if (code == 32 || code == 33)
+                return prefix + "原文件未被修改，文件正被其他程序占用，请关闭占用该文件的程序后重试。";
+            if (code == 5 || code == 19)
+                return prefix + "原文件未被修改，可能正被其他程序占用、设为只读或当前账户没有写入权限，"
+                    + "请关闭占用该文件的程序、取消只读或检查权限后重试。";
+            if (code == 2 || code == 3 || code == 123 || code == 206)
+                return prefix + "原文件未被修改；目标位置不存在或路径格式无效，请确认文件夹仍然存在且路径合法后重试。";
+            return prefix + "原文件未被修改，请检查文件是否被其他程序占用或设为只读，关闭占用该文件的程序或取消只读后重试。";
+        }
+
         public static void ReplaceWithBackup(string tempPath, string filePath, string backupPath)
         {
             // 先把旧内容复制到同目录临时文件，确认目标替换成功后再发布为 .bak；
@@ -234,8 +253,7 @@ namespace ClassSeating.Services
                 if (!replaced)
                 {
                     int code = Marshal.GetLastWin32Error();
-                    throw new IOException("无法替换文件“" + filePath + "”（系统错误 " + code
-                        + "）。原文件未被修改，请检查文件是否被其他程序占用或设为只读，关闭占用该文件的程序或取消只读后重试。");
+                    throw new IOException(DescribeReplaceFailure(filePath, code));
                 }
 
                 if (!string.IsNullOrEmpty(stagedBackup))
@@ -541,6 +559,15 @@ namespace ClassSeating.Services
             try
             {
                 string headText = DecodeHead(ReadHead(filePath, 64));
+                if (headText.Length == 0)
+                {
+                    long length = 0;
+                    try { length = new FileInfo(filePath).Length; }
+                    catch (Exception) { }
+                    throw new ClassFileException(length == 0
+                        ? "文件为空（0 字节），无法打开。请确认文件是否在保存过程中被中断，或从备份/自动保存恢复。"
+                        : "文件为空或只包含空白内容，无法识别为班级文件。请确认文件完整，或从备份/自动保存恢复。");
+                }
                 if (!headText.StartsWith(Header, StringComparison.Ordinal))
                     throw new ClassFileException(
                         "无法识别该 .seat 文件：文件头不是“" + Header + "”。\n"
@@ -679,9 +706,18 @@ namespace ClassSeating.Services
                 else if (section == "ClassSettings")
                 {
                     if (!SplitPair(trim, out string settingKey, out string settingVal)
-                        || settingKey != "Setting") continue;
+                        || settingKey != "Setting")
+                    {
+                        if (trim.StartsWith("Setting", StringComparison.Ordinal))
+                            cls.LoadWarnings.Add("发现格式不完整的班级设置记录，已忽略。");
+                        continue;
+                    }
                     string[] settingParts = settingVal.Split('|');
-                    if (settingParts.Length < 2) continue;
+                    if (settingParts.Length < 2)
+                    {
+                        cls.LoadWarnings.Add("发现格式不完整的班级设置记录，已忽略。");
+                        continue;
+                    }
                     string key = Unescape(settingParts[0]);
                     if (!string.IsNullOrEmpty(key)) cls.SetSetting(key, Unescape(settingParts[1]));
                 }
@@ -692,12 +728,23 @@ namespace ClassSeating.Services
                     switch (key)
                     {
                         case "Name": room.Name = Unescape(val) ?? room.Name; break;
-                        case "Rows": room.Rows = Math.Min(60, Math.Max(1, PInt(val, room.Rows))); break;
-                        case "Columns": room.Columns = Math.Min(60, Math.Max(1, PInt(val, room.Columns))); break;
-                        case "Direction": room.Direction = PEnum<ClassroomDirection>(val, ClassroomDirection.North); break;
-                        case "PodiumWidth": room.PodiumWidth = Math.Min(300, Math.Max(0, PInt(val, room.PodiumWidth))); break;
-                        case "HasDeskmates": room.HasDeskmates = PBool(val, true); break;
-                        case "StudentsPerDesk": room.StudentsPerDesk = Math.Min(6, Math.Max(1, PInt(val, 2))); break;
+                        case "Rows": room.Rows = PInt(val, room.Rows); break;
+                        case "Columns": room.Columns = PInt(val, room.Columns); break;
+                        case "Direction":
+                            room.Direction = PEnumWithWarning(room.Direction, val, "教室方向", cls.LoadWarnings);
+                            break;
+                        case "PodiumWidth": room.PodiumWidth = PInt(val, room.PodiumWidth); break;
+                        case "HasDeskmates":
+                            room.HasDeskmates = PBoolWithWarning(val, true, "教室同桌标记", cls.LoadWarnings);
+                            break;
+                        case "StudentsPerDesk":
+                        {
+                            int desk = PInt(val, 2);
+                            if (desk < 1 || desk > 6)
+                                cls.LoadWarnings.Add("教室每桌人数超出支持范围，已调整到 1～6。");
+                            room.StudentsPerDesk = desk;
+                            break;
+                        }
                         case "DeskmateGroups": room.DeskmateGroups = ParseDeskmateGroups(Unescape(val)); break;
                         case "Seat": seatLines.Add(SplitSeatLine(val)); break;
                     }
@@ -708,6 +755,11 @@ namespace ClassSeating.Services
                     {
                         // 值内部可能转义出可打印的 |（%7C 只在切分后还原），限制为 3 段。
                         string[] pp = trim["StudentProp=".Length..].Split(new char[] { '|' }, 3);
+                        if (pp.Length < 3)
+                        {
+                            cls.LoadWarnings.Add("发现格式不完整的学生自定义属性记录，已忽略。");
+                            continue;
+                        }
                         if (pp.Length >= 3)
                         {
                             string ownerId = Unescape(pp[0]).Trim();
@@ -741,15 +793,16 @@ namespace ClassSeating.Services
                     }
                     if (!SplitPair(trim, out string key, out string val)) continue;
                     if (key != "Student") continue;
-                    Student s = ParseStudent(val);
+                    Student s = ParseStudent(val, cls.LoadWarnings);
                     currentStudent = s;
                     if (s != null) cls.Students.Add(s);
+                    else cls.LoadWarnings.Add("发现格式不完整的学生记录（字段不足），已忽略。");
                 }
                 else if (section == "Rules")
                 {
                     if (!SplitPair(trim, out string key, out string val)) continue;
                     if (key != "Rule") continue;
-                    SeatingRule r = ParseRule(val);
+                    SeatingRule r = ParseRule(val, cls.LoadWarnings);
                     if (r != null) cls.Rules.Add(r);
                 }
                 else if (section == "RuleFolders")
@@ -765,7 +818,7 @@ namespace ClassSeating.Services
                         map[part[..idx].Trim()] = Unescape(part[(idx + 1)..]).Trim();
                     }
                     string id = Get(map, "Id", "");
-                    if (string.IsNullOrEmpty(id)) continue;
+                    // 缺 ID 的规则架也保留，由 NormalizeRuleFolders 统一分配 ID 并给出载入警告。
                     cls.RuleFolders.Add(new RuleFolder
                     {
                         Id = id,
@@ -796,12 +849,16 @@ namespace ClassSeating.Services
                                     Column = PInt(parts[3], -1)
                                 });
                         }
+                        else
+                        {
+                            cls.LoadWarnings.Add("发现格式不完整的快照座位记录（字段不足），已忽略。");
+                        }
                         continue;
                     }
 
                     if (!SplitPair(trim, out string k2, out string v2)) continue;
                     if (k2 != "Snapshot") continue;
-                    SeatingSnapshot s2 = ParseSnapshot(v2);
+                    SeatingSnapshot s2 = ParseSnapshot(v2, cls.LoadWarnings);
                     currentSnapshot = s2;
                     if (s2 != null) cls.Snapshots.Add(s2);
                 }
@@ -832,14 +889,15 @@ namespace ClassSeating.Services
             return null;
         }
 
-        private static Student ParseStudent(string payload)
+        private static Student ParseStudent(string payload, List<string> warnings)
         {
             string[] p = payload.Split('|');
             if (p.Length < 2) return null;
             Student s = new();
-            s.Id = U(p, 0, s.Id);
+            s.Id = U(p, 0, "");
             s.Name = U(p, 1, "");
-            s.Gender = PEnum<Gender>(U(p, 2, "Male"), Gender.Male);
+            s.Gender = PEnumWithWarning(Gender.Male, U(p, 2, "Male"),
+                "学生“" + s.Name + "”的性别", warnings);
             s.Height = PInt(U(p, 3, "160"), 160);
             // 字段存在且为空 = 未填写（NaN）；字段整体缺失视为旧文件，沿用旧默认值。
             string visionText = U(p, 4, null);
@@ -848,14 +906,15 @@ namespace ClassSeating.Services
                 : (visionText.Length == 0 ? double.NaN : VisionHelper.Parse(visionText, double.NaN));
             s.StudentNumber = U(p, 5, "");
             s.Group = U(p, 6, "");
-            s.IsLeader = U(p, 7, "0") == "1" || U(p, 7, "False") == "True";
+            s.IsLeader = PBoolWithWarning(U(p, 7, "0"), false,
+                "学生“" + s.Name + "”的班干部标记", warnings);
             s.Grade = PInt(U(p, 8, "80"), 80);
             s.Notes = U(p, 9, "");
-            if (s.Id == null || s.Id.Length == 0) s.Id = Guid.NewGuid().ToString();
+            // 缺 ID 时保留空值，由 Normalize 统一分配并给出载入警告。
             return s;
         }
 
-        private static SeatingRule ParseRule(string payload)
+        private static SeatingRule ParseRule(string payload, List<string> warnings)
         {
             // 规则整体是 Id=..|Type=.. 形式；但描述里可能含 |（已转义），这里按未转义的 | 切分
             string[] parts = payload.Split('|');
@@ -878,7 +937,8 @@ namespace ClassSeating.Services
 
             SeatingRule rule = new()
             {
-                Id = map.ContainsKey("Id") ? map["Id"] : Guid.NewGuid().ToString()
+                // 缺 ID 时保留空值，由 Normalize 统一分配并给出载入警告。
+                Id = Get(map, "Id", "")
             };
             string originalTypeName = Get(map, "Type", "Custom");
             string typeText = originalTypeName.Trim();
@@ -896,18 +956,33 @@ namespace ClassSeating.Services
             rule.Name = Get(map, "Name", RuleCatalog.Get(rule.RuleType) != null
                 ? RuleCatalog.Get(rule.RuleType).Name : rule.RuleType.ToString());
             rule.FolderId = Get(map, "FolderId", "");
-            rule.Priority = PEnum<RulePriority>(Get(map, "Priority", "Medium"), RulePriority.Medium);
-            rule.IsEnabled = Get(map, "Enabled", "1") != "0";
-            rule.Polarity = PEnum<RulePolarity>(Get(map, "Polarity", "Positive"), RulePolarity.Positive);
-            rule.Usage = PEnum<RuleUsage>(Get(map, "Usage", "Standalone"), RuleUsage.Standalone);
-            rule.IsComposite = Get(map, "Composite", "0") == "1";
-            rule.CompositeOp = PEnum<CompositeOperator>(Get(map, "CompOp", "And"), CompositeOperator.And);
-            rule.StudentSelector = PEnum<StudentSelectorType>(Get(map, "Selector", "All"), StudentSelectorType.All);
+            string ruleLabel = "规则“" + (rule.Name ?? "") + "”的";
+            rule.Priority = PEnumWithWarning(RulePriority.Medium, Get(map, "Priority", "Medium"),
+                ruleLabel + "优先级", warnings);
+            rule.IsEnabled = PBoolWithWarning(Get(map, "Enabled", "1"), true,
+                ruleLabel + "启用状态", warnings);
+            rule.Polarity = PEnumWithWarning(RulePolarity.Positive, Get(map, "Polarity", "Positive"),
+                ruleLabel + "方向", warnings);
+            rule.Usage = PEnumWithWarning(RuleUsage.Standalone, Get(map, "Usage", "Standalone"),
+                ruleLabel + "使用范围", warnings);
+            rule.IsComposite = PBoolWithWarning(Get(map, "Composite", "0"), false,
+                ruleLabel + "组合标记", warnings);
+            rule.CompositeOp = PEnumWithWarning(CompositeOperator.And, Get(map, "CompOp", "And"),
+                ruleLabel + "组合运算", warnings);
+            rule.StudentSelector = PEnumWithWarning(StudentSelectorType.All, Get(map, "Selector", "All"),
+                ruleLabel + "选择器", warnings);
             rule.StudentSelectorValue = Get(map, "SelValue", "");
-            rule.SeatRange = PEnum<SeatRangeType>(Get(map, "SeatRange", "BackRows"), SeatRangeType.BackRows);
+            rule.SeatRange = PEnumWithWarning(SeatRangeType.BackRows, Get(map, "SeatRange", "BackRows"),
+                ruleLabel + "座位范围", warnings);
             rule.SeatRangeValue = Get(map, "SeatRangeValue", "1");
-            rule.PairAllRequired = Get(map, "PairAll", "1") != "0";
+            rule.PairAllRequired = PBoolWithWarning(Get(map, "PairAll", "1"), true,
+                ruleLabel + "成对全部标记", warnings);
             rule.Description = Get(map, "Description", "");
+            if (rule.TypeUnknown)
+            {
+                warnings?.Add("规则“" + (rule.Name ?? "") + "”的类型“" + originalTypeName
+                    + "”无法识别，已按未知类型保留（不参与评分）。");
+            }
 
             rule.StudentIds = SplitIds(rawStudents ?? "");
             rule.ChildRuleIds = SplitIds(rawChildren ?? "");
@@ -1071,7 +1146,7 @@ namespace ClassSeating.Services
             return list;
         }
 
-        private static SeatingSnapshot ParseSnapshot(string payload)
+        private static SeatingSnapshot ParseSnapshot(string payload, List<string> warnings)
         {
             string[] parts = payload.Split('|');
             Dictionary<string, string> map = [];
@@ -1082,12 +1157,16 @@ namespace ClassSeating.Services
                 map[part[..idx].Trim()] = Unescape(part[(idx + 1)..]);
             }
 
+            string snapshotName = Get(map, "Name", "");
+            string snapshotLabel = "快照“" + (string.IsNullOrEmpty(snapshotName) ? "未命名" : snapshotName) + "”的";
             SeatingSnapshot snap = new()
             {
-                Id = Get(map, "Id", Guid.NewGuid().ToString()),
-                Name = Get(map, "Name", ""),
+                // 缺 ID 时保留空值，由 Normalize 统一分配并给出载入警告。
+                Id = Get(map, "Id", ""),
+                Name = snapshotName,
                 CreateTime = PTime(Get(map, "Time", ""), DateTime.Now),
-                Type = PEnum<SnapshotType>(Get(map, "Type", "Manual"), SnapshotType.Manual),
+                Type = PEnumWithWarning(SnapshotType.Manual, Get(map, "Type", "Manual"),
+                    snapshotLabel + "类型", warnings),
                 TotalScore = PInt(Get(map, "Score", "0"), 0),
                 HardSatisfied = PInt(Get(map, "HardSat", "0"), 0),
                 HardTotal = PInt(Get(map, "HardTotal", "0"), 0),
@@ -1096,9 +1175,11 @@ namespace ClassSeating.Services
                 Description = Get(map, "Desc", ""),
                 Rows = Math.Max(0, PInt(Get(map, "Rows", "0"), 0)),
                 Columns = Math.Max(0, PInt(Get(map, "Columns", "0"), 0)),
-                Direction = PEnum<ClassroomDirection>(Get(map, "Direction", "North"), ClassroomDirection.North),
+                Direction = PEnumWithWarning(ClassroomDirection.North, Get(map, "Direction", "North"),
+                    snapshotLabel + "方向", warnings),
                 PodiumWidth = Math.Max(0, PInt(Get(map, "PodiumWidth", "0"), 0)),
-                HasDeskmates = PBool(Get(map, "HasDeskmates", "True"), true),
+                HasDeskmates = PBoolWithWarning(Get(map, "HasDeskmates", "True"), true,
+                    snapshotLabel + "同桌标记", warnings),
                 // 0 表示旧快照未记录每桌人数，恢复时沿用当前教室设置，不能当成 1 人一桌。
                 StudentsPerDesk = Math.Max(0, PInt(Get(map, "StudentsPerDesk", "0"), 0)),
                 // “-”与字段缺失都表示旧文件未记录（null）；空值才是“记录为无分组/全部启用”。
@@ -1111,9 +1192,17 @@ namespace ClassSeating.Services
             string inactive = Get(map, "InactiveSeats", "-");
             if (snap.InactiveSeats != null && inactive.Length > 0)
             {
+                int invalidInactive = 0;
                 foreach (string part in inactive.Split(','))
                 {
-                    if (int.TryParse(part.Trim(), out int idx) && idx >= 0) snap.InactiveSeats.Add(idx);
+                    string trimmed = part.Trim();
+                    if (int.TryParse(trimmed, out int idx) && idx >= 0) snap.InactiveSeats.Add(idx);
+                    else if (trimmed.Length > 0) invalidInactive++;
+                }
+                if (invalidInactive > 0)
+                {
+                    warnings?.Add("快照“" + (string.IsNullOrEmpty(snapshotName) ? "未命名" : snapshotName)
+                        + "”的停用座位记录包含 " + invalidInactive + " 个无效坐标，已忽略。");
                 }
             }
             return snap;
@@ -1143,8 +1232,16 @@ namespace ClassSeating.Services
                 room.Rows = Math.Min(60, Math.Max(1, room.Rows));
                 room.Columns = Math.Min(60, Math.Max(1, room.Columns));
             }
-            room.StudentsPerDesk = Math.Min(6, Math.Max(1, room.StudentsPerDesk));
-            room.PodiumWidth = Math.Min(300, Math.Max(0, room.PodiumWidth));
+            if (room.StudentsPerDesk < 1 || room.StudentsPerDesk > 6)
+            {
+                cls.LoadWarnings.Add("教室每桌人数超出支持范围，已调整到 1～6。");
+                room.StudentsPerDesk = Math.Min(6, Math.Max(1, room.StudentsPerDesk));
+            }
+            if (room.PodiumWidth < 0 || room.PodiumWidth > 300)
+            {
+                cls.LoadWarnings.Add("教室讲台宽度超出支持范围，已调整到 0～300。");
+                room.PodiumWidth = Math.Min(300, Math.Max(0, room.PodiumWidth));
+            }
 
             // 旧二进制里已经有座位与就座信息，不能重建覆盖；
             // 只有缺座位数组、或行列数与文件记录不一致时才重建。
@@ -1458,9 +1555,21 @@ namespace ClassSeating.Services
                     snap.Rows = Math.Min(60, Math.Max(0, snap.Rows));
                     snap.Columns = Math.Min(60, Math.Max(0, snap.Columns));
                 }
-                if (snap.StudentsPerDesk > 0)
-                    snap.StudentsPerDesk = Math.Min(6, Math.Max(1, snap.StudentsPerDesk));
-                snap.PodiumWidth = Math.Min(300, Math.Max(0, snap.PodiumWidth));
+                if (snap.StudentsPerDesk > 6)
+                {
+                    cls.LoadWarnings.Add("快照“" + (snap.Name ?? "") + "”的每桌人数超出支持范围，已修正。");
+                    snap.StudentsPerDesk = 6;
+                }
+                else if (snap.StudentsPerDesk > 0)
+                {
+                    snap.StudentsPerDesk = Math.Max(1, snap.StudentsPerDesk);
+                }
+                if (snap.PodiumWidth > 300)
+                {
+                    cls.LoadWarnings.Add("快照“" + (snap.Name ?? "") + "”的讲台宽度超出支持范围，已修正。");
+                    snap.PodiumWidth = 300;
+                }
+                snap.PodiumWidth = Math.Max(0, snap.PodiumWidth);
                 int rows = snap.Rows > 0 ? snap.Rows : room.Rows;
                 int columns = snap.Columns > 0 ? snap.Columns : room.Columns;
 
@@ -1468,16 +1577,26 @@ namespace ClassSeating.Services
                 {
                     List<List<int>> groups = [];
                     HashSet<int> groupedColumns = [];
+                    int invalidGroupColumns = 0;
                     foreach (List<int> group in snap.DeskmateGroups)
                     {
                         if (group == null) continue;
                         List<int> cleanGroup = [];
                         foreach (int column in group)
                         {
-                            if (column < 0 || column >= columns || !groupedColumns.Add(column)) continue;
+                            if (column < 0 || column >= columns || !groupedColumns.Add(column))
+                            {
+                                invalidGroupColumns++;
+                                continue;
+                            }
                             cleanGroup.Add(column);
                         }
                         if (cleanGroup.Count > 0) groups.Add(cleanGroup);
+                    }
+                    if (invalidGroupColumns > 0)
+                    {
+                        cls.LoadWarnings.Add("快照“" + (snap.Name ?? "") + "”的分组列超出布局范围或重复，已清理 "
+                            + invalidGroupColumns + " 项。");
                     }
                     snap.DeskmateGroups = groups;
                 }
@@ -1487,10 +1606,20 @@ namespace ClassSeating.Services
                 {
                     List<int> inactive = [];
                     HashSet<int> seenInactive = [];
+                    int invalidInactive = 0;
                     foreach (int index in snap.InactiveSeats)
                     {
-                        if (index < 0 || index >= rows * columns || !seenInactive.Add(index)) continue;
+                        if (index < 0 || index >= rows * columns || !seenInactive.Add(index))
+                        {
+                            invalidInactive++;
+                            continue;
+                        }
                         inactive.Add(index);
+                    }
+                    if (invalidInactive > 0)
+                    {
+                        cls.LoadWarnings.Add("快照“" + (snap.Name ?? "") + "”的停用座位序号超出布局范围或重复，已清理 "
+                            + invalidInactive + " 项。");
                     }
                     snap.InactiveSeats = inactive;
                     inactiveSeatSet = seenInactive;
@@ -1808,11 +1937,27 @@ namespace ClassSeating.Services
             return fallback;
         }
 
-        private static T PEnum<T>(string text, T fallback) where T : struct, Enum
+        private static bool PBoolWithWarning(string text, bool fallback, string label, List<string> warnings)
         {
             if (string.IsNullOrEmpty(text)) return fallback;
-            return Enum.TryParse(text.Trim(), true, out T value) && Enum.IsDefined(value)
-                ? value : fallback;
+            string t = text.Trim().ToLowerInvariant();
+            if (t == "1" || t == "true" || t == "yes" || t == "是") return true;
+            if (t == "0" || t == "false" || t == "no" || t == "否") return false;
+            warnings?.Add((string.IsNullOrEmpty(label) ? "布尔值" : label) + "“" + text.Trim()
+                + "”无法识别，已使用默认值“" + (fallback ? "是" : "否") + "”。");
+            return fallback;
+        }
+
+        private static T PEnumWithWarning<T>(T fallback, string text, string label, List<string> warnings)
+            where T : struct, Enum
+        {
+            if (string.IsNullOrWhiteSpace(text)) return fallback;
+            string trimmed = text.Trim();
+            if (Enum.TryParse(trimmed, true, out T value) && Enum.IsDefined(value))
+                return value;
+            warnings?.Add((string.IsNullOrEmpty(label) ? "枚举" : label) + "值“" + trimmed
+                + "”无法识别，已使用默认值“" + fallback + "”。");
+            return fallback;
         }
 
         private static string FmtTime(DateTime time)

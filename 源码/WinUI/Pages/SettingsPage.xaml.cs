@@ -734,7 +734,9 @@ namespace ClassSeating.WinUI.Pages
                 case "UseParetoPopulation": s.UseParetoPopulation = flag; break;
                 case "SearchRandomness": s.SearchRandomness = Clamp(ParseInt(value, s.SearchRandomness), 0, 100); break;
                 case "CloseLastTabAction":
-                    if (Enum.TryParse(value, out CloseLastTabAction action)) s.CloseLastTabAction = action;
+                    if (Enum.TryParse(value, true, out CloseLastTabAction action)
+                        && Enum.IsDefined(typeof(CloseLastTabAction), action))
+                        s.CloseLastTabAction = action;
                     break;
             }
         }
@@ -1014,11 +1016,21 @@ namespace ClassSeating.WinUI.Pages
             }
 
             string oldDir = _state.Settings.GetAutoSaveDirectory();
+            string previousDataDirectory = _state.Settings.DataDirectory;
             if (!string.Equals(Path.GetFullPath(oldDir), full, StringComparison.OrdinalIgnoreCase))
             {
+                if (DataDirectoryPolicy.HasExistingData(full, AppSettings.AutoSaveFileName,
+                        AppSettings.BackupFolderName))
+                {
+                    LblSaved.Text = "目标目录已有自动保存或备份数据，未切换：" + full;
+                    _state.RaiseStatus("目标目录已有自动保存或备份数据，为避免覆盖未切换目录");
+                    return false;
+                }
                 string oldAuto = _state.Settings.GetAutoSavePath();
                 string oldBackup = _state.Settings.GetBackupDirectory();
                 bool hasOldData = File.Exists(oldAuto) || DirectoryHasAnyFile(oldBackup);
+                List<string> copiedFiles = [];
+                List<string> createdDirectories = [];
                 if (hasOldData)
                 {
                     ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, "迁移自动保存数据",
@@ -1063,14 +1075,26 @@ namespace ClassSeating.WinUI.Pages
                                 _state.RaiseStatus("迁移冲突，未切换目录：" + Path.GetFileName(item.Value));
                                 return false;
                             }
-                            Directory.CreateDirectory(full);
-                            if (copies.Count > 0) Directory.CreateDirectory(newBackup);
+                            if (!Directory.Exists(full))
+                            {
+                                Directory.CreateDirectory(full);
+                                createdDirectories.Add(full);
+                            }
+                            if (copies.Count > 0 && !Directory.Exists(newBackup))
+                            {
+                                Directory.CreateDirectory(newBackup);
+                                createdDirectories.Add(newBackup);
+                            }
                             foreach (KeyValuePair<string, string> item in copies)
-                                File.Copy(item.Key, item.Value, false);
+                            {
+                                CopyFileWithTemp(item.Key, item.Value);
+                                copiedFiles.Add(item.Value);
+                            }
                         }
                         catch (Exception ex)
                         {
                             CrashLog.Note("ChangeDataDirectory.Copy", ex.ToString());
+                            RollbackCopiedData(copiedFiles, createdDirectories);
                             string copyError = UserErrorText.Describe(ex, "复制旧数据", full);
                             LblSaved.Text = "复制旧数据失败：" + copyError;
                             _state.RaiseStatus("复制旧数据到新目录失败，未切换目录：" + copyError);
@@ -1078,31 +1102,128 @@ namespace ClassSeating.WinUI.Pages
                         }
                     }
                 }
-            }
 
-            string previous = _state.Settings.DataDirectory;
-            _state.Settings.DataDirectory = settingValue;
-            if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
-            {
-                _state.Settings.DataDirectory = previous;
-                RefreshPaths();
-                LblSaved.Text = "配置写入失败：" + error;
-                _state.RaiseStatus("自动保存目录未切换：" + error);
-                return false;
+                _state.Settings.DataDirectory = settingValue;
+                if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
+                {
+                    _state.Settings.DataDirectory = previousDataDirectory;
+                    RollbackCopiedData(copiedFiles, createdDirectories);
+                    RefreshPaths();
+                    LblSaved.Text = "配置写入失败：" + error;
+                    _state.RaiseStatus("自动保存目录未切换：" + error);
+                    return false;
+                }
+                if (_state.Class != null && !_state.FlushAutoSave(true))
+                {
+                    string saveError = _state.LastAutoSaveError ?? "无法写入自动保存文件";
+                    _state.Settings.DataDirectory = previousDataDirectory;
+                    // 回滚配置前把本次可能写入新目录的自动保存/元数据/备份也纳入清理，
+                    // 避免下次重试被同名冲突挡住；旧目录中的原始数据不受影响。
+                    string newAuto = Path.Combine(full, AppSettings.AutoSaveFileName);
+                    string newMeta = AutoSaveProvenance.GetMetadataPath(newAuto);
+                    copiedFiles.Add(newAuto);
+                    if (!string.IsNullOrEmpty(newMeta))
+                    {
+                        copiedFiles.Add(newMeta);
+                        copiedFiles.Add(newMeta + ".bak");
+                    }
+                    copiedFiles.Add(newAuto + ".bak");
+                    RollbackCopiedData(copiedFiles, createdDirectories);
+                    if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(),
+                            out string rollbackError))
+                    {
+                        RefreshPaths();
+                        string detail = string.IsNullOrEmpty(rollbackError)
+                            ? "无法写入配置文件" : rollbackError;
+                        LblSaved.Text = "自动保存写入失败，已恢复原目录设置，但配置回滚失败：" + detail;
+                        _state.RaiseStatus("自动保存写入失败，且配置回滚失败，下次启动可能仍使用新目录："
+                            + detail);
+                        return false;
+                    }
+                    RefreshPaths();
+                    LblSaved.Text = "自动保存写入失败，已回滚目录：" + saveError;
+                    _state.RaiseStatus("目录切换已回滚：" + saveError);
+                    return false;
+                }
             }
-            if (_state.Class != null && !_state.FlushAutoSave(true))
+            else
             {
-                string saveError = _state.LastAutoSaveError ?? "无法写入自动保存文件";
-                _state.Settings.DataDirectory = previous;
-                AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out _);
-                RefreshPaths();
-                LblSaved.Text = "自动保存写入失败，已回滚目录：" + saveError;
-                _state.RaiseStatus("目录切换已回滚：" + saveError);
-                return false;
+                _state.Settings.DataDirectory = settingValue;
+                if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
+                {
+                    _state.Settings.DataDirectory = previousDataDirectory;
+                    RefreshPaths();
+                    LblSaved.Text = "配置写入失败：" + error;
+                    _state.RaiseStatus("未切换自动保存目录：" + error);
+                    return false;
+                }
             }
             RefreshPaths();
             _state.RaiseStatus("自动保存目录已切换：" + full);
             return true;
+        }
+
+        /// <summary>复制到同目录临时文件并刷盘后改名落位，避免中断留下半写文件。</summary>
+        private static void CopyFileWithTemp(string source, string destination)
+        {
+            string temp = destination + "." + Environment.ProcessId + "."
+                + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (FileStream input = new(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream output = new(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    input.CopyTo(output);
+                    output.Flush(true);
+                }
+                File.Move(temp, destination);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(temp)) File.Delete(temp);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        /// <summary>回滚本次目录迁移中复制出的文件，并只删除本次新建且为空的目录。</summary>
+        private static void RollbackCopiedData(List<string> files, List<string> directories)
+        {
+            if (files != null)
+            {
+                for (int i = files.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(files[i]) && File.Exists(files[i]))
+                            File.Delete(files[i]);
+                    }
+                    catch (Exception ex)
+                    {
+                        CrashLog.Note("ChangeDataDirectory.RollbackFile", ex.ToString());
+                    }
+                }
+            }
+            if (directories != null)
+            {
+                for (int i = directories.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        string dir = directories[i];
+                        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)
+                            && !Directory.EnumerateFileSystemEntries(dir).Any())
+                            Directory.Delete(dir);
+                    }
+                    catch (Exception ex)
+                    {
+                        CrashLog.Note("ChangeDataDirectory.RollbackDirectory", ex.ToString());
+                    }
+                }
+            }
         }
 
         private void BtnOpenDataDir_Click(object sender, RoutedEventArgs e)
