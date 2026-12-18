@@ -280,6 +280,8 @@ internal static class Program
             Test("跨快照指标忽略停用座位", CrossSnapshotMetricsIgnoreInactiveSeats),
             Test("公平排序分区与统计文案一致", StatsFairnessOrderingAndBands),
             Test("跨快照有效筛选与对比平移统计", SnapshotMetricFilterAndDiffSummary),
+            Test("统计页空态脚注与规则报告元数据一致", StatsPageStateAndReportMetadata),
+            Test("统计页规则分析复用缓存且结果一致", StatsRuleAnalysisReusesEvaluationCache),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
             Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
@@ -13230,6 +13232,132 @@ internal static class Program
             "对比变动列表应按排号变动幅度降序并稳定排序");
         Assert(StatsDisplayFormatter.MetricChange(-0.0001) == "0.00",
             "平均排号微小负变化不应显示 -0.00");
+    }
+
+    private static void StatsPageStateAndReportMetadata()
+    {
+        Assert(StatsDisplayFormatter.RulePriorityShort(RulePriority.Hard) == "硬性"
+            && StatsDisplayFormatter.RulePriorityShort(RulePriority.High) == "高"
+            && StatsDisplayFormatter.RulePriorityShort(RulePriority.Medium) == "中"
+            && StatsDisplayFormatter.RulePriorityShort(RulePriority.Low) == "低",
+            "规则优先级短标签应与规则页一致");
+        Assert(StatsDisplayFormatter.RulePriorityName(RulePriority.Hard) == "硬性约束"
+            && StatsDisplayFormatter.RulePriorityName(RulePriority.High) == "高优先级"
+            && StatsDisplayFormatter.RulePriorityName(RulePriority.Medium) == "中优先级"
+            && StatsDisplayFormatter.RulePriorityName(RulePriority.Low) == "低优先级",
+            "规则优先级完整名称应区分四级");
+
+        Assert(StatsDisplayFormatter.GenderEmptyMessage(0) == "暂无已入座学生"
+            && StatsDisplayFormatter.GenderEmptyMessage(3) == "暂无已填写性别的学生（3 人未填写）",
+            "性别空状态应区分无人入座与未填写性别");
+        Assert(StatsDisplayFormatter.GenderScope(0, 0, 5) == "按已入座学生统计"
+            && StatsDisplayFormatter.GenderScope(2, 0, 5) == "按已入座学生统计（未入座 2 人未计入）"
+            && StatsDisplayFormatter.GenderScope(0, 2, 5) == "按已入座学生统计；性别比例按已填写性别的 5 人计算"
+            && StatsDisplayFormatter.GenderScope(1, 2, 0) == "按已入座学生统计（未入座 1 人未计入）；未填写性别 2 人未计入比例",
+            "性别比例脚注需明确未入座与未填写性别的分母口径");
+        Assert(StatsDisplayFormatter.DistributionFooter(0, 0, "视力") == "按已入座学生统计"
+            && StatsDisplayFormatter.DistributionFooter(2, 3, "视力") == "按已入座学生统计，未填写视力 3 人未计入，未入座 2 人未计入"
+            && StatsDisplayFormatter.DistributionFooter(1, 0, "身高") == "按已入座学生统计，未入座 1 人未计入",
+            "视力/身高脚注应统一注明未填写与未入座未计入");
+
+        Assert(StatsDisplayFormatter.MetricRecentHeader(3, 3) == "最近取值（有效 3 份）："
+            && StatsDisplayFormatter.MetricRecentHeader(15, 12) == "最近取值（有效 15 份，仅列出最近 12 份，另有 3 份更早记录未列出）："
+            && StatsDisplayFormatter.MetricRecentHeader(0, 0) == "最近取值（有效 0 份）：",
+            "跨快照最近取值表头不应在未截断时声称最多列出 12 份");
+
+        var first = new Student("甲") { Id = "a" };
+        var second = new Student("乙") { Id = "b" };
+        string signature = StatsDisplayFormatter.StudentOptionSignature([first, second]);
+        Assert(signature.Length > 0
+            && signature == StatsDisplayFormatter.StudentOptionSignature(
+                [new Student("甲") { Id = "a" }, new Student("乙") { Id = "b" }])
+            && signature == StatsDisplayFormatter.StudentOptionSignature([first, null, second]),
+            "相同学生 Id/姓名/顺序及空项跳过应生成相同下拉签名");
+        Assert(StatsDisplayFormatter.StudentOptionSignature([first, new Student("乙改") { Id = "b" }]) != signature
+            && StatsDisplayFormatter.StudentOptionSignature([second, first]) != signature
+            && StatsDisplayFormatter.StudentOptionSignature([first]) != signature,
+            "姓名、顺序或数量变化必须触发跨快照下拉项重建");
+        Assert(StatsDisplayFormatter.StudentOptionSignature(null) == ""
+            && StatsDisplayFormatter.StudentOptionSignature([]) == ""
+            && StatsDisplayFormatter.StudentOptionSignature([new Student("甲") { Id = null }])
+                != StatsDisplayFormatter.StudentOptionSignature([new Student("甲") { Id = "" }]),
+            "空名单签名应相同且 null/空 Id 不应混淆");
+    }
+
+    private static void StatsRuleAnalysisReusesEvaluationCache()
+    {
+        var room = new Classroom(2, 3);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        var c = Student("c", "丙");
+        a.Height = 150; a.Vision = 4.2;
+        b.Height = 170; b.Vision = 4.8;
+        c.Height = 190; c.Vision = 5.0;
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 0].Student = b;
+        room.Seats[0, 1].Student = c;
+        var students = new List<Student> { a, b, c };
+        var height = new SeatingRule(RuleType.HeightSort, "按身高")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        var vision = new SeatingRule(RuleType.VisionPriority, "按视力")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.High
+        };
+        var fixedRule = new SeatingRule(RuleType.FixedPosition, "甲固定到后排")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Priority = RulePriority.Hard,
+            TargetRow = 1,
+            TargetColumn = 2
+        };
+        var rules = new List<SeatingRule> { height, vision, fixedRule };
+        var engine = new RuleEngine(room, students, rules);
+        engine.EvaluateAllRules(out _, out _, out _, out _, out _);
+        foreach (SeatingRule rule in rules)
+        {
+            RuleAnalysis cached = engine.AnalyzeRuleUsingCache(rule);
+            RuleAnalysis exact = engine.AnalyzeRule(rule);
+            AssertRuleAnalysisEquivalent(cached, exact, "EvaluateAllRules 后复用缓存：" + rule.Name);
+        }
+
+        // 布局变化后重新全量评价，缓存分析仍必须与公开的精确分析完全一致。
+        (room.Seats[0, 0].Student, room.Seats[1, 0].Student) = (b, a);
+        engine.InvalidateCache();
+        engine.EvaluateAllRules(out _, out _, out _, out _, out _);
+        foreach (SeatingRule rule in rules)
+        {
+            RuleAnalysis cached = engine.AnalyzeRuleUsingCache(rule);
+            RuleAnalysis exact = engine.AnalyzeRule(rule);
+            AssertRuleAnalysisEquivalent(cached, exact, "布局变化后复用缓存：" + rule.Name);
+        }
+    }
+
+    private static void AssertRuleAnalysisEquivalent(RuleAnalysis left, RuleAnalysis right, string context)
+    {
+        Assert(left != null && right != null, context + " 分析结果为空");
+        Assert(left.RuleId == right.RuleId && left.RuleName == right.RuleName
+            && left.Description == right.Description && left.Priority == right.Priority
+            && left.IsHard == right.IsHard && left.IsScored == right.IsScored
+            && left.IsSatisfied == right.IsSatisfied && left.IsGraded == right.IsGraded
+            && Math.Abs(left.Deviation - right.Deviation) < 1e-12
+            && left.EvaluatedCount == right.EvaluatedCount && left.IssueCount == right.IssueCount
+            && left.MetricLabel == right.MetricLabel && left.Explanation == right.Explanation,
+            context + " 缓存分析与精确分析字段不一致：cached=" + left.SatisfactionPercentage
+            + " exact=" + right.SatisfactionPercentage);
+        Assert(left.Seats != null && right.Seats != null && left.Seats.Count == right.Seats.Count,
+            context + " 涉及座位数量不一致");
+        for (int i = 0; i < left.Seats.Count; i++)
+        {
+            Assert(left.Seats[i].Row == right.Seats[i].Row
+                && left.Seats[i].Column == right.Seats[i].Column
+                && left.Seats[i].StudentId == right.Seats[i].StudentId,
+                context + " 涉及座位顺序或坐标不一致 index=" + i);
+        }
     }
 
     private static void RulePresetApplicatorClonesAndDedupes()

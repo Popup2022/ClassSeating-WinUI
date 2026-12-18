@@ -56,6 +56,7 @@ namespace ClassSeating.WinUI.Pages
         private readonly List<string> _metricAnchorIds = [];
         private bool _metricUiReady;
         private string _metricChartMessage = "";
+        private string _metricStudentSignature;
 
         public StatsPage(AppState state, IntPtr hwnd = default, Action<int, int> locateSeat = null)
         {
@@ -157,14 +158,15 @@ namespace ClassSeating.WinUI.Pages
             sb.AppendLine();
             if (_ruleAnalyses.Count == 0)
             {
-                sb.AppendLine("当前没有独立生效的规则。");
+                sb.AppendLine("当前没有参与评分的独立生效规则。");
             }
             else
             {
                 sb.AppendLine("规则满足程度：");
                 foreach (RuleAnalysis analysis in _ruleAnalyses)
                 {
-                    sb.Append("· ").Append(analysis.Description).Append("：");
+                    sb.Append("· [").Append(StatsDisplayFormatter.RulePriorityName(analysis.Priority)).Append("] ")
+                        .Append(analysis.Description).Append("：");
                     if (analysis.IsGraded)
                         sb.Append("满足程度 ").Append(analysis.SatisfactionPercentage.ToString("0.0", CultureInfo.InvariantCulture)).Append("%");
                     else
@@ -183,14 +185,19 @@ namespace ClassSeating.WinUI.Pages
                 {
                     if (rule == null || !_engine.IsStandaloneRule(rule)) continue;
                     string reason = InvalidRuleReason(rule);
-                    if (reason != null) sb.AppendLine("· [无效] " + RuleDescription(rule) + "：" + reason);
+                    if (reason != null)
+                    {
+                        sb.AppendLine("· [无效] [" + StatsDisplayFormatter.RulePriorityName(rule.Priority) + "] "
+                            + RuleDescription(rule) + "：" + reason);
+                    }
                 }
                 // 自定义备注、子规则全部停用的规则组等不参与评分的独立规则也应与统计页一致地列出。
                 foreach (SeatingRule rule in _state.Class.Rules)
                 {
                     if (rule == null || !_engine.IsStandaloneRule(rule)) continue;
                     if (InvalidRuleReason(rule) != null || _engine.IsScoredRule(rule)) continue;
-                    sb.AppendLine("· [不参与评分] " + RuleDescription(rule) + "：不参与评分，不计入硬/软约束");
+                    sb.AppendLine("· [不参与评分] [" + StatsDisplayFormatter.RulePriorityName(rule.Priority) + "] "
+                        + RuleDescription(rule) + "：不参与评分，不计入硬/软约束");
                 }
             }
             await DialogHelper.ShowMessageAsync(this.XamlRoot, "排座结果详情", sb.ToString(), "关闭");
@@ -684,6 +691,8 @@ namespace ClassSeating.WinUI.Pages
         private void RebuildMetricSelectors()
         {
             List<Student> students = _state.Class?.Students ?? [];
+            string signature = StatsDisplayFormatter.StudentOptionSignature(students);
+            if (string.Equals(signature, _metricStudentSignature, StringComparison.Ordinal)) return;
             string previousSubject = SelectedMetricId(CboMetricSubject, _metricSubjectIds);
             string previousAnchor = SelectedMetricId(CboMetricAnchor, _metricAnchorIds);
 
@@ -717,6 +726,7 @@ namespace ClassSeating.WinUI.Pages
                 int anchorIndex = _metricAnchorIds.IndexOf(previousAnchor);
                 if (anchorIndex < 0) anchorIndex = 0;
                 CboMetricAnchor.SelectedIndex = _metricAnchorIds.Count > 0 ? anchorIndex : -1;
+                _metricStudentSignature = signature;
             }
             finally
             {
@@ -886,12 +896,7 @@ namespace ClassSeating.WinUI.Pages
                     recent.Append(StatsDisplayFormatter.SnapshotShortName(sample.Snapshot, index))
                         .Append(' ').Append(StatsDisplayFormatter.MetricValue(sample.Value));
                 }
-                string header = "最近取值（有效 " + validCount + " 份"
-                    + (validCount > recentIndices.Count
-                        ? "，仅列出最近 " + recentIndices.Count + " 份，另有 "
-                            + (validCount - recentIndices.Count) + " 份更早记录未列出"
-                        : "，最多列出 " + recentLimit + " 份有记录的快照")
-                    + "）：";
+                string header = StatsDisplayFormatter.MetricRecentHeader(validCount, recentIndices.Count);
                 string text = recent.Length > 0 ? header + recent : "现有快照中没有该学生的有效座位记录";
                 AddPlaceholder(MetricTableHost, text);
                 _report.AppendLine(text);
@@ -1423,13 +1428,21 @@ namespace ClassSeating.WinUI.Pages
             }
 
             int total = male + female + other;
-            if (total == 0 && unknown == 0 && emptyActive == 0)
+            if (total == 0)
             {
-                AddPlaceholder(GenderStatsHost, "暂无已入座学生");
-                AddFooter(GenderStatsHost, DistributionScopeText(unseated));
+                string emptyText = StatsDisplayFormatter.GenderEmptyMessage(unknown);
+                AddPlaceholder(GenderStatsHost, emptyText);
+                if (unknown > 0)
+                    AddStatRow(GenderStatsHost, "未填写", unknown + " 人", 0, palette.StatEmpty);
+                if (emptyActive > 0)
+                    AddStatRow(GenderStatsHost, "空座", emptyActive + " 个", 1, palette.StatEmpty);
+                string emptyScope = StatsDisplayFormatter.GenderScope(unseated, unknown, total);
+                AddFooter(GenderStatsHost, emptyScope);
                 _report.AppendLine("【性别比例】");
-                _report.AppendLine("暂无已入座学生。");
-                _report.AppendLine(DistributionScopeText(unseated) + "。");
+                _report.AppendLine(emptyText + "。");
+                if (unknown > 0) _report.AppendLine("未填写：" + unknown + " 人（未计入比例）");
+                if (emptyActive > 0) _report.AppendLine("空座：" + emptyActive + " 个");
+                _report.AppendLine(emptyScope + "。");
                 _report.AppendLine();
                 return;
             }
@@ -1456,8 +1469,7 @@ namespace ClassSeating.WinUI.Pages
                 AddStatRow(GenderStatsHost, "空座", emptyActive + " 个",
                     (double)emptyActive / Math.Max(baseline, emptyActive), palette.StatEmpty);
 
-            string scope = DistributionScopeText(unseated)
-                + (unknown > 0 ? "；性别比例按已填写性别的 " + total + " 人计算" : "");
+            string scope = StatsDisplayFormatter.GenderScope(unseated, unknown, total);
             AddFooter(GenderStatsHost, scope);
             _report.AppendLine(scope + "。");
             _report.AppendLine();
@@ -1495,11 +1507,13 @@ namespace ClassSeating.WinUI.Pages
             {
                 string emptyText = missing > 0
                     ? "暂无已填写的视力数据（" + missing + " 人未填写）" : "暂无已入座学生";
+                string emptyFooter = StatsDisplayFormatter.DistributionFooter(unseated, missing, "视力");
                 AddPlaceholder(VisionStatsHost, emptyText);
-                AddFooter(VisionStatsHost, DistributionScopeText(unseated));
+                AddFooter(VisionStatsHost, "视力低于 4.8 的学生建议安排前排 · " + emptyFooter);
                 _report.AppendLine("【视力分布】");
                 _report.AppendLine(emptyText + "。");
-                _report.AppendLine(DistributionScopeText(unseated) + "。");
+                _report.AppendLine(emptyFooter + "。");
+                _report.AppendLine("视力低于 4.8 的学生建议安排前排。");
                 _report.AppendLine();
                 return;
             }
@@ -1531,9 +1545,8 @@ namespace ClassSeating.WinUI.Pages
             _report.AppendLine("视力低于 4.8 的学生建议安排前排。");
             _report.AppendLine();
 
-            AddFooter(VisionStatsHost, "视力低于 4.8 的学生建议安排前排 · 按已入座学生统计"
-                + (missing > 0 ? "，未填写视力 " + missing + " 人未计入" : "")
-                + (unseated > 0 ? "，未入座 " + unseated + " 人未计入" : ""));
+            AddFooter(VisionStatsHost, "视力低于 4.8 的学生建议安排前排 · "
+                + StatsDisplayFormatter.DistributionFooter(unseated, missing, "视力"));
         }
 
         private void BuildHeightStats(Classroom room, int unseated)
@@ -1567,11 +1580,12 @@ namespace ClassSeating.WinUI.Pages
             {
                 string emptyText = missing > 0
                     ? "暂无已填写的身高数据（" + missing + " 人未填写）" : "暂无已入座学生";
+                string emptyFooter = StatsDisplayFormatter.DistributionFooter(unseated, missing, "身高");
                 AddPlaceholder(HeightStatsHost, emptyText);
-                AddFooter(HeightStatsHost, DistributionScopeText(unseated));
+                AddFooter(HeightStatsHost, emptyFooter);
                 _report.AppendLine("【身高分布】");
                 _report.AppendLine(emptyText + "。");
-                _report.AppendLine(DistributionScopeText(unseated) + "。");
+                _report.AppendLine(emptyFooter + "。");
                 _report.AppendLine();
                 return;
             }
@@ -1594,9 +1608,7 @@ namespace ClassSeating.WinUI.Pages
             _report.AppendLine(DistributionScopeText(unseated) + "。");
             _report.AppendLine();
 
-            AddFooter(HeightStatsHost, "按已入座学生统计"
-                + (missing > 0 ? "，未填写身高 " + missing + " 人未计入" : "")
-                + (unseated > 0 ? "，未入座 " + unseated + " 人未计入" : ""));
+            AddFooter(HeightStatsHost, StatsDisplayFormatter.DistributionFooter(unseated, missing, "身高"));
         }
 
         #endregion
@@ -1640,7 +1652,9 @@ namespace ClassSeating.WinUI.Pages
                 }
                 else
                 {
-                    analysis = engine.AnalyzeRule(rule);
+                    // EvaluateAllRules 刚完成同一布局的顶层评价，分析复用缓存避免大型排序规则重复 O(N²) 求解；
+                    // 诊断明细仍由 AnalyzeRuleUsingCache 按规则类型生成。
+                    analysis = engine.AnalyzeRuleUsingCache(rule);
                     _ruleAnalyses.Add(analysis);
                     satisfied = analysis.IsSatisfied;
                     iconText = satisfied ? "✓" : "✗";
@@ -1659,6 +1673,10 @@ namespace ClassSeating.WinUI.Pages
                     VerticalAlignment = VerticalAlignment.Top,
                     Foreground = Visuals.Brush(iconColor)
                 };
+                string iconName = invalidReason != null ? "无效规则"
+                    : (!scored ? "不参与评分" : (satisfied ? "已满足" : "未满足"));
+                AutomationProperties.SetName(icon, iconName);
+                if (invalidReason != null) ToolTipService.SetToolTip(icon, "规则无效：" + invalidReason);
                 Grid.SetColumn(icon, 0);
                 row.Children.Add(icon);
 
@@ -1696,18 +1714,22 @@ namespace ClassSeating.WinUI.Pages
                 Grid.SetColumn(sentencePanel, 1);
                 row.Children.Add(sentencePanel);
 
-                _report.AppendLine(iconText + " " + text
+                _report.AppendLine(iconText + " [" + StatsDisplayFormatter.RulePriorityName(rule.Priority) + "] "
+                    + text
                     + (string.IsNullOrEmpty(metric) ? "" : "（" + metric + "）")
                     + (analysis == null || string.IsNullOrEmpty(analysis.Explanation)
                         ? "" : " · " + analysis.Explanation));
 
+                string priorityName = StatsDisplayFormatter.RulePriorityName(rule.Priority);
                 TextBlock priority = new()
                 {
-                    Text = PriorityText(rule.Priority),
+                    Text = StatsDisplayFormatter.RulePriorityShort(rule.Priority),
                     FontSize = 11,
                     Foreground = Visuals.Brush(palette.SeatSubText),
                     VerticalAlignment = VerticalAlignment.Top
                 };
+                ToolTipService.SetToolTip(priority, "优先级：" + priorityName);
+                AutomationProperties.SetName(priority, "优先级：" + priorityName);
                 Grid.SetColumn(priority, 2);
                 row.Children.Add(priority);
 
@@ -1731,17 +1753,6 @@ namespace ClassSeating.WinUI.Pages
         {
             try { return rule.GetFriendlyDescription(_state.Class.Students); }
             catch { return rule.Name ?? rule.RuleType.ToString(); }
-        }
-
-        private static string PriorityText(RulePriority priority)
-        {
-            return priority switch
-            {
-                RulePriority.Hard => "硬",
-                RulePriority.High => "高",
-                RulePriority.Medium => "中",
-                _ => "低",
-            };
         }
 
         #endregion
@@ -1780,6 +1791,8 @@ namespace ClassSeating.WinUI.Pages
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = Visuals.Brush(color)
             };
+            AutomationProperties.SetName(bar, (label ?? "") + "：" + (value ?? ""));
+            if (!string.IsNullOrEmpty(tooltip)) AutomationProperties.SetHelpText(bar, tooltip);
             Grid.SetColumn(bar, 1);
             row.Children.Add(bar);
 

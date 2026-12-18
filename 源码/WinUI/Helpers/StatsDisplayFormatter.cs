@@ -64,6 +64,108 @@ namespace ClassSeating.WinUI.Helpers
             return value.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
         }
 
+        public static string RulePriorityShort(RulePriority priority)
+        {
+            return priority switch
+            {
+                RulePriority.Hard => "硬性",
+                RulePriority.High => "高",
+                RulePriority.Medium => "中",
+                _ => "低",
+            };
+        }
+
+        public static string RulePriorityName(RulePriority priority)
+        {
+            return priority switch
+            {
+                RulePriority.Hard => "硬性约束",
+                RulePriority.High => "高优先级",
+                RulePriority.Medium => "中优先级",
+                _ => "低优先级",
+            };
+        }
+
+        /// <summary>性别比例缺少有效性别数据时的占位说明，区分无人入座与已入座但未填写性别。</summary>
+        public static string GenderEmptyMessage(int unknown)
+        {
+            return unknown > 0
+                ? "暂无已填写性别的学生（" + unknown.ToString(CultureInfo.InvariantCulture) + " 人未填写）"
+                : "暂无已入座学生";
+        }
+
+        /// <summary>性别比例脚注：未填写者不进入比例分母，区分“无人填写”与“部分填写”。</summary>
+        public static string GenderScope(int unseated, int unknown, int total)
+        {
+            string scope = "按已入座学生统计"
+                + (unseated > 0 ? "（未入座 " + unseated.ToString(CultureInfo.InvariantCulture) + " 人未计入）" : "");
+            if (unknown > 0)
+            {
+                scope += total > 0
+                    ? "；性别比例按已填写性别的 " + total.ToString(CultureInfo.InvariantCulture) + " 人计算"
+                    : "；未填写性别 " + unknown.ToString(CultureInfo.InvariantCulture) + " 人未计入比例";
+            }
+            return scope;
+        }
+
+        /// <summary>视力/身高分布脚注：页面脚注与复制报告共用同一口径。</summary>
+        public static string DistributionFooter(int unseated, int missing, string missingLabel)
+        {
+            StringBuilder sb = new();
+            sb.Append("按已入座学生统计");
+            if (missing > 0)
+            {
+                sb.Append("，未填写").Append(string.IsNullOrEmpty(missingLabel) ? "" : missingLabel)
+                    .Append(' ').Append(missing.ToString(CultureInfo.InvariantCulture)).Append(" 人未计入");
+            }
+            if (unseated > 0)
+                sb.Append("，未入座 ").Append(unseated.ToString(CultureInfo.InvariantCulture)).Append(" 人未计入");
+            return sb.ToString();
+        }
+
+        /// <summary>跨快照指标单对象“最近取值”表头：未截断时不再显示“最多列出 N 份”。</summary>
+        public static string MetricRecentHeader(int validCount, int shownCount)
+        {
+            int valid = Math.Max(0, validCount);
+            int shown = Math.Min(valid, Math.Max(0, shownCount));
+            string text = "最近取值（有效 " + valid.ToString(CultureInfo.InvariantCulture) + " 份";
+            if (valid > shown)
+            {
+                text += "，仅列出最近 " + shown.ToString(CultureInfo.InvariantCulture) + " 份，另有 "
+                    + (valid - shown).ToString(CultureInfo.InvariantCulture) + " 份更早记录未列出";
+            }
+            return text + "）：";
+        }
+
+        /// <summary>
+        /// 跨快照指标对象/参照下拉选项签名：学生 Id/姓名或顺序变化时才重建下拉项，
+        /// 避免每次座位变动刷新统计都清空并重建大班级的 ComboBox。
+        /// </summary>
+        public static string StudentOptionSignature(IReadOnlyList<Student> students)
+        {
+            if (students == null || students.Count == 0) return "";
+            StringBuilder sb = new();
+            foreach (Student s in students)
+            {
+                if (s == null) continue;
+                AppendOptionToken(sb, s.Id);
+                sb.Append('|');
+                AppendOptionToken(sb, s.Name);
+                sb.Append(';');
+            }
+            return sb.ToString();
+        }
+
+        private static void AppendOptionToken(StringBuilder sb, string value)
+        {
+            if (value == null)
+            {
+                sb.Append("-1");
+                return;
+            }
+            sb.Append(value.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(value);
+        }
+
         public static string FairnessRow(double avgRow)
         {
             return avgRow.ToString("0.0", CultureInfo.InvariantCulture);

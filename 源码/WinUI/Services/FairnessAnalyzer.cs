@@ -83,6 +83,8 @@ namespace ClassSeating.WinUI.Services
                 };
 
                 Seat current = currentSeats.TryGetValue(SeatKey(student.Id), out Seat found) ? found : null;
+                // 当前同桌组与快照无关，按学生预计算一次；大班级/多快照下避免每份快照都扫描分组并分配集合。
+                HashSet<string> currentMates = current != null ? GetCurrentDeskmates(room, current) : null;
                 int rowSum = 0;
                 foreach (SeatingSnapshot snap in snapshots)
                 {
@@ -102,7 +104,8 @@ namespace ClassSeating.WinUI.Services
                     if (current != null && current.Row == pair.Row && current.Column == pair.Column)
                         fairness.SeatRepeatCount++;
 
-                    if (current != null && SameDeskmate(room, snap, current, student.Id))
+                    if (currentMates != null && currentMates.Count > 0
+                        && SameDeskmate(room, snap, student.Id, currentMates))
                         fairness.DeskmateRepeatCount++;
                 }
 
@@ -271,17 +274,18 @@ namespace ClassSeating.WinUI.Services
             return streak;
         }
 
-        private static bool SameDeskmate(Classroom room, SeatingSnapshot snap, Seat currentSeat,
-            string studentId)
+        private static bool SameDeskmate(Classroom room, SeatingSnapshot snap, string studentId,
+            HashSet<string> currentMates)
         {
-            if (room == null || snap == null || currentSeat == null) return false;
+            if (room == null || snap == null || currentMates == null || currentMates.Count == 0)
+                return false;
             StudentSeatPair before = snap.GetStudentSeat(studentId);
             if (before == null) return false;
 
             HashSet<string> prevMates = GetSnapshotDeskmates(room, snap, before);
             if (prevMates.Count == 0) return false;
 
-            foreach (string mateId in GetCurrentDeskmates(room, currentSeat))
+            foreach (string mateId in currentMates)
             {
                 if (prevMates.Contains(mateId)) return true;
             }
