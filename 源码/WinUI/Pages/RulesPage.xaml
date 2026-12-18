@@ -58,12 +58,15 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <ComboBox x:Name="CboFilter" HorizontalAlignment="Stretch"
+                                      AutomationProperties.Name="按启用状态筛选"
                                       ToolTipService.ToolTip="按启用状态筛选"
                                       SelectionChanged="Filter_SelectionChanged" />
                             <ComboBox x:Name="CboTypeFilter" Grid.Column="1" HorizontalAlignment="Stretch"
+                                      AutomationProperties.Name="按规则类型筛选"
                                       ToolTipService.ToolTip="按规则类型筛选"
                                       SelectionChanged="Filter_SelectionChanged" />
                             <ComboBox x:Name="CboSortRules" Grid.Column="2" HorizontalAlignment="Stretch"
+                                      AutomationProperties.Name="规则排序方式"
                                       ToolTipService.ToolTip="同级规则的排列顺序"
                                       SelectionChanged="RuleSort_SelectionChanged" />
                         </Grid>

@@ -1827,7 +1827,7 @@ namespace ClassSeating.WinUI
         }
 
         /// <summary>状态栏刚统计过同一教室的座位占用时直接复用计数，避免导航栏再扫一遍整张座位表。</summary>
-        private void UpdateNavHeader(string tag, Classroom roomForUsage, int activeSeats, int seatedStudents)
+        private void UpdateNavHeader(string tag, Classroom roomForUsage, int capacitySeats, int seatedStudents)
         {
             if (BarTitle == null) return;
             bool global = tag == "library" || tag == "settings";
@@ -1840,21 +1840,23 @@ namespace ClassSeating.WinUI
             {
                 ClassGroup cls = _state.Class;
                 Classroom classroom = cls.Classroom;
-                int active = 0;
+                int capacity = 0;
                 int seated = 0;
                 if (classroom != null)
                 {
                     if (roomForUsage != null && ReferenceEquals(roomForUsage, classroom))
                     {
-                        active = activeSeats;
+                        capacity = capacitySeats;
                         seated = seatedStudents;
                     }
                     else
                     {
-                        classroom.GetSeatUsage(out active, out seated, out _);
+                        SeatOccupancySummary usage = SeatOccupancySummary.From(classroom, cls.Students.Count);
+                        capacity = usage.Capacity;
+                        seated = usage.Seated;
                     }
                 }
-                BarSubtitle.Text = module + " · " + cls.Students.Count + " 名学生 · " + seated + "/" + active + " 座";
+                BarSubtitle.Text = module + " · " + cls.Students.Count + " 名学生 · " + seated + "/" + capacity + " 座";
             }
             BarDirtyText.Visibility = _state != null && _state.IsDirty ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -3401,13 +3403,16 @@ namespace ClassSeating.WinUI
             ClassGroup cls = _state.Class;
             StatusClassText.Text = "班级：" + (string.IsNullOrEmpty(cls.Name) ? "未命名班级" : cls.Name);
             StatusStudentText.Text = "学生：" + cls.Students.Count;
-            int active = 0;
-            int seated = 0;
+            StatusSeatText.Text = "座位：—";
             Classroom room = cls.Classroom;
+            int capacity = 0;
+            int seated = 0;
             if (room != null)
             {
-                room.GetSeatUsage(out active, out seated, out _);
-                StatusSeatText.Text = "座位：" + seated + "/" + active;
+                room.GetSeatUsage(out int active, out seated, out int occupiedActive);
+                SeatOccupancySummary usage = SeatOccupancySummary.FromUsage(active, seated, occupiedActive, cls.Students.Count);
+                capacity = usage.Capacity;
+                StatusSeatText.Text = "座位：" + seated + "/" + capacity;
             }
             BtnUndo.IsEnabled = _state.CanUndo && !_isBusy;
             BtnRedo.IsEnabled = _state.CanRedo && !_isBusy;
@@ -3425,7 +3430,7 @@ namespace ClassSeating.WinUI
             ToolTipService.SetToolTip(BtnSave, _state.IsDirty
                 ? "保存当前班级（有未保存修改）(Ctrl+S)"
                 : "保存班级 (Ctrl+S)");
-            UpdateNavHeader(_currentPageTag, room, active, seated);
+            UpdateNavHeader(_currentPageTag, room, capacity, seated);
             UpdateTabHeaders();
         }
 

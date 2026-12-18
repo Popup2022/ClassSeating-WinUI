@@ -41,22 +41,9 @@ namespace ClassSeating.WinUI.Helpers
             string podiumH = "height:" + (podiumCols * 54) + "px;";
             string podiumW = "width:" + (podiumCols * 112) + "px;";
 
-            // 入座口径与统计页/状态栏一致：所有座位上的学生都算已入座（含历史/异常残留在停用座位上的学生）；
-            // 容量也把“停用但有人”的座位计入，避免出现已入座人数大于容量的显示。
-            int seated = 0;
-            int inactiveOccupied = 0;
-            for (int r = 0; r < room.Rows; r++)
-            {
-                for (int c = 0; c < room.Columns; c++)
-                {
-                    Seat seat = room.Seats == null ? null : room.Seats[r, c];
-                    if (seat == null || seat.Student == null) continue;
-                    seated++;
-                    if (!seat.IsActive) inactiveOccupied++;
-                }
-            }
-            int activeSeats = room.GetActiveSeatCount();
-            int capacity = activeSeats + inactiveOccupied;
+            // 入座口径与统计页/状态栏共用 SeatOccupancySummary：已入座包含历史/异常残留在停用座位上的学生，
+            // 可用容量把“停用但有人”的座位计入（有效座位 + 停用占用），保证 容量 - 已入座 = 空座。
+            SeatOccupancySummary occupancy = SeatOccupancySummary.From(room, studentCount);
 
             StringBuilder sb = new();
             sb.AppendLine("<!DOCTYPE html>");
@@ -151,8 +138,8 @@ namespace ClassSeating.WinUI.Helpers
             if (room.Direction == ClassroomDirection.East)
                 sb.AppendLine("<div class=\"podium v\" style=\"" + podiumH + "\">讲台</div>");
             sb.AppendLine("</div>");
-            sb.AppendLine("<div class=\"footer\">已入座 " + seated + "/" + capacity + " 人 · 学生 "
-                + studentCount + " 人 · 规则 " + ruleCount + " 条 · 导出时间 "
+            sb.AppendLine("<div class=\"footer\">已入座 " + occupancy.Seated + "/" + occupancy.Capacity + " 人 · 学生 "
+                + occupancy.StudentCount + " 人 · 规则 " + ruleCount + " 条 · 导出时间 "
                 + exportTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + "</div>");
             sb.AppendLine("</body></html>");
             return sb.ToString();

@@ -1,0 +1,52 @@
+using System;
+using ClassSeating.Models;
+
+namespace ClassSeating.WinUI.Helpers
+{
+    /// <summary>
+    /// 统计页、可打印座位表与状态栏共用的座位占用口径：
+    /// 已入座包含停在用座位上的学生（旧/异常数据）；可用容量 = 有效座位 + 停在用但仍有学生的座位；
+    /// 空座只统计空着的有效座位，因此始终满足 可用容量 - 已入座 = 空座。
+    /// </summary>
+    public readonly struct SeatOccupancySummary
+    {
+        public int StudentCount { get; }
+        public int ActiveSeats { get; }
+        public int Seated { get; }
+        public int OccupiedActive { get; }
+        public int InactiveOccupied { get; }
+        public int Capacity { get; }
+        public int Empty { get; }
+        public int Unseated { get; }
+
+        private SeatOccupancySummary(int studentCount, int activeSeats, int seated, int occupiedActive)
+        {
+            studentCount = Math.Max(0, studentCount);
+            activeSeats = Math.Max(0, activeSeats);
+            seated = Math.Max(0, seated);
+            occupiedActive = Math.Max(0, Math.Min(occupiedActive, seated));
+            if (activeSeats > 0) occupiedActive = Math.Min(occupiedActive, activeSeats);
+            StudentCount = studentCount;
+            ActiveSeats = activeSeats;
+            Seated = seated;
+            OccupiedActive = occupiedActive;
+            InactiveOccupied = Math.Max(0, seated - occupiedActive);
+            Capacity = activeSeats + InactiveOccupied;
+            Empty = Math.Max(0, activeSeats - occupiedActive);
+            Unseated = Math.Max(0, studentCount - seated);
+        }
+
+        public static SeatOccupancySummary From(Classroom room, int studentCount)
+        {
+            if (room == null) return FromUsage(0, 0, 0, studentCount);
+            room.GetSeatUsage(out int activeSeats, out int seated, out int occupiedActive);
+            return FromUsage(activeSeats, seated, occupiedActive, studentCount);
+        }
+
+        public static SeatOccupancySummary FromUsage(int activeSeats, int seatedStudents,
+            int occupiedActiveSeats, int studentCount)
+        {
+            return new SeatOccupancySummary(studentCount, activeSeats, seatedStudents, occupiedActiveSeats);
+        }
+    }
+}

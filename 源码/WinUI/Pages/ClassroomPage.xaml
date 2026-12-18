@@ -53,7 +53,8 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="CboDirection" Header="讲台方向" HorizontalAlignment="Stretch" />
+                            <ComboBox x:Name="CboDirection" Header="讲台方向" HorizontalAlignment="Stretch"
+                                      ToolTipService.ToolTip="选择讲台相对座位的方向；预览与座位表会按该方向旋转" />
                             <NumberBox x:Name="NumPodium" Grid.Column="1" Header="讲台宽度" Minimum="0" Maximum="60"
                                        ToolTipService.ToolTip="讲台沿讲台方向占用的格数（最多不超过列数）；0 = 自动（约 60%）"
                                        SpinButtonPlacementMode="Compact" Value="4" />

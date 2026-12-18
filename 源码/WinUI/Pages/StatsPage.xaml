@@ -43,14 +43,14 @@
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource MetricCardStyle}" MinWidth="112"
-                        ToolTipService.ToolTip="当前座位图上的学生人数 / 名单学生总数">
+                        ToolTipService.ToolTip="当前座位图上的学生人数（含停在用座位上的学生） / 名单学生总数">
                     <StackPanel Spacing="2">
                         <TextBlock x:Name="LblSeated" Style="{StaticResource MetricValueStyle}" Text="0" />
                         <TextBlock Text="已入座" Style="{StaticResource MetricLabelStyle}" />
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource MetricCardStyle}" MinWidth="112"
-                        ToolTipService.ToolTip="空着的有效座位数 / 有效座位总数（停用座位不计入有效座位）">
+                        ToolTipService.ToolTip="空着的有效座位数 / 可用容量（有效座位 + 停用但仍有学生的座位；容量 - 已入座 = 空座）">
                     <StackPanel Spacing="2">
                         <TextBlock x:Name="LblEmpty" Style="{StaticResource MetricValueStyle}" Text="0" />
                         <TextBlock Text="空座" Style="{StaticResource MetricLabelStyle}" />
@@ -82,17 +82,16 @@
 
             <Border Style="{StaticResource CardStyle}">
                 <StackPanel Spacing="8">
-                    <Grid>
-                        <TextBlock Text="最近排座结果" Style="{StaticResource SectionTitleStyle}" />
-                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                            <Button x:Name="BtnLatestReport" Content="查看排座报告" IsEnabled="False"
-                                    ToolTipService.ToolTip="查看最近一次自动排座的完整报告（违规、诊断、求解指标）"
-                                    Click="BtnLatestReport_Click" />
-                            <Button x:Name="BtnCopyHistory" Content="复制结果历史" Style="{StaticResource QuietButtonStyle}"
-                                    IsEnabled="False" ToolTipService.ToolTip="把会话内所有排座结果历史复制为纯文本"
-                                    Click="BtnCopyHistory_Click" />
-                        </StackPanel>
-                    </Grid>
+                    <controls:WrappingPanel HorizontalSpacing="8" VerticalSpacing="6">
+                        <TextBlock Text="最近排座结果" Style="{StaticResource SectionTitleStyle}"
+                                   VerticalAlignment="Center" />
+                        <Button x:Name="BtnLatestReport" Content="查看排座报告" IsEnabled="False"
+                                ToolTipService.ToolTip="查看最近一次自动排座的完整报告（违规、诊断、求解指标）"
+                                Click="BtnLatestReport_Click" />
+                        <Button x:Name="BtnCopyHistory" Content="复制结果历史" Style="{StaticResource QuietButtonStyle}"
+                                IsEnabled="False" ToolTipService.ToolTip="把会话内所有排座结果历史复制为纯文本"
+                                Click="BtnCopyHistory_Click" />
+                    </controls:WrappingPanel>
                     <TextBlock x:Name="LblResultSummary" Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
                                Text="还没有自动排座结果；排座后（F5）无需回弹窗，这里可以直接查看报告与历次结果。" />
                     <StackPanel x:Name="ResultHistoryHost" Spacing="4" />
@@ -168,21 +167,25 @@
                                Text="选择统计指标与对象，查看它在历次已保存且有人入座的快照（按时间从旧到新）中的变化趋势、平均数与中位数；距离 = 排差 + 列差。快照布局变化时，排号与距离仅作近似比较。" />
                     <controls:WrappingPanel HorizontalSpacing="10" VerticalSpacing="8">
                         <ComboBox x:Name="CboMetric" Header="指标" MinWidth="190"
+                                  AutomationProperties.Name="跨快照指标"
                                   ToolTipService.ToolTip="选择要查看的指标：排号 1 为靠讲台第一排，列号 1 为最左列；距离 = 排差 + 列差" />
                         <ComboBox x:Name="CboMetricSubject" Header="统计对象" MinWidth="160"
+                                  AutomationProperties.Name="跨快照指标统计对象"
                                   ToolTipService.ToolTip="选择统计对象：全班平均或班级名单中的某名学生" />
                         <ComboBox x:Name="CboMetricAnchor" Header="参照同学" MinWidth="160"
+                                  AutomationProperties.Name="跨快照指标参照同学"
                                   ToolTipService.ToolTip="距离类指标需要选择一名参照同学；统计对象与参照相同时会自动改选其他同学" />
                         <Button Content="复制指标数据" Style="{StaticResource QuietButtonStyle}"
                                 VerticalAlignment="Bottom" Click="BtnCopyMetric_Click"
-                                ToolTipService.ToolTip="把当前跨快照指标复制为 CSV 文本（含每份快照的取值）" />
+                                ToolTipService.ToolTip="把当前跨快照指标复制为 CSV 文本（含每份快照的取值，复制前按当前座位重算）" />
                     </controls:WrappingPanel>
                     <Grid x:Name="MetricChartHost" Height="160" SizeChanged="MetricChart_SizeChanged"
                           AutomationProperties.Name="跨快照指标趋势图"
-                          ToolTipService.ToolTip="趋势线按时间从旧到新绘制；至少需要 2 份有效快照，悬停下方摘要与明细表可查看具体数值">
+                          ToolTipService.ToolTip="趋势线按时间从旧到新绘制；至少需要 2 份有效快照，悬停折线数据点可查看具体数值，停用座位不计入">
                         <Canvas x:Name="MetricCanvas" />
                     </Grid>
-                    <TextBlock x:Name="LblMetricSummary" Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="LblMetricSummary" Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite" />
                     <StackPanel x:Name="MetricTableHost" Spacing="4" />
                 </StackPanel>
             </Border>

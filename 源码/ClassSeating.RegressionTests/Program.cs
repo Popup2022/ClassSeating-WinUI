@@ -274,6 +274,8 @@ internal static class Program
             Test("规则参数保存前校验", RuleParamValidation),
             Test("导入预览筛选截断与只读投影", ImportPreviewPresenterFiltersAndTruncates),
             Test("可打印座位表停用学生与文件名清洗", PrintableHtmlKeepsInactiveOccupants),
+            Test("统计占用口径与报告格式一致", StatsOccupancyAndFormatConsistency),
+            Test("跨快照指标忽略停用座位", CrossSnapshotMetricsIgnoreInactiveSeats),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
             Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
@@ -12485,6 +12487,137 @@ internal static class Program
             "空班级名应回退为“班级”");
         Assert(SeatingPrintableHtml.Html("a<b>&\"") == "a&lt;b&gt;&amp;&quot;",
             "HTML 辅助方法转义口径不正确");
+    }
+
+    private static void StatsOccupancyAndFormatConsistency()
+    {
+        // 空班级：已入座 0 / 学生 0，空座 = 可用容量。
+        var emptyRoom = new Classroom(2, 3);
+        SeatOccupancySummary empty = SeatOccupancySummary.From(emptyRoom, 0);
+        Assert(empty.StudentCount == 0 && empty.ActiveSeats == 6 && empty.Seated == 0
+            && empty.OccupiedActive == 0 && empty.InactiveOccupied == 0 && empty.Capacity == 6
+            && empty.Empty == 6 && empty.Unseated == 0,
+            "空班级占用统计错误：" + empty.Seated + "/" + empty.Capacity);
+        DateTime exportTime = new(2026, 12, 19, 1, 2, 0);
+        string emptyHtml = SeatingPrintableHtml.Build(emptyRoom, "空班", 0, 1, exportTime);
+        Assert(emptyHtml.Contains("已入座 0/6 人") && emptyHtml.Contains("学生 0 人")
+            && emptyHtml.Contains("规则 1 条"),
+            "空班级可打印座位表页脚口径错误");
+
+        // 部分入座 + 停用空座 + 停用占用：
+        // 2 排 × 3 列，有效座位 4，停用占用 1，可用容量 5，已入座 3，空座 2，名单 4 人（未入座 1）。
+        var room = new Classroom(2, 3);
+        var a = Student("a", "甲"); a.Gender = Gender.Male; a.Height = 165; a.Vision = 5.0;
+        var b = Student("b", "乙"); b.Gender = Gender.Female; b.Height = 175; b.Vision = 4.5;
+        var c = Student("c", "丙"); c.Gender = Gender.Other;
+        var d = Student("d", "丁");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].IsActive = false;
+        room.Seats[0, 2].Student = c;
+        room.Seats[1, 0].IsActive = false;
+        room.Seats[1, 1].IsActive = true;
+        room.Seats[1, 2].IsActive = true;
+        SeatOccupancySummary occ = SeatOccupancySummary.From(room, 4);
+        Assert(occ.StudentCount == 4 && occ.ActiveSeats == 4 && occ.Seated == 3
+            && occ.OccupiedActive == 2 && occ.InactiveOccupied == 1 && occ.Capacity == 5
+            && occ.Empty == 2 && occ.Unseated == 1,
+            "部分入座/停用占用统计错误：" + occ.Seated + "/" + occ.Capacity + " 空 " + occ.Empty);
+        Assert(occ.Capacity - occ.Seated == occ.Empty,
+            "可用容量 - 已入座 应等于空座");
+        int capacitySum = 0, seatedSum = 0;
+        for (int r = 0; r < room.Rows; r++)
+        {
+            for (int col = 0; col < room.Columns; col++)
+            {
+                Seat seat = room.Seats[r, col];
+                // 与统计页每排分布/可打印座位表一致：停用但仍有学生的座位计入容量。
+                if (seat.IsActive || seat.Student != null) capacitySum++;
+                if (seat.Student != null) seatedSum++;
+            }
+        }
+        Assert(capacitySum == occ.Capacity && seatedSum == occ.Seated,
+            "每排分布容量/已入座合计与顶部指标口径不一致：" + capacitySum + "/" + seatedSum);
+        string partialHtml = SeatingPrintableHtml.Build(room, "边界班", 4, 2, exportTime);
+        Assert(partialHtml.Contains("已入座 3/5 人") && partialHtml.Contains("学生 4 人")
+            && partialHtml.Contains("丙（已停用）"),
+            "部分入座/停用占用的可打印座位表口径错误");
+
+        // 大班级边界：60×60 满座容量下只放 1 人。
+        var big = new Classroom(60, 60);
+        big.Seats[59, 59].Student = Student("z", "末");
+        SeatOccupancySummary bigOcc = SeatOccupancySummary.From(big, 3600);
+        Assert(bigOcc.ActiveSeats == 3600 && bigOcc.Seated == 1 && bigOcc.Capacity == 3600
+            && bigOcc.Empty == 3599 && bigOcc.Unseated == 3599,
+            "大班级占用统计错误：" + bigOcc.Seated + "/" + bigOcc.Capacity + " 空 " + bigOcc.Empty);
+
+        Assert(StatsDisplayFormatter.ConstraintCount(0, 0) == "无"
+            && StatsDisplayFormatter.ConstraintCount(2, 3) == "2 / 3",
+            "约束计数“无”与数值格式口径不一致");
+        Assert(StatsDisplayFormatter.Percent(0, 0) == "0%"
+            && StatsDisplayFormatter.Percent(1, 3) == "33%"
+            && StatsDisplayFormatter.Percent(2, 3) == "67%"
+            && StatsDisplayFormatter.Percent(5, 8) == "63%"
+            && StatsDisplayFormatter.Percent(1, 8) == "13%",
+            "百分比舍入口径不一致：" + StatsDisplayFormatter.Percent(5, 8) + "/" + StatsDisplayFormatter.Percent(1, 8));
+        Assert(StatsDisplayFormatter.AxisTick(3.0) == "3" && StatsDisplayFormatter.AxisTick(3.25) == "3.25"
+            && StatsDisplayFormatter.MetricValue(double.NaN) == ""
+            && StatsDisplayFormatter.MetricChange(-0.004) == "0.00"
+            && StatsDisplayFormatter.MetricChange(0.126) == "+0.13",
+            "指标数值/坐标刻度格式不一致");
+        Assert(StatsDisplayFormatter.SnapshotShortName(
+                new SeatingSnapshot { CreateTime = DateTime.MinValue }, 1) == "#2"
+            && StatsDisplayFormatter.SnapshotShortName(
+                new SeatingSnapshot { CreateTime = new DateTime(2026, 12, 19, 8, 5, 0) }, 0) == "12-19 08:05",
+            "快照简称回退编号或时间格式不一致");
+
+        // 无历史样本时当前排号也应保留 1 位小数，与有样本/提示/报告统一。
+        var noSample = new StudentFairness { Name = "戊", Samples = 0, AvgRow = 2.5 };
+        Assert(StatsDisplayFormatter.FairnessValue(noSample).Contains("当前第 2.5 排")
+            && StatsDisplayFormatter.FairnessTooltip(noSample).Contains("当前第 2.5 排")
+            && StatsDisplayFormatter.FairnessReportLine(noSample).Contains("当前第 2.5 排"),
+            "无历史样本的当前排号格式应与平均值一致：" + StatsDisplayFormatter.FairnessValue(noSample));
+
+        var randomResult = new SeatingResult { Seed = 0 };
+        Assert(SeatingReportHtml.BuildPlainText(randomResult, null, null).Contains("随机种子：随机")
+            && SeatingReportHtml.BuildHtml(randomResult, null, null).Contains("<b>随机</b>")
+            && SeatingReportHtml.BuildPlainText(new SeatingResult { Seed = 12345 }, null, null).Contains("随机种子：12345"),
+            "排座报告随机种子口径不一致");
+    }
+
+    private static void CrossSnapshotMetricsIgnoreInactiveSeats()
+    {
+        // 2 排 × 3 列：c 停在用座位 (1,2)，其余 a(0,0)、b(1,1) 有效。
+        var snap = new SeatingSnapshot { Rows = 2, Columns = 3, InactiveSeats = [1 * 3 + 2] };
+        snap.Assignments.Add(Pair("a", 0, 0));
+        snap.Assignments.Add(Pair("b", 1, 1));
+        snap.Assignments.Add(Pair("c", 1, 2));
+        Assert(StatsSnapshotMetrics.Compute(snap, "a", null, SnapshotMetricKind.RowNo) == 1,
+            "有效座位学生排号计算错误");
+        Assert(double.IsNaN(StatsSnapshotMetrics.Compute(snap, "c", null, SnapshotMetricKind.RowNo))
+            && double.IsNaN(StatsSnapshotMetrics.Compute(snap, "c", null, SnapshotMetricKind.ColumnNo)),
+            "停在用座位上的学生不应产生排号/列号样本");
+        double avgRow = StatsSnapshotMetrics.Compute(snap, null, null, SnapshotMetricKind.RowNo);
+        double avgCol = StatsSnapshotMetrics.Compute(snap, null, null, SnapshotMetricKind.ColumnNo);
+        Assert(Math.Abs(avgRow - 1.5) < 1e-9 && Math.Abs(avgCol - 1.5) < 1e-9,
+            "全班平均排号/列号应跳过停用座位学生：期望 1.5，实际 " + avgRow + "/" + avgCol);
+        Assert(StatsSnapshotMetrics.Compute(snap, "b", "a", SnapshotMetricKind.DistanceTo) == 2,
+            "有效座位学生距离计算错误");
+        Assert(double.IsNaN(StatsSnapshotMetrics.Compute(snap, "c", "a", SnapshotMetricKind.DistanceTo))
+            && double.IsNaN(StatsSnapshotMetrics.Compute(snap, "b", "c", SnapshotMetricKind.DistanceTo)),
+            "停用座位上的统计对象/参照同学不应产生距离样本");
+        double avgDistance = StatsSnapshotMetrics.Compute(snap, null, "a", SnapshotMetricKind.DistanceTo);
+        Assert(Math.Abs(avgDistance - 2) < 1e-9,
+            "全班到参照同学的平均距离应跳过停用座位学生：期望 2，实际 " + avgDistance);
+        Assert(double.IsNaN(StatsSnapshotMetrics.Compute(snap, null, "c", SnapshotMetricKind.DistanceTo)),
+            "参照同学停在用座位时全班平均距离应无有效样本");
+        Assert(double.IsNaN(StatsSnapshotMetrics.Compute(null, "a", null, SnapshotMetricKind.RowNo)),
+            "空快照应返回无样本而不是抛异常");
+        Assert(double.IsNaN(StatsSnapshotMetrics.Mean([])) && double.IsNaN(StatsSnapshotMetrics.Median([])),
+            "空样本平均值/中位数应为无样本");
+        Assert(StatsSnapshotMetrics.Median([3, 1, 2]) == 2 && StatsSnapshotMetrics.Median([4, 1, 3, 2]) == 2.5
+            && Math.Abs(StatsSnapshotMetrics.Mean([1, 2, 4]) - 7.0 / 3) < 1e-9,
+            "平均值/中位数计算错误");
     }
 
     private static void RulePresetApplicatorClonesAndDedupes()

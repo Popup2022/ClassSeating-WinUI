@@ -34,6 +34,8 @@
                 <controls:WrappingPanel HorizontalSpacing="6" VerticalSpacing="6">
                     <Grid Width="260">
                         <TextBox x:Name="TxtSearch" PlaceholderText="搜索姓名 / 学号 / 小组 / 备注 / 自定义属性…"
+                                 AutomationProperties.Name="搜索学生"
+                                 ToolTipService.ToolTip="按姓名、学号、小组、备注或自定义属性搜索（Ctrl+F 聚焦）"
                                  TextChanged="TxtSearch_TextChanged" />
                         <Button x:Name="BtnClearSearch" Content="✕" Width="28" Height="28" Padding="0"
                                 FontSize="11" Style="{StaticResource QuietButtonStyle}"
@@ -43,10 +45,13 @@
                                 Click="BtnClearSearch_Click" />
                     </Grid>
                     <ComboBox x:Name="CboGenderFilter" Width="112" VerticalAlignment="Center"
+                              AutomationProperties.Name="按性别筛选"
                               ToolTipService.ToolTip="按性别筛选" SelectionChanged="Filter_SelectionChanged" />
                     <ComboBox x:Name="CboSeatFilter" Width="136" VerticalAlignment="Center"
+                              AutomationProperties.Name="按座位状态筛选"
                               ToolTipService.ToolTip="按座位状态筛选" SelectionChanged="Filter_SelectionChanged" />
                     <ComboBox x:Name="CboGroupFilter" Width="132" VerticalAlignment="Center"
+                              AutomationProperties.Name="按小组筛选"
                               ToolTipService.ToolTip="按小组筛选" SelectionChanged="Filter_SelectionChanged" />
                     <Button x:Name="BtnAdvancedFilter" Content="高级筛选…"
                             Style="{StaticResource QuietButtonStyle}" VerticalAlignment="Center"
@@ -66,13 +71,14 @@
                     <TextBlock Text="排序" VerticalAlignment="Center"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <ComboBox x:Name="CboSort" MinWidth="130" VerticalAlignment="Center"
+                              AutomationProperties.Name="列表排序方式"
                               ToolTipService.ToolTip="选择列表排序方式"
                               SelectionChanged="CboSort_SelectionChanged" />
                     <Button x:Name="BtnSortDir" Content="↑ 升序" Style="{StaticResource QuietButtonStyle}"
                             VerticalAlignment="Center" ToolTipService.ToolTip="切换升序 / 降序"
                             Click="BtnSortDir_Click" />
                     <Button x:Name="BtnColumns" Content="列…" Style="{StaticResource QuietButtonStyle}"
-                            VerticalAlignment="Center" ToolTipService.ToolTip="选择学生信息列 / 显示全部信息"
+                            VerticalAlignment="Center" ToolTipService.ToolTip="选择要显示的学生信息列、显示全部列或恢复默认列"
                             Click="BtnColumns_Click" />
                     <Button x:Name="BtnAdd" Content="添加学生" Style="{StaticResource AccentButtonStyle}"
                             ToolTipService.ToolTip="添加一名学生（也可在“更多”中导入或粘贴名单）"

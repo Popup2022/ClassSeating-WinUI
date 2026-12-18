@@ -59,7 +59,7 @@ namespace ClassSeating.WinUI.Helpers
             Card(sb, "耗时", result.ElapsedMilliseconds + " ms");
             Card(sb, "迭代", result.Iterations.ToString(CultureInfo.InvariantCulture));
             Card(sb, "停止原因", result.GetStopReasonText());
-            Card(sb, "随机种子", result.Seed > 0 ? result.Seed.ToString(CultureInfo.InvariantCulture) : "随机");
+            Card(sb, "随机种子", ResultComparisonFormatter.FormatSeed(result.Seed));
             sb.AppendLine("</div>");
 
             if (diagnosis != null && diagnosis.Count > 0)
@@ -137,7 +137,7 @@ namespace ClassSeating.WinUI.Helpers
             sb.AppendLine(result.GetSummary());
             sb.AppendLine(result.Message ?? "");
             sb.AppendLine("停止原因：" + result.GetStopReasonText());
-            sb.AppendLine("随机种子：" + (result.Seed > 0 ? result.Seed.ToString(CultureInfo.InvariantCulture) : "随机"));
+            sb.AppendLine("随机种子：" + ResultComparisonFormatter.FormatSeed(result.Seed));
             sb.AppendLine("历史对比：" + (result.UsedHistory ? "已使用" : "未使用（无可用历史快照）"));
 
             if (diagnosis != null && diagnosis.Count > 0)

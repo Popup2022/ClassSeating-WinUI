@@ -33,6 +33,7 @@
                 <TextBlock Text="座位图" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
                 <TextBox x:Name="TxtClassName" Grid.Column="1" MinWidth="160" MaxWidth="240"
                          PlaceholderText="班级名称" VerticalAlignment="Center"
+                         AutomationProperties.Name="班级名称"
                          ToolTipService.ToolTip="班级名称，可直接编辑"
                          TextChanged="TxtClassName_TextChanged" />
             </Grid>
@@ -50,9 +51,9 @@
                 <Button x:Name="BtnRefresh" Content="刷新" Style="{StaticResource QuietButtonStyle}"
                         ToolTipService.ToolTip="按当前数据重绘座位图" Click="BtnRefresh_Click" />
                 <Button x:Name="BtnExportCsv" Content="导出 CSV" Style="{StaticResource QuietButtonStyle}"
-                        ToolTipService.ToolTip="把当前座位导出为 CSV 表格" Click="BtnExportCsv_Click" />
+                        ToolTipService.ToolTip="把当前座位导出为 CSV 表格（预览快照时为该快照的布局）" Click="BtnExportCsv_Click" />
                 <Button x:Name="BtnExportPng" Content="导出 PNG" Style="{StaticResource QuietButtonStyle}"
-                        ToolTipService.ToolTip="把当前座位图保存为高清图片" Click="BtnExportPng_Click" />
+                        ToolTipService.ToolTip="把当前座位图保存为高清图片（预览快照时为该快照的布局）" Click="BtnExportPng_Click" />
                 <Button x:Name="BtnPresentation" Content="演示模式" Style="{StaticResource QuietButtonStyle}"
                         Click="BtnPresentation_Click">
                     <ToolTipService.ToolTip>
@@ -186,6 +187,7 @@
                     </Grid.RowDefinitions>
                     <Grid>
                         <TextBox x:Name="TxtSnapshotSearch" PlaceholderText="搜索快照…"
+                                 AutomationProperties.Name="搜索快照"
                                  ToolTipService.ToolTip="按名称或时间搜索，支持正则表达式"
                                  TextChanged="SnapshotSearch_TextChanged" />
                         <Button x:Name="BtnClearSnapshotSearch" Content="✕" Width="28" Height="28" Padding="0"
@@ -196,9 +198,11 @@
                                 Click="BtnClearSnapshotSearch_Click" />
                     </Grid>
                     <ComboBox x:Name="CboSnapshotSort" Grid.Column="1" Width="132" VerticalAlignment="Center"
+                              AutomationProperties.Name="快照排序方式"
                               ToolTipService.ToolTip="快照排列顺序"
                               SelectionChanged="SnapshotSort_SelectionChanged" />
                     <ComboBox x:Name="CboSnapshotFilter" Grid.Row="1" VerticalAlignment="Center"
+                              AutomationProperties.Name="快照硬性规则筛选"
                               ToolTipService.ToolTip="按硬性规则满足情况过滤"
                               SelectionChanged="SnapshotFilter_SelectionChanged" />
                     <Button x:Name="BtnSnapshotSortDir" Grid.Row="1" Grid.Column="1" Content="↓ 降序"
