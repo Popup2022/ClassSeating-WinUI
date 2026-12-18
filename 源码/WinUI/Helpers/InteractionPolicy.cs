@@ -48,5 +48,23 @@ namespace ClassSeating.WinUI.Helpers
         {
             return !sortedView && index >= 0 && index < totalCount - 1;
         }
+
+        /// <summary>导入预览的主按钮门槛：没有任何新增或覆盖动作时不允许点击“导入”，避免确认后才提示无事可做。</summary>
+        public static bool CanApplyImportPlan(int addedCount, int overwrittenCount)
+        {
+            return addedCount > 0 || overwrittenCount > 0;
+        }
+
+        /// <summary>座位图在预览/演示/排座中不可交换或打开菜单；拖拽起点还要求座位已启用。</summary>
+        public static bool CanStartSeatDrag(bool isActive, bool isArranging, bool isPreviewing, bool isPresentationMode)
+        {
+            return isActive && !isArranging && !isPreviewing && !isPresentationMode;
+        }
+
+        /// <summary>座位图是否允许打开右键/菜单键菜单（停用座位也可启用或清空残留学生）。</summary>
+        public static bool CanOpenSeatMenu(bool isArranging, bool isPreviewing, bool isPresentationMode)
+        {
+            return !isArranging && !isPreviewing && !isPresentationMode;
+        }
     }
 }

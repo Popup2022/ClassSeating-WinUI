@@ -196,6 +196,8 @@ namespace ClassSeating.WinUI.Controls
         public void PreviewSnapshot(SeatingSnapshot snap)
         {
             if (State == null || State.Class == null || snap == null) return;
+            // 预览布局可能来自不同排数/列数的快照，旧的真实座位选中状态不能沿用。
+            ClearSelection();
             _previewRoom = CloneRoomForPreview(snap);
             _previewViolations = null;
             AppState.ApplySnapshot(_previewRoom, State.Class.Students, snap);
@@ -259,6 +261,8 @@ namespace ClassSeating.WinUI.Controls
         public void FocusSeat(int row, int col)
         {
             if (State == null || State.Class == null || State.Class.Classroom == null) return;
+            // 快照预览与演示模式均为只读，不能把真实座位的选中状态叠加到只读展示上。
+            if (_previewRoom != null || IsPresentationMode) return;
             Classroom room = State.Class.Classroom;
             if (row < 0 || row >= room.Rows || col < 0 || col >= room.Columns) return;
             _selectedRow = row;
@@ -893,12 +897,12 @@ namespace ClassSeating.WinUI.Controls
 
         private void Canvas_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
-            if (State == null || State.Class == null || _previewRoom != null || IsPresentationMode
-                || State.IsArranging) return;
+            if (State == null || State.Class == null || _previewRoom != null || IsPresentationMode) return;
             PointerPoint point = e.GetCurrentPoint(_canvas);
             if (!point.Properties.IsLeftButtonPressed) return;
             Seat seat = HitTestSeat(point.Position);
             if (seat == null || !seat.IsActive) return;
+            // 排座中也记录按下位置，拖动超过阈值时给出明确提示，而不是毫无反馈。
             _dragSeat = seat;
             _dragStart = point.Position;
             _dragPointerId = e.Pointer.PointerId;
@@ -914,15 +918,22 @@ namespace ClassSeating.WinUI.Controls
             if (!_dragging)
             {
                 if (Math.Abs(p.X - _dragStart.X) < 6 && Math.Abs(p.Y - _dragStart.Y) < 6) return;
+                if (State != null && State.IsArranging)
+                {
+                    EndDragState();
+                    State.RaiseStatus(WorkflowText.SeatStatusArranging);
+                    e.Handled = true;
+                    return;
+                }
                 if (IsStudentFixed(_dragSeat?.Student))
                 {
-                    _dragPending = false;
-                    State.RaiseStatus("该座位已固定，请先取消固定位置再拖动交换");
+                    EndDragState();
+                    State.RaiseStatus(WorkflowText.SeatDragFixedStatus);
                     return;
                 }
                 if (!_canvas.CapturePointer(e.Pointer))
                 {
-                    _dragPending = false;
+                    EndDragState();
                     return;
                 }
                 _dragging = true;
@@ -955,14 +966,28 @@ namespace ClassSeating.WinUI.Controls
             DispatcherQueue.TryEnqueue(() => { _suppressClick = false; });
 
             Seat target = HitTestSeat(p);
-            if (target == null || !target.IsActive || target == source) return;
+            if (target == null)
+            {
+                State?.RaiseStatus(WorkflowText.SeatDropOutsideStatus);
+                return;
+            }
+            if (!target.IsActive)
+            {
+                State?.RaiseStatus(WorkflowText.SeatDropInactiveStatus);
+                return;
+            }
+            if (target == source) return;
             if (IsStudentFixed(target.Student) || IsStudentFixed(source.Student))
             {
-                State.RaiseStatus("该座位已固定，请先取消固定位置再交换");
+                State?.RaiseStatus(WorkflowText.SeatSwapFixedStatus);
                 Rebuild();
                 return;
             }
-            if (source.Student == null && target.Student == null) return;
+            if (source.Student == null && target.Student == null)
+            {
+                State?.RaiseStatus(WorkflowText.SeatDropEmptyStatus);
+                return;
+            }
             State.SwapSeats(source, target);
             Rebuild();
             SelectionChanged?.Invoke();
@@ -1064,11 +1089,10 @@ namespace ClassSeating.WinUI.Controls
 
         private bool HandleNavigationKey(Seat seat, KeyRoutedEventArgs e)
         {
-            if (_previewRoom != null) return false;
+            // 预览与演示模式只读：方向键/回车/Delete 不改变座位选中或状态，Esc 留给窗口退出演示。
+            if (_previewRoom != null || IsPresentationMode) return false;
             if (e.Key == VirtualKey.Escape)
             {
-                // 演示模式下 Esc 统一由窗口退出演示，不能被座位清选吞掉。
-                if (IsPresentationMode) return false;
                 ClearSelection();
                 Rebuild();
                 SelectionChanged?.Invoke();
@@ -1217,9 +1241,13 @@ namespace ClassSeating.WinUI.Controls
             };
             panel.Children.Add(head);
 
+            bool arranging = State != null && State.IsArranging;
+            string interactionHint = WorkflowText.SeatInteractionHint(seat.IsActive, seat.Student != null,
+                seat.Student != null && IsStudentFixed(seat.Student), arranging, _previewRoom != null,
+                IsPresentationMode);
             if (!seat.IsActive)
             {
-                AddHoverLine(panel, "该座位已停用");
+                AddHoverLine(panel, interactionHint);
             }
             if (seat.Student != null)
             {
@@ -1247,6 +1275,8 @@ namespace ClassSeating.WinUI.Controls
                             : "未满足规则：无（最近一次排座）");
                 }
             }
+            if (seat.IsActive && (_previewRoom != null || arranging))
+                AddHoverLine(panel, interactionHint);
 
             // 系统卡片底色自带透明度，悬停在密集座位图上会让下层文字透出来，这里改用不透明调色板色。
             SeatPalette hoverPalette = Visuals.Palette(this);
@@ -1352,6 +1382,10 @@ namespace ClassSeating.WinUI.Controls
         {
             int violationCount = 0;
             _violationOverlay?.TryGetValue((long)seat.Row * 1000 + seat.Column, out violationCount);
+            bool arranging = State != null && State.IsArranging;
+            string interactionHint = WorkflowText.SeatInteractionHint(seat.IsActive, seat.Student != null,
+                seat.Student != null && IsStudentFixed(seat.Student), arranging, _previewRoom != null,
+                IsPresentationMode);
 
             Button button = new()
             {
@@ -1408,8 +1442,8 @@ namespace ClassSeating.WinUI.Controls
                         TextAlignment = TextAlignment.Center
                     });
                     button.Content = stack;
-                    tip = string.Format("{0}\n第 {1} 排第 {2} 列（已停用）",
-                        s.Name, seat.Row + 1, seat.Column + 1);
+                    tip = string.Format("{0}\n第 {1} 排第 {2} 列（已停用）", s.Name, seat.Row + 1, seat.Column + 1)
+                        + "\n" + interactionHint;
                 }
                 else
                 {
@@ -1422,7 +1456,8 @@ namespace ClassSeating.WinUI.Controls
                         VerticalAlignment = VerticalAlignment.Center
                     };
                     button.Content = x;
-                    tip = string.Format("第 {0} 排第 {1} 列（已停用）", seat.Row + 1, seat.Column + 1);
+                    tip = string.Format("第 {0} 排第 {1} 列（已停用）", seat.Row + 1, seat.Column + 1)
+                        + "\n" + interactionHint;
                 }
             }
             else if (seat.Student == null)
@@ -1436,8 +1471,8 @@ namespace ClassSeating.WinUI.Controls
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 button.Content = empty;
-                tip = string.Format("第 {0} 排第 {1} 列（空座）\n左键选中后可与其他座位交换，右键可安排学生",
-                    seat.Row + 1, seat.Column + 1);
+                tip = string.Format("第 {0} 排第 {1} 列（空座）", seat.Row + 1, seat.Column + 1)
+                    + "\n" + interactionHint;
             }
             else
             {
@@ -1552,6 +1587,7 @@ namespace ClassSeating.WinUI.Controls
                     tip = "学号：" + s.StudentNumber + "\n" + tip;
                 if (IsStudentFixed(s))
                     tip += "\n已固定位置（手动交换被阻止）";
+                tip += "\n" + interactionHint;
             }
 
             if (violationCount > 0)
@@ -1599,7 +1635,7 @@ namespace ClassSeating.WinUI.Controls
                     ? string.Format(CultureInfo.InvariantCulture, "第 {0} 排第 {1} 列（空座）", seat.Row + 1, seat.Column + 1)
                     : string.Format(CultureInfo.InvariantCulture, "第 {0} 排第 {1} 列，{2}", seat.Row + 1, seat.Column + 1, seat.Student.Name);
             AutomationProperties.SetName(button, seatName);
-            AutomationProperties.SetHelpText(button, tip + "\n右键、Shift+F10 或菜单键可安排学生、编辑信息或停用座位");
+            AutomationProperties.SetHelpText(button, tip);
 
             // 学生页筛选结果高亮：未命中的座位淡出显示。
             HashSet<string> highlight = State?.HighlightStudentIds;
@@ -1630,11 +1666,15 @@ namespace ClassSeating.WinUI.Controls
                 {
                     e.Handled = true;
                     // 预览座位属于临时教室；打开菜单并安排学生会把真实座位移到预览克隆体中。
-                    if (State != null && State.IsArranging)
+                    if (_previewRoom != null)
                     {
-                        State.RaiseStatus("正在自动排座，请稍候再修改座位");
+                        State?.RaiseStatus(WorkflowText.SeatStatusPreview);
                     }
-                    else if (_previewRoom == null && !IsPresentationMode && SeatContextRequested != null)
+                    else if (State != null && State.IsArranging)
+                    {
+                        State.RaiseStatus(WorkflowText.SeatStatusArranging);
+                    }
+                    else if (!IsPresentationMode && SeatContextRequested != null)
                     {
                         SeatContextRequested(seat, button, new Point(button.ActualWidth / 2, button.ActualHeight / 2));
                     }
@@ -1678,15 +1718,20 @@ namespace ClassSeating.WinUI.Controls
                 return;
             }
             Seat seat = button.Tag as Seat;
-            if (seat == null || !seat.IsActive) return;
-            // 快照按住预览期间显示的是临时数据，禁止拖选/交换真实座位。
-            if (_previewRoom != null) return;
+            if (seat == null) return;
+            // 快照按住预览期间显示的是临时数据，禁止拖选/交换真实座位并给出反馈。
+            if (_previewRoom != null)
+            {
+                State?.RaiseStatus(WorkflowText.SeatStatusPreview);
+                return;
+            }
             if (IsPresentationMode) return;
             if (State != null && State.IsArranging)
             {
-                State.RaiseStatus("正在自动排座，请稍候再修改座位");
+                State.RaiseStatus(WorkflowText.SeatStatusArranging);
                 return;
             }
+            if (!seat.IsActive) return;
 
             if (_selectedRow < 0)
             {
@@ -1712,7 +1757,7 @@ namespace ClassSeating.WinUI.Controls
             ClearSelection();
             if (IsStudentFixed(first?.Student) || IsStudentFixed(seat.Student))
             {
-                State.RaiseStatus("该座位已固定，请先在右键菜单中取消固定位置再交换");
+                State.RaiseStatus(WorkflowText.SeatSwapFixedMenuStatus);
                 Rebuild();
                 RestoreSeatFocus(seat.Row, seat.Column);
                 SelectionChanged?.Invoke();
@@ -1764,11 +1809,21 @@ namespace ClassSeating.WinUI.Controls
             if (button == null) return;
             Seat seat = button.Tag as Seat;
             if (seat == null) return;
-            if (_previewRoom != null || IsPresentationMode) return;
+            if (_previewRoom != null)
+            {
+                e.Handled = true;
+                State?.RaiseStatus(WorkflowText.SeatStatusPreview);
+                return;
+            }
+            if (IsPresentationMode)
+            {
+                e.Handled = true;
+                return;
+            }
             if (State != null && State.IsArranging)
             {
                 e.Handled = true;
-                State.RaiseStatus("正在自动排座，请稍候再修改座位");
+                State.RaiseStatus(WorkflowText.SeatStatusArranging);
                 return;
             }
             e.Handled = true;

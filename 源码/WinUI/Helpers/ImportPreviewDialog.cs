@@ -22,6 +22,7 @@ namespace ClassSeating.WinUI.Helpers
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(strategy, "重复学生处理方式");
             strategy.Items.Add("跳过重复（保留现有名单）");
             strategy.Items.Add("覆盖同学生（按学号或同名匹配，保留座位）");
             strategy.Items.Add("追加并改名（姓名自动加序号）");
@@ -31,6 +32,7 @@ namespace ClassSeating.WinUI.Helpers
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(filter, "预览筛选");
             filter.Items.Add("全部行");
             filter.Items.Add("仅问题行（错误/警告）");
             filter.Items.Add("仅冲突行（跳过/覆盖）");
@@ -77,6 +79,7 @@ namespace ClassSeating.WinUI.Helpers
             panel.Children.Add(summary);
 
             StudentImportPlan current = null;
+            ContentDialog dialog = null;
 
             Action refresh = () =>
             {
@@ -110,12 +113,12 @@ namespace ClassSeating.WinUI.Helpers
                 filterSummary.Text = view.FilterSummary;
                 filterSummary.FontWeight = view.Truncated ? FontWeights.SemiBold : FontWeights.Normal;
                 summary.Text = view.CountSummary;
+                if (dialog != null)
+                    dialog.IsPrimaryButtonEnabled = InteractionPolicy.CanApplyImportPlan(
+                        view.AddedCount, view.OverwrittenCount);
             };
-            strategy.SelectionChanged += (_, _) => { refresh(); };
-            filter.SelectionChanged += (_, _) => { refresh(); };
-            refresh();
 
-            ContentDialog dialog = new()
+            dialog = new ContentDialog
             {
                 XamlRoot = root,
                 Title = "导入预览",
@@ -124,6 +127,11 @@ namespace ClassSeating.WinUI.Helpers
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary
             };
+            strategy.SelectionChanged += (_, _) => { refresh(); };
+            filter.SelectionChanged += (_, _) => { refresh(); };
+            dialog.Opened += (_, _) => { strategy.Focus(FocusState.Programmatic); };
+            refresh();
+
             ContentDialogResult result = await DialogHelper.ShowAsync(dialog);
             if (result != ContentDialogResult.Primary) return null;
             return current;

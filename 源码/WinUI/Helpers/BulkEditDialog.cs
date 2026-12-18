@@ -107,6 +107,7 @@ namespace ClassSeating.WinUI.Helpers
             panel.Children.Add(new TextBlock { Text = "批量修改选中的 " + count + " 名学生。只应用已勾选的字段。", TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(new TextBlock { Text = "字段", Style = sectionStyle });
             panel.Children.Add(grid);
+            panel.Children.Add(error);
             panel.Children.Add(new TextBlock
             {
                 Text = "提示：勾选后留空身高/视力/成绩表示清空为“未填写”；同桌与规则中的学生引用不会改变；修改后可用 Ctrl+Z 一次撤销。",
@@ -114,7 +115,6 @@ namespace ClassSeating.WinUI.Helpers
                 Opacity = 0.7,
                 TextWrapping = TextWrapping.Wrap
             });
-            panel.Children.Add(error);
 
             ContentDialog dialog = new()
             {
@@ -125,6 +125,7 @@ namespace ClassSeating.WinUI.Helpers
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary
             };
+            dialog.Opened += (_, _) => { genderCheck.Focus(FocusState.Programmatic); };
 
             void ShowError(string message, Control focusTarget)
             {

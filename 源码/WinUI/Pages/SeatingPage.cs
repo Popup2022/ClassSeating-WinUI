@@ -101,6 +101,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (!_refreshGate.CanRefreshNow()) return;
             UpdateSnapshotUi(_previewing);
+            UpdateSelectionHint();
         }
 
         public void OnPageDeactivated()
@@ -317,6 +318,13 @@ namespace ClassSeating.WinUI.Pages
             RefreshChart();
         }
 
+        /// <summary>演示模式退出且原焦点控件已不可见时，把焦点收回到“演示模式”按钮。</summary>
+        public void FocusPresentationButton()
+        {
+            try { BtnPresentation.Focus(FocusState.Programmatic); }
+            catch { }
+        }
+
         internal void RefreshChart()
         {
             LegendLeader.Visibility = _state.Settings.ShowLeaderOnSeat ? Visibility.Visible : Visibility.Collapsed;
@@ -326,8 +334,7 @@ namespace ClassSeating.WinUI.Pages
                 LegendDeskmate.Visibility = Visibility.Collapsed;
                 ShowSeatEmptyState(WorkflowText.SeatingNoClassTitle, WorkflowText.SeatingNoClassHint, "", null);
                 _chart.ClearSelection();
-                if (_chart.SelectedSeat == null)
-                    LblSelection.Text = "提示：请先新建或打开一个班级。";
+                UpdateSelectionHint();
                 return;
             }
             LegendDeskmate.Visibility = _state.Class.Classroom.HasDeskmates
@@ -346,13 +353,20 @@ namespace ClassSeating.WinUI.Pages
             {
                 SeatEmptyState.Visibility = Visibility.Collapsed;
             }
-            if (_chart.SelectedSeat == null)
-                LblSelection.Text = "提示：左键点选座位，再点另一个座位即可交换；右键座位可安排学生、编辑或停用座位。";
             // 只重建一次：自动缩放下等本轮布局完成后再按视口尺寸重建。
             if (_state.Settings.AutoZoomSeatingChart)
-                DispatcherQueue.TryEnqueue(() => _chart.Rebuild());
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    _chart.Rebuild();
+                    UpdateSelectionHint();
+                });
+            }
             else
+            {
                 _chart.Rebuild();
+                UpdateSelectionHint();
+            }
         }
 
         private string _emptyActionTag;
@@ -371,15 +385,40 @@ namespace ClassSeating.WinUI.Pages
 
         private void Chart_SelectionChanged()
         {
+            UpdateSelectionHint();
+        }
+
+        /// <summary>座位图下方提示统一入口：预览/排座中/演示模式只读提示与正常选中提示互不串用。</summary>
+        private void UpdateSelectionHint()
+        {
+            if (!HasClass)
+            {
+                LblSelection.Text = "提示：请先新建或打开一个班级。";
+                return;
+            }
+            if (_previewing)
+            {
+                LblSelection.Text = WorkflowText.SeatingPreviewHint;
+                return;
+            }
+            if (_state.IsArranging)
+            {
+                LblSelection.Text = WorkflowText.SeatingArrangingHint;
+                return;
+            }
+            if (_state.IsPresentationMode)
+            {
+                LblSelection.Text = WorkflowText.SeatingPresentationHint;
+                return;
+            }
             Seat seat = _chart.SelectedSeat;
             if (seat == null)
             {
-                LblSelection.Text = "提示：左键点选座位，再点另一个座位即可交换；右键座位可安排学生、编辑或停用座位。";
+                LblSelection.Text = WorkflowText.SeatingChartHint;
                 return;
             }
             string who = seat.Student == null ? "空座" : seat.Student.Name;
-            LblSelection.Text = string.Format("已选中 第 {0} 排第 {1} 列（{2}），再点另一个座位即可交换。",
-                seat.Row + 1, seat.Column + 1, who);
+            LblSelection.Text = WorkflowText.SeatingSelectedHint(seat.Row + 1, seat.Column + 1, who);
         }
 
         private void UpdateSnapshotCount()
@@ -479,14 +518,15 @@ namespace ClassSeating.WinUI.Pages
                 SeatingSnapshot previewSnap = _state.Class.Snapshots[index];
                 if (!_previewing || _previewIndex != index)
                 {
-                    _chart.PreviewSnapshot(previewSnap);
                     _previewing = true;
                     _previewIndex = index;
+                    _chart.PreviewSnapshot(previewSnap);
                     // 预览时按快照布局重新评价当前规则，违规标注与悬停都只反映该快照，不套用最近一次排座结果。
                     _previewViolations = EvaluatePreviewViolations(_chart.DisplayedClassroom);
                     _chart.SetPreviewViolations(_previewViolations);
                     TglViolationOverlay.IsEnabled = true;
                     ApplyViolationOverlay();
+                    UpdateSelectionHint();
                 }
                 LblPreview.Text = "正在预览“" + previewSnap.Name
                     + "”，座位图与导出（CSV/PNG）均使用该快照布局。点击“恢复此快照”应用。";
@@ -507,7 +547,7 @@ namespace ClassSeating.WinUI.Pages
                     PreviewBanner.Visibility = Visibility.Collapsed;
                     LblSnapshotHint.Text = hasSelection && index == _state.Class.CurrentSnapshotIndex
                         ? "当前座位正是这个快照的内容。"
-                        : "单击预览，双击或按 Enter 恢复；F2 重命名、Delete 删除，Ctrl+Z 撤销。";
+                        : WorkflowText.SnapshotHint;
                 }
             }
             // 预览时座位图展示的不是当前座位，禁止“保存当前布局”以免保存错内容；排座中也不允许改快照。
@@ -525,6 +565,7 @@ namespace ClassSeating.WinUI.Pages
             if (restoreOverlay) ApplyViolationOverlay();
             PreviewBanner.Visibility = Visibility.Collapsed;
             BtnSaveSnapshot.IsEnabled = CanEditSnapshots;
+            UpdateSelectionHint();
         }
 
         private SeatingSnapshot CurrentPreviewSnapshot()
@@ -578,7 +619,9 @@ namespace ClassSeating.WinUI.Pages
                 _suppressNameChange = true;
                 TxtClassName.Text = _state.Class.Name ?? "";
                 _suppressNameChange = false;
-                _state.RaiseStatus("当前状态下不能修改班级名称");
+                _state.RaiseStatus(_state.IsPresentationMode
+                    ? "演示模式下不能修改班级名称，请按 Esc 退出演示"
+                    : "正在自动排座，请稍候再修改班级名称");
                 return;
             }
             _state.RenameClass(text);
@@ -1027,6 +1070,7 @@ namespace ClassSeating.WinUI.Pages
             });
 
             TextBox search = new() { PlaceholderText = "搜索姓名或学号…" };
+            AutomationProperties.SetName(search, "搜索学生");
             ListView list = new()
             {
                 SelectionMode = ListViewSelectionMode.Single,
@@ -1034,6 +1078,7 @@ namespace ClassSeating.WinUI.Pages
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6)
             };
+            AutomationProperties.SetName(list, "学生列表");
 
             Classroom room = group.Classroom;
             Dictionary<string, string> seatText = [];
@@ -1118,6 +1163,7 @@ namespace ClassSeating.WinUI.Pages
                 dialog.IsPrimaryButtonEnabled = list.SelectedItem != null;
             };
             dialog.IsPrimaryButtonEnabled = false;
+            dialog.Opened += (_, _) => { search.Focus(FocusState.Programmatic); };
 
             ContentDialogResult result = await DialogHelper.ShowAsync(dialog);
             if (!ReferenceEquals(_state.Class, group))
@@ -1374,7 +1420,7 @@ namespace ClassSeating.WinUI.Pages
                 IsDoubleTapEnabled = true
             };
             AutomationProperties.SetName(item, "快照 " + snap.Name);
-            AutomationProperties.SetHelpText(item, "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键打开更多操作");
+            AutomationProperties.SetHelpText(item, WorkflowText.SnapshotItemHelpText(CanEditSnapshots));
             item.DoubleTapped += SnapshotItem_DoubleTapped;
             item.RightTapped += SnapshotItem_RightTapped;
             return item;
@@ -1486,23 +1532,22 @@ namespace ClassSeating.WinUI.Pages
 
         private void ListSnapshots_KeyDown(object sender, KeyRoutedEventArgs e)
         {
-            if (!CanEditSnapshots) return;
+            if (e.Key != VirtualKey.Enter && e.Key != VirtualKey.F2 && e.Key != VirtualKey.Delete) return;
+            e.Handled = true;
+            if (!EnsureSnapshotsEditable()) return;
             int index = SelectedSnapshotIndex;
             if (index < 0 || index >= _state.Class.Snapshots.Count) return;
             if (e.Key == VirtualKey.Enter)
             {
-                e.Handled = true;
                 RestoreSnapshotAt(index);
             }
             else if (e.Key == VirtualKey.F2)
             {
-                e.Handled = true;
                 _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
                     () => RenameSnapshotAt(index));
             }
             else if (e.Key == VirtualKey.Delete)
             {
-                e.Handled = true;
                 _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",
                     () => DeleteSnapshotAt(index));
             }

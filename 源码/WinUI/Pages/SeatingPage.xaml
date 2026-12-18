@@ -67,7 +67,7 @@
             <StackPanel Grid.Row="2" Spacing="2">
                 <TextBlock x:Name="LblDirection" Style="{StaticResource PageSubtitleStyle}" TextWrapping="Wrap" />
                 <TextBlock x:Name="LblSelection" Style="{StaticResource QuietTextStyle}"
-                           Text="提示：左键点选两个座位即可交换，也可直接拖动座位到目标位置；右键座位可安排学生、编辑或停用；方向键可在座位间移动。" />
+                           Text="提示：左键点选座位，再点另一个座位即可交换，也可直接拖动到目标座位；右键座位可安排学生、编辑或停用座位；方向键可在座位间移动。" />
             </StackPanel>
 
             <Border Grid.Row="3" Background="{ThemeResource ChartCanvasBrush}" CornerRadius="8" BorderThickness="1"
@@ -172,7 +172,7 @@
                 <StackPanel Grid.Row="1" Spacing="2">
                     <TextBlock x:Name="LblSnapshotCount" Style="{StaticResource QuietTextStyle}"
                                TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="LblSnapshotHint" Text="单击预览，双击或 Enter 恢复；F2 重命名、Delete 删除，Ctrl+Z 撤销。"
+                    <TextBlock x:Name="LblSnapshotHint" Text="单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，Ctrl+Z 撤销。"
                                Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap" />
                 </StackPanel>
 

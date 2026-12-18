@@ -1219,6 +1219,11 @@ namespace ClassSeating.WinUI
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary
             };
+            dialog.Opened += (_, _) =>
+            {
+                name.Focus(FocusState.Programmatic);
+                name.SelectAll();
+            };
             string editError = null;
             if (await DialogHelper.ShowAsync(dialog, message2 => editError = message2)
                 != ContentDialogResult.Primary)
@@ -1989,6 +1994,14 @@ namespace ClassSeating.WinUI
                 _presentation.Exit();
                 return;
             }
+            // 记录进入演示前拥有焦点的控件，退出后恢复，避免焦点留在已隐藏的退出按钮上。
+            Control focusBeforePresentation = null;
+            try
+            {
+                if (this.Content != null && this.Content.XamlRoot != null)
+                    focusBeforePresentation = FocusManager.GetFocusedElement(this.Content.XamlRoot) as Control;
+            }
+            catch { }
             _state.IsPresentationMode = true;
             PresentationChartHost.Children.Clear();
             _presentationChart = new SeatingChartView { State = _state };
@@ -2009,6 +2022,26 @@ namespace ClassSeating.WinUI
                     SeatingPage seatingPage = page as SeatingPage;
                     seatingPage?.RefreshChartForPresentationExit();
                 }
+                Control restore = focusBeforePresentation;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    try
+                    {
+                        if (restore != null && restore.IsLoaded && restore.Visibility == Visibility.Visible)
+                        {
+                            restore.Focus(FocusState.Programmatic);
+                            return;
+                        }
+                    }
+                    catch { }
+                    try
+                    {
+                        if (_pages.TryGetValue("seating", out FrameworkElement seatingPage)
+                            && seatingPage is SeatingPage page)
+                            page.FocusPresentationButton();
+                    }
+                    catch { }
+                });
             });
             // 隐藏命令栏后原焦点会丢失，主动把焦点交给退出按钮，保证 Esc 加速键可用。
             BtnExitPresentation.Focus(FocusState.Programmatic);

@@ -157,23 +157,15 @@ namespace ClassSeating.WinUI.Helpers
                 DefaultButton = ContentDialogButton.Primary
             };
 
-            Button primaryButton = null;
-            void UpdatePrimaryEnabled()
-            {
-                if (primaryButton != null)
-                    primaryButton.IsEnabled = !string.IsNullOrWhiteSpace(name.Text);
-            }
-
+            string duplicateNameConfirmed = null;
+            name.TextChanged += (_, _) => { duplicateNameConfirmed = null; };
             dialog.Opened += (_, _) =>
             {
-                primaryButton = FindPrimaryButton(dialog);
-                UpdatePrimaryEnabled();
+                // 主按钮保持可用：空姓名由保存前校验在输入框下方明确提示并重新聚焦，
+                // 避免禁用保存按钮后用户看不到原因。
                 name.Focus(FocusState.Programmatic);
                 name.Select((name.Text ?? "").Length, 0);
             };
-            name.TextChanged += (_, _) => { UpdatePrimaryEnabled(); };
-
-            string duplicateNameConfirmed = null;
 
             dialog.PrimaryButtonClick += (ContentDialog sender, ContentDialogButtonClickEventArgs args) =>
             {
@@ -358,21 +350,6 @@ namespace ClassSeating.WinUI.Helpers
                 Opacity = 0.8
             });
             return sp;
-        }
-
-        /// <summary>遍历可视树找到 ContentDialog 的主按钮。</summary>
-        private static Button FindPrimaryButton(DependencyObject root)
-        {
-            if (root == null) return null;
-            int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
-            for (int i = 0; i < count; i++)
-            {
-                DependencyObject child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
-                if (child is Button b && b.Name == "PrimaryButton") return b;
-                Button found = FindPrimaryButton(child);
-                if (found != null) return found;
-            }
-            return null;
         }
     }
 }

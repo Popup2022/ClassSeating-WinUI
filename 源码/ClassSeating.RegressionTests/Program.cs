@@ -332,7 +332,8 @@ internal static class Program
             Test("清理无效引用后预检诊断与载入提示一致", CleanedInvalidReferencesWarnConsistently),
             Test("自定义前后排硬范围纳入排序矛盾诊断", CustomFrontBackRangeVersusSortDiagnosis),
             Test("缺少坐标的固定座位描述使用明确占位", FixedPositionMissingCoordsDescribePlaceholder),
-            Test("排序增量同排换座快速路径与全量一致", SortIncrementalSameRowFastPathMatchesFull)
+            Test("排序增量同排换座快速路径与全量一致", SortIncrementalSameRowFastPathMatchesFull),
+            Test("座位交互提示与导入主按钮门槛一致", SeatInteractionTextAndImportPlanConsistency)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -15854,6 +15855,79 @@ internal static class Program
         {
             engine.EndSolveSelectionCache();
         }
+    }
+
+    private static void SeatInteractionTextAndImportPlanConsistency()
+    {
+        // 座位图提示须覆盖左键/拖动/右键/方向键，且各只读状态不得继续宣传可交换或右键菜单。
+        Assert(WorkflowText.SeatingChartHint.Contains("拖动") && WorkflowText.SeatingChartHint.Contains("方向键")
+            && WorkflowText.SeatingChartHint.Contains("右键"),
+            "座位图默认提示缺少拖动/方向键/右键说明：" + WorkflowText.SeatingChartHint);
+        string normalActive = WorkflowText.SeatInteractionHint(true, true, false, false, false, false);
+        string normalEmpty = WorkflowText.SeatInteractionHint(true, false, false, false, false, false);
+        string normalInactive = WorkflowText.SeatInteractionHint(false, false, false, false, false, false);
+        string inactiveResidual = WorkflowText.SeatInteractionHint(false, true, false, false, false, false);
+        string fixedHint = WorkflowText.SeatInteractionHint(true, true, true, false, false, false);
+        string previewHint = WorkflowText.SeatInteractionHint(true, true, false, false, true, false);
+        string arrangingHint = WorkflowText.SeatInteractionHint(true, true, false, true, false, false);
+        string presentationHint = WorkflowText.SeatInteractionHint(true, true, false, false, false, true);
+        Assert(normalActive.Contains("Shift+F10") && normalActive.Contains("编辑信息") && normalActive.Contains("拖动"),
+            "可用座位的读屏提示应说明拖动与菜单入口：" + normalActive);
+        Assert(normalEmpty.Contains("安排学生") && normalEmpty.Contains("停用座位")
+            && !normalEmpty.Contains("编辑信息"),
+            "空座提示不应宣传不存在的编辑信息操作：" + normalEmpty);
+        Assert(normalInactive.Contains("启用该座位") && !normalInactive.Contains("安排学生")
+            && !normalInactive.Contains("停用座位") && !normalInactive.Contains("编辑信息"),
+            "停用空座提示应只说明可用菜单项：" + normalInactive);
+        Assert(inactiveResidual.Contains("清空该座位") && inactiveResidual.Contains("启用该座位")
+            && !inactiveResidual.Contains("安排学生"),
+            "停用且有残留学生的提示应说明清空或启用：" + inactiveResidual);
+        Assert(fixedHint.Contains("固定") && fixedHint.Contains("取消固定前不能交换"),
+            "固定位置学生的提示应说明交换被阻止：" + fixedHint);
+        Assert(previewHint.Contains("只读") && !previewHint.Contains("右键、Shift+F10")
+            && arrangingHint.Contains("只读") && arrangingHint.Contains("请稍候")
+            && presentationHint.Contains("只读") && presentationHint.Contains("Esc"),
+            "预览/排座中/演示模式的座位提示未与只读范围一致");
+        Assert(previewHint != normalActive && arrangingHint != normalActive && presentationHint != normalActive,
+            "只读状态提示不应与正常编辑提示相同");
+        Assert(WorkflowText.SeatingPreviewHint.Contains("仅供查看")
+            && WorkflowText.SeatingArrangingHint.Contains("只读")
+            && WorkflowText.SeatingPresentationHint.Contains("Esc"),
+            "座位图下方只读提示文案不一致");
+        Assert(WorkflowText.SeatingSelectedHint(2, 3, "甲").Contains("第 2 排第 3 列（甲）")
+            && WorkflowText.SeatingSelectedHint(1, 1, "空座").Contains("第 1 排第 1 列（空座）"),
+            "选中座位提示格式不一致：" + WorkflowText.SeatingSelectedHint(1, 1, "空座"));
+        Assert(WorkflowText.SeatDropOutsideStatus.Contains("未落在座位上")
+            && WorkflowText.SeatDropInactiveStatus.Contains("已停用")
+            && WorkflowText.SeatDropEmptyStatus.Contains("空座")
+            && WorkflowText.SeatDragFixedStatus.Contains("固定"),
+            "拖拽无效目标/停用/空座/固定提示不明确");
+        Assert(WorkflowText.SnapshotItemHelpText(true).Contains("F2")
+            && WorkflowText.SnapshotItemHelpText(true).Contains("Delete")
+            && !WorkflowText.SnapshotItemHelpText(false).Contains("F2")
+            && WorkflowText.SnapshotItemHelpText(false).Contains("排座"),
+            "快照项读屏帮助文本与排座中可编辑范围不一致");
+
+        // 交互状态判断：拖拽/右键在排座中、预览、演示下均不可用；停用座位仍可打开菜单启用。
+        Assert(!InteractionPolicy.CanStartSeatDrag(true, true, false, false)
+            && !InteractionPolicy.CanStartSeatDrag(true, false, true, false)
+            && !InteractionPolicy.CanStartSeatDrag(true, false, false, true)
+            && !InteractionPolicy.CanStartSeatDrag(false, false, false, false)
+            && InteractionPolicy.CanStartSeatDrag(true, false, false, false),
+            "座位拖拽起始条件与排座/预览/演示/停用状态不一致");
+        Assert(InteractionPolicy.CanOpenSeatMenu(false, false, false)
+            && !InteractionPolicy.CanOpenSeatMenu(true, false, false)
+            && !InteractionPolicy.CanOpenSeatMenu(false, true, false)
+            && !InteractionPolicy.CanOpenSeatMenu(false, false, true),
+            "座位菜单可用性判断不一致");
+
+        // 导入预览主按钮门槛：没有任何新增/覆盖动作时不可导入，避免确认后才提示无事可做。
+        Assert(!InteractionPolicy.CanApplyImportPlan(0, 0)
+            && !InteractionPolicy.CanApplyImportPlan(-1, 0)
+            && InteractionPolicy.CanApplyImportPlan(1, 0)
+            && InteractionPolicy.CanApplyImportPlan(0, 2)
+            && InteractionPolicy.CanApplyImportPlan(3, 4),
+            "导入主按钮门槛判断不一致");
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,

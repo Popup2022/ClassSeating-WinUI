@@ -851,7 +851,8 @@ namespace ClassSeating.WinUI.Pages
             if (lost > 0)
             {
                 bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "应用布局",
-                    "有 " + lost + " 名学生位于新布局范围之外，应用后他们会变为未入座。继续吗？");
+                    "有 " + lost + " 名学生位于新布局范围之外，应用后他们会变为未入座。继续吗？",
+                    "应用布局", true);
                 if (!ok) return;
             }
             if (!ReferenceEquals(_state.Class, group))
