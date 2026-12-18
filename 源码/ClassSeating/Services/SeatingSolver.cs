@@ -692,8 +692,9 @@ namespace ClassSeating.Services
                 // 仅在“同桌成绩互补”仍为显著低优先级偏差（Low 层偏差和 ≥0.5）时做一次确定性首次改进补刀：
                 // 该指标按不达标同桌比例计偏差、缺少幅度梯度，单步陡降容易停在局部最优；
                 // 固定基准与低偏差尾部场景保持原有评估轨迹与评估次数不变。
-                if (deterministicRepair && HasActiveDeskmateGradeBalanceRule()
-                    && _curDeviationSums[RuleEngine.PriorityLevelCount - 1] >= 0.5)
+                bool ranGradeBalancePolish = deterministicRepair && HasActiveDeskmateGradeBalanceRule()
+                    && _curDeviationSums[RuleEngine.PriorityLevelCount - 1] >= 0.5;
+                if (ranGradeBalancePolish)
                 {
                     PolishFirstImprovement(token, 20000, ref bestAssignment);
                     // 三桌整桌重排一旦带来逐层不劣化的改善且 Low 层偏差和仍不低于 0.5，
@@ -723,6 +724,16 @@ namespace ClassSeating.Services
                         }
                         CaptureCurrentIfBetterExact(ref bestAssignment);
                     }
+                }
+                // 有空座且未触发“同桌成绩互补”专项补刀的确定性实例（例如无同桌、未配置该规则），
+                // 既有补刀阶段不会执行；追加一次普通首次改进补刀并尝试三名学生依次让位到空座，
+                // 仍以逐层逐项不劣化为接受条件，不改变已执行专项补刀场景与所有满座基准的轨迹和评估数。
+                if (deterministicRepair && activeSeats.Count > _students.Count && !ranGradeBalancePolish)
+                {
+                    PolishFirstImprovement(token, 20000, ref bestAssignment);
+                    if (TryPolishTripleShiftToEmpty(token, ref bestAssignment))
+                        PolishFirstImprovement(token, 20000, ref bestAssignment);
+                    CaptureCurrentIfBetterExact(ref bestAssignment);
                 }
                 if (finalRepairDeadlineMs != long.MaxValue && sw.ElapsedMilliseconds >= finalRepairDeadlineMs)
                     reachedStageDeadline = true;
@@ -1904,6 +1915,69 @@ namespace ClassSeating.Services
                 }
             }
             return offenderDesks;
+        }
+
+        /// <summary>三名学生依次让位到空座（a → b，b → c，c → 空座）的首次改进补刀。</summary>
+        private bool TryPolishTripleShiftToEmpty(CancellationToken token, ref StudentSeatPair[] bestAssignment)
+        {
+            List<Seat> allSeats = GetActiveSeatsCached();
+            List<Seat> movable = CollectMovableSeats();
+            List<Seat> emptySeats = [];
+            foreach (Seat seat in allSeats)
+                if (seat.IsActive && seat.Student == null) emptySeats.Add(seat);
+            if (movable.Count < 3 || emptySeats.Count == 0) return false;
+
+            const int cap = 12000;
+            int evaluated = 0;
+            for (int i = 0; i < movable.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                Seat a = movable[i];
+                Student studentA = a.Student;
+                if (studentA == null) continue;
+                for (int j = 0; j < movable.Count; j++)
+                {
+                    if (j == i) continue;
+                    Seat b = movable[j];
+                    Student studentB = b.Student;
+                    if (studentB == null) continue;
+                    if (_hardAllowedSeats.Count > 0 && !IsSeatAllowed(studentA, b)) continue;
+                    for (int k = 0; k < movable.Count; k++)
+                    {
+                        if (k == i || k == j) continue;
+                        Seat c = movable[k];
+                        Student studentC = c.Student;
+                        if (studentC == null) continue;
+                        if (_hardAllowedSeats.Count > 0 && !IsSeatAllowed(studentB, c)) continue;
+                        foreach (Seat empty in emptySeats)
+                        {
+                            if (_hardAllowedSeats.Count > 0 && !IsSeatAllowed(studentC, empty)) continue;
+                            if (evaluated >= cap) return false;
+                            a.Student = null;
+                            b.Student = studentA;
+                            c.Student = studentB;
+                            empty.Student = studentC;
+                            _ruleEngine.NotifySeatChange(new[] { a, b, c, empty });
+                            _ruleEngine.FastEvaluateByPriority(_newPenalties, _newViolations,
+                                _newDeviationSums, _newWorstDeviations);
+                            evaluated++;
+                            if (CompareComponentwiseImprovement(_newViolations, _newDeviationSums,
+                                    _newWorstDeviations, _curViolations, _curDeviationSums,
+                                    _curWorstDeviations) < 0)
+                            {
+                                AcceptPolishMove(ref bestAssignment);
+                                return true;
+                            }
+                            a.Student = studentA;
+                            b.Student = studentB;
+                            c.Student = studentC;
+                            empty.Student = null;
+                            _ruleEngine.NotifySeatChange(new[] { a, b, c, empty });
+                        }
+                    }
+                }
+            }
+            return false;
         }
 
         private bool TryPolishDeskPairPermutations(CancellationToken token, List<Seat> movable, ref int evaluated,

@@ -290,6 +290,7 @@ internal static class Program
             Test("规则无效原因与引擎口径一致", InvalidRuleReasonsMatchEngine),
             Test("三桌全排列补刀逐层不劣化且遵守硬允许域", PolishTriplePermutationImprovesAndRespectsHardDomain),
             Test("逐层补刀模式按官方层比较容差判定不劣化", PolishLayerwiseAcceptanceUsesOfficialLayerCaliber),
+            Test("空座三连让位补刀逐层不劣化且遵守硬允许域", EmptySeatTripleShiftPolishImprovesAndRespectsHardDomain),
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
@@ -1710,6 +1711,119 @@ internal static class Program
             "逐层口径补刀在偏差和同分时不应接受 Medium 最坏偏差超出容差的劣化");
         Assert(Compare(rightViolations, rightSums, rightWorst, rightViolations, rightSums, rightWorst) == 0,
             "逐层口径补刀不应把完全同分布局视为改善");
+    }
+
+    private static void EmptySeatTripleShiftPolishImprovesAndRespectsHardDomain()
+    {
+        (string Layout, double MediumSum, double MediumWorst) Run()
+        {
+            var room = new Classroom(2, 3) { StudentsPerDesk = 1, HasDeskmates = false };
+            int[] heights = [180, 170, 160, 150, 140];
+            List<Student> students = [];
+            for (int i = 0; i < heights.Length; i++)
+            {
+                Student s = Student("e" + i, "学生" + i);
+                s.Height = heights[i];
+                s.Vision = 4.5;
+                students.Add(s);
+            }
+            var heightRule = new SeatingRule(RuleType.HeightSort, "身高排序")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Medium
+            };
+            var hardRule = new SeatingRule(RuleType.MustInSeatRange, "甲限最左列")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["e0"],
+                SeatRange = SeatRangeType.LeftColumns,
+                SeatRangeValue = "1",
+                Priority = RulePriority.Hard
+            };
+            hardRule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+            var solver = new SeatingSolver(room, students, [heightRule, hardRule]);
+            MethodInfo init = typeof(SeatingSolver).GetMethod("TryInitializeHardFeasible",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(init != null, "找不到硬允许域初始化入口");
+            object[] initArgs = [null, CancellationToken.None];
+            Assert(init.Invoke(solver, initArgs) is bool ok && ok,
+                "硬允许域初始化失败：" + initArgs[0]);
+            // 前排三名高个、后排两名矮个与一个空座；三连让位应把一名高个移到后排空座。
+            room.Seats[0, 0].Student = students[0];
+            room.Seats[0, 1].Student = students[1];
+            room.Seats[0, 2].Student = students[2];
+            room.Seats[1, 0].Student = students[3];
+            room.Seats[1, 1].Student = students[4];
+            room.Seats[1, 2].Student = null;
+            string initialLayout = FlattenLayout(room);
+
+            var engine = (RuleEngine)GetSolverField(solver, "_ruleEngine");
+            double[] curPenalties = (double[])GetSolverField(solver, "_curPenalties");
+            int[] curViolations = (int[])GetSolverField(solver, "_curViolations");
+            double[] curSums = (double[])GetSolverField(solver, "_curDeviationSums");
+            double[] curWorst = (double[])GetSolverField(solver, "_curWorstDeviations");
+            engine.InvalidateCache();
+            engine.VerifyIncremental = true;
+            engine.FastEvaluateByPriority(curPenalties, curViolations, curSums, curWorst);
+            Assert(curViolations[2] > 0 && curSums[2] > 0.4,
+                "构造布局应存在显著 Medium 排序偏差，实际=" + curViolations[2] + "/" + curSums[2]);
+            int[] initialViolations = (int[])curViolations.Clone();
+            double[] initialSums = (double[])curSums.Clone();
+            double[] initialWorst = (double[])curWorst.Clone();
+            Array.Copy(curPenalties, (double[])GetSolverField(solver, "_bestPenalties"), RuleEngine.PriorityLevelCount);
+            Array.Copy(curViolations, (int[])GetSolverField(solver, "_bestViolations"), RuleEngine.PriorityLevelCount);
+            Array.Copy(curSums, (double[])GetSolverField(solver, "_bestDeviationSums"), RuleEngine.PriorityLevelCount);
+            Array.Copy(curWorst, (double[])GetSolverField(solver, "_bestWorstDeviations"), RuleEngine.PriorityLevelCount);
+            StudentSeatPair[] best = (StudentSeatPair[])InvokeSolver(solver, "SaveAssignment");
+            long evaluationsBefore = engine.EvaluationCount;
+            object[] polishArgs = [CancellationToken.None, best];
+            object changed = InvokeSolver(solver, "TryPolishTripleShiftToEmpty", polishArgs);
+            Assert(changed is bool improved && improved,
+                "空座三连让位补刀未找到逐层不劣化的排序改进");
+            Assert(engine.EvaluationCount > evaluationsBefore, "空座三连让位补刀未计入评估次数");
+            Assert(engine.LastVerificationError == null,
+                "空座三连让位补刀增量评价校验失败：" + engine.LastVerificationError);
+            Assert(polishArgs[1] is StudentSeatPair[] updatedBest && updatedBest != best,
+                "空座三连让位补刀逐层改善后未刷新最佳布局快照");
+
+            int[] afterViolations = (int[])GetSolverField(solver, "_curViolations");
+            double[] afterSums = (double[])GetSolverField(solver, "_curDeviationSums");
+            double[] afterWorst = (double[])GetSolverField(solver, "_curWorstDeviations");
+            for (int level = 0; level < RuleEngine.PriorityLevelCount; level++)
+            {
+                Assert(afterViolations[level] <= initialViolations[level],
+                    "空座三连让位补刀使未满足数变差：" + level);
+                Assert(afterSums[level] <= initialSums[level],
+                    "空座三连让位补刀使偏差和变差：" + level);
+                Assert(afterWorst[level] <= initialWorst[level],
+                    "空座三连让位补刀使最坏偏差变差：" + level);
+            }
+            Assert(afterSums[2] < initialSums[2],
+                "空座三连让位补刀未严格改善 Medium 偏差和：" + afterSums[2] + " vs " + initialSums[2]
+                + "，未满足数 " + afterViolations[2] + " vs " + initialViolations[2]
+                + "，最坏偏差 " + afterWorst[2] + " vs " + initialWorst[2]);
+
+            string afterLayout = FlattenLayout(room);
+            Assert(afterLayout != initialLayout, "空座三连让位补刀返回改善但布局未变化");
+            HashSet<string> seen = [];
+            for (int r = 0; r < room.Rows; r++)
+                for (int c = 0; c < room.Columns; c++)
+                {
+                    Student seated = room.Seats[r, c].Student;
+                    if (seated == null) continue;
+                    Assert(seen.Add(seated.Id), "空座三连让位后出现重复学生：" + seated.Id);
+                    if (seated.Id == "e0")
+                        Assert(c == 0, "空座三连让位越过硬允许域，e0 所在列=" + c);
+                }
+            Assert(seen.Count == students.Count, "空座三连让位后学生数不一致：" + seen.Count);
+            return (afterLayout, afterSums[2], afterWorst[2]);
+        }
+
+        var first = Run();
+        var second = Run();
+        Assert(first.Layout == second.Layout && first.MediumSum == second.MediumSum
+            && first.MediumWorst == second.MediumWorst,
+            "空座三连让位补刀结果不确定：" + first.Layout + " / " + second.Layout);
     }
 
     private static void PreflightFixedClaimDedupe()
