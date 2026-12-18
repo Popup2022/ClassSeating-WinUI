@@ -67,6 +67,7 @@
             <StackPanel Grid.Row="2" Spacing="2">
                 <TextBlock x:Name="LblDirection" Style="{StaticResource PageSubtitleStyle}" TextWrapping="Wrap" />
                 <TextBlock x:Name="LblSelection" Style="{StaticResource QuietTextStyle}"
+                           AutomationProperties.LiveSetting="Polite"
                            Text="提示：左键点选座位，再点另一个座位即可交换，也可直接拖动到目标座位；右键座位可安排学生、编辑或停用座位；方向键可在座位间移动。" />
             </StackPanel>
 
@@ -172,7 +173,7 @@
                 <StackPanel Grid.Row="1" Spacing="2">
                     <TextBlock x:Name="LblSnapshotCount" Style="{StaticResource QuietTextStyle}"
                                TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="LblSnapshotHint" Text="单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，Ctrl+Z 撤销。"
+                    <TextBlock x:Name="LblSnapshotHint" Text="单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键更多，Ctrl+Z 撤销。"
                                Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap" />
                 </StackPanel>
 
@@ -207,6 +208,7 @@
                               SelectionChanged="SnapshotFilter_SelectionChanged" />
                     <Button x:Name="BtnSnapshotSortDir" Grid.Row="1" Grid.Column="1" Content="↓ 降序"
                             Style="{StaticResource QuietButtonStyle}" VerticalAlignment="Center"
+                            AutomationProperties.Name="切换快照排序方向"
                             ToolTipService.ToolTip="切换快照排列方向"
                             Click="BtnSnapshotSortDir_Click" />
                 </Grid>
@@ -252,6 +254,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="LblPreview" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"
+                                   AutomationProperties.LiveSetting="Polite"
                                    Text="正在预览快照，当前座位没有被修改。" />
                         <HyperlinkButton x:Name="BtnExitPreview" Grid.Column="1" Content="退出预览"
                                          Padding="4,0" VerticalAlignment="Center" Click="BtnExitPreview_Click" />
@@ -261,6 +264,7 @@
                 <!-- 快照列表必须占用星号行，否则 Auto 行会随内容无限增高、无法出现滚动条 -->
                 <Grid Grid.Row="7">
                     <ListView x:Name="ListSnapshots" SelectionMode="Single" BorderThickness="0"
+                              AutomationProperties.Name="快照列表"
                               Background="Transparent"
                               ScrollViewer.VerticalScrollBarVisibility="Auto"
                               ScrollViewer.HorizontalScrollBarVisibility="Disabled"

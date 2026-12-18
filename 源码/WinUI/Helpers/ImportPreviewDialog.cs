@@ -47,11 +47,15 @@ namespace ClassSeating.WinUI.Helpers
                 Style = quietStyle,
                 TextWrapping = TextWrapping.Wrap
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetLiveSetting(
+                summary, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
             TextBlock filterSummary = new()
             {
                 Style = quietStyle,
                 TextWrapping = TextWrapping.Wrap
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetLiveSetting(
+                filterSummary, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
 
             ListView list = new()
             {
@@ -61,11 +65,12 @@ namespace ClassSeating.WinUI.Helpers
                 BorderBrush = borderBrush,
                 CornerRadius = new CornerRadius(6)
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list, "导入预览行列表");
 
             StackPanel panel = new()
             {
                 Spacing = 10,
-                Width = 520
+                Width = 500
             };
             panel.Children.Add(new TextBlock
             {

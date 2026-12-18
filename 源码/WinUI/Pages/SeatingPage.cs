@@ -90,6 +90,7 @@ namespace ClassSeating.WinUI.Pages
             CboSnapshotFilter.Items.Add("零硬性违规");
             CboSnapshotFilter.SelectedIndex = 0;
             _suppressSnapshotRefresh = false;
+            AutomationProperties.SetName(BtnSnapshotSortDir, WorkflowText.SnapshotSortDirectionName(_snapshotSortDescending));
 
             _state.SeatingChanged += OnSeatingChanged;
             _state.ClassChanged += OnClassChanged;
@@ -103,6 +104,21 @@ namespace ClassSeating.WinUI.Pages
             if (!_refreshGate.CanRefreshNow()) return;
             UpdateSnapshotUi(_previewing);
             UpdateSelectionHint();
+            UpdateActionStates();
+        }
+
+        /// <summary>预览/排座中/演示模式下与座位修改相关的入口保持统一禁用状态。</summary>
+        private void UpdateActionStates()
+        {
+            bool hasClass = HasClass;
+            bool arranging = _state.IsArranging;
+            bool presentation = _state.IsPresentationMode;
+            if (BtnClearSeats != null)
+                BtnClearSeats.IsEnabled = hasClass && !arranging && !presentation && !_previewing;
+            if (BtnPresentation != null)
+                BtnPresentation.IsEnabled = hasClass && !arranging && !presentation && !_previewing;
+            if (TxtClassName != null)
+                TxtClassName.IsEnabled = hasClass && !arranging && !presentation;
         }
 
         public void OnPageDeactivated()
@@ -207,6 +223,7 @@ namespace ClassSeating.WinUI.Pages
                 RefreshSnapshots(true);
                 UpdateSnapshotCount();
                 UpdateReportButton();
+                UpdateActionStates();
                 return;
             }
             _suppressNameChange = true;
@@ -222,12 +239,14 @@ namespace ClassSeating.WinUI.Pages
             RefreshSnapshots(true);
             UpdateSnapshotCount();
             UpdateReportButton();
+            UpdateActionStates();
         }
 
         private SeatingResult _overlayResult;
 
         private void UpdateReportButton()
         {
+            UpdateActionStates();
             SeatingResult result = _state.LastArrangeResult;
             BtnReport.IsEnabled = result != null;
             TglViolationOverlay.IsEnabled = result != null || _previewing;
@@ -316,6 +335,7 @@ namespace ClassSeating.WinUI.Pages
         /// <summary>退出演示模式后重绘（视口尺寸已变，需要重新自动缩放）。</summary>
         public void RefreshChartForPresentationExit()
         {
+            UpdateActionStates();
             RefreshChart();
         }
 
@@ -498,6 +518,7 @@ namespace ClassSeating.WinUI.Pages
                 BtnSaveSnapshot.IsEnabled = false;
                 SnapshotEmptyState.Visibility = Visibility.Collapsed;
                 PreviewBanner.Visibility = Visibility.Collapsed;
+                UpdateActionStates();
                 return;
             }
             bool hasSnapshots = _state.Class.Snapshots.Count > 0;
@@ -551,6 +572,7 @@ namespace ClassSeating.WinUI.Pages
             }
             // 预览时座位图展示的不是当前座位，禁止“保存当前布局”以免保存错内容；排座中也不允许改快照。
             BtnSaveSnapshot.IsEnabled = !_previewing && canEditSnapshots;
+            UpdateActionStates();
         }
 
         private void EndSnapshotPreview(bool restoreOverlay = true)
@@ -565,6 +587,7 @@ namespace ClassSeating.WinUI.Pages
             PreviewBanner.Visibility = Visibility.Collapsed;
             BtnSaveSnapshot.IsEnabled = CanEditSnapshots;
             UpdateSelectionHint();
+            UpdateActionStates();
         }
 
         private SeatingSnapshot CurrentPreviewSnapshot()
@@ -1457,6 +1480,13 @@ namespace ClassSeating.WinUI.Pages
             if (!HasClass) return;
             if (index < 0 || index >= _state.Class.Snapshots.Count) return;
             if (SelectedSnapshotIndex != index) ListSnapshots.SelectedItem = FindSnapshotItem(index);
+            ShowSnapshotContextMenu(item, index, e.GetPosition(item));
+        }
+
+        private void ShowSnapshotContextMenu(ListViewItem item, int index, Point position)
+        {
+            if (item == null || !HasClass) return;
+            if (index < 0 || index >= _state.Class.Snapshots.Count) return;
             bool canEdit = CanEditSnapshots;
 
             MenuFlyout flyout = new();
@@ -1510,13 +1540,18 @@ namespace ClassSeating.WinUI.Pages
                 exit.Click += (_, _) => { EndSnapshotPreview(); };
                 flyout.Items.Add(exit);
             }
-            flyout.ShowAt(item, e.GetPosition(item));
+            flyout.ShowAt(item, position);
         }
 
         private void ListSnapshots_RightTapped(object sender, RightTappedRoutedEventArgs e)
         {
             if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;
             e.Handled = true;
+            ShowSnapshotEmptyAreaMenu(e.GetPosition(ListSnapshots));
+        }
+
+        private void ShowSnapshotEmptyAreaMenu(Point position)
+        {
             if (!HasClass) return;
             MenuFlyout flyout = new();
             MenuFlyoutItem save = new()
@@ -1542,11 +1577,31 @@ namespace ClassSeating.WinUI.Pages
             };
             clearAll.Click += (_, _) => { BtnClearSnapshots_Click(clearAll, new RoutedEventArgs()); };
             flyout.Items.Add(clearAll);
-            flyout.ShowAt(ListSnapshots, e.GetPosition(ListSnapshots));
+            flyout.ShowAt(ListSnapshots, position);
+        }
+
+        private void ShowSnapshotKeyboardContextMenu()
+        {
+            if (ListSnapshots.SelectedItem is ListViewItem item && item.Tag is int index)
+            {
+                if (HasClass && index >= 0 && index < _state.Class.Snapshots.Count)
+                {
+                    ShowSnapshotContextMenu(item, index,
+                        new Point(8, Math.Max(8, item.ActualHeight / 2)));
+                    return;
+                }
+            }
+            ShowSnapshotEmptyAreaMenu(new Point(8, 8));
         }
 
         private void ListSnapshots_KeyDown(object sender, KeyRoutedEventArgs e)
         {
+            if (KeyboardAccess.IsContextMenuKey(e))
+            {
+                e.Handled = true;
+                ShowSnapshotKeyboardContextMenu();
+                return;
+            }
             if (e.Key != VirtualKey.Enter && e.Key != VirtualKey.F2 && e.Key != VirtualKey.Delete) return;
             e.Handled = true;
             if (!EnsureSnapshotsEditable()) return;
@@ -1615,6 +1670,7 @@ namespace ClassSeating.WinUI.Pages
         {
             _snapshotSortDescending = !_snapshotSortDescending;
             BtnSnapshotSortDir.Content = _snapshotSortDescending ? "↓ 降序" : "↑ 升序";
+            AutomationProperties.SetName(BtnSnapshotSortDir, WorkflowText.SnapshotSortDirectionName(_snapshotSortDescending));
             RefreshSnapshots();
         }
 

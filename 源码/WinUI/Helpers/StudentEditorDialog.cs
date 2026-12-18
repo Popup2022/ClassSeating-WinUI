@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Threading.Tasks;
 using ClassSeating.Models;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -115,6 +116,7 @@ namespace ClassSeating.WinUI.Helpers
                 TextWrapping = TextWrapping.Wrap,
                 Visibility = Visibility.Collapsed
             };
+            AutomationProperties.SetLiveSetting(error, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
 
             Func<string, TextBlock> makeSection = text => new TextBlock
             {

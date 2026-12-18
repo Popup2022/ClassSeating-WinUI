@@ -858,7 +858,7 @@ namespace ClassSeating.WinUI.Pages
             if (args.ItemContainer is ListViewItem container && args.Item is StudentRowData row)
             {
                 AutomationProperties.SetName(container, row.Student?.Name ?? "");
-                AutomationProperties.SetHelpText(container, "双击或按 Enter/F2 编辑，右键查看更多操作");
+                AutomationProperties.SetHelpText(container, WorkflowText.StudentItemHelp);
             }
         }
 
@@ -1550,7 +1550,7 @@ namespace ClassSeating.WinUI.Pages
                 FontSize = 9,
                 Margin = new Thickness(2, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Opacity = 0.75
+                Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush
             };
             _sortArrows[sortIndex] = arrow;
 
@@ -1569,8 +1569,10 @@ namespace ClassSeating.WinUI.Pages
                 VerticalAlignment = VerticalAlignment.Center
             };
             button.Click += Header_Click;
-            ToolTipService.SetToolTip(button,
-                "点击按“" + text + "”排序；Shift+点击可追加为次要排序键");
+            string headerTip = "点击按“" + text + "”排序；Shift+点击可追加为次要排序键";
+            ToolTipService.SetToolTip(button, headerTip);
+            AutomationProperties.SetName(button, WorkflowText.SortHeaderName(text));
+            AutomationProperties.SetHelpText(button, headerTip);
             Grid.SetColumn(button, column);
             HeaderGrid.Children.Add(button);
         }
@@ -1652,6 +1654,7 @@ namespace ClassSeating.WinUI.Pages
         private void UpdateSortUi()
         {
             BtnSortDir.Content = _sortAscending ? "↑ 升序" : "↓ 降序";
+            AutomationProperties.SetName(BtnSortDir, WorkflowText.StudentSortDirectionName(_sortAscending));
             int current = CboSort.SelectedIndex;
             foreach (KeyValuePair<int, TextBlock> pair in _sortArrows)
                 pair.Value.Text = pair.Key == current ? (_sortAscending ? "↑" : "↓") : "";
@@ -1740,6 +1743,21 @@ namespace ClassSeating.WinUI.Pages
         private void ListStudents_KeyDown(object sender, KeyRoutedEventArgs e)
         {
             if (!_ready) return;
+            if (KeyboardAccess.IsContextMenuKey(e))
+            {
+                e.Handled = true;
+                if (ListStudents.SelectedItem is StudentRowData selected
+                    && ListStudents.ContainerFromItem(selected) is ListViewItem selectedItem)
+                {
+                    ShowStudentMenu(selectedItem,
+                        new Windows.Foundation.Point(8, Math.Max(8, selectedItem.ActualHeight / 2)));
+                }
+                else
+                {
+                    ShowEmptyAreaMenu(new Windows.Foundation.Point(8, 8));
+                }
+                return;
+            }
             if (e.Key == VirtualKey.Delete)
             {
                 e.Handled = true;

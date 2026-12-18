@@ -16,7 +16,7 @@
         <StackPanel Spacing="2">
             <TextBlock Text="教室布局" Style="{StaticResource PageTitleStyle}" />
             <TextBlock Style="{StaticResource PageSubtitleStyle}"
-                       Text="设置排数、列数与讲台方向；在右侧预览中点击座位可单独启用或停用，右键可按排或按列批量操作。" />
+                       Text="设置排数、列数与讲台方向；在右侧预览中点击座位可单独启用或停用，右键、Shift+F10 或菜单键可按排或按列批量操作。" />
         </StackPanel>
 
         <Grid Grid.Row="1" ColumnSpacing="16">
@@ -114,6 +114,7 @@
                     <TextBlock x:Name="LblHint" Style="{StaticResource PageSubtitleStyle}"
                                Text="预览：彩色为启用座位，灰色为停用座位。第 1 排始终紧邻讲台。" />
                     <ScrollViewer x:Name="PreviewScroll" Grid.Row="1"
+                                  AutomationProperties.Name="座位布局预览"
                                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                                   SizeChanged="PreviewScroll_SizeChanged">
                         <Grid x:Name="PreviewHost" />

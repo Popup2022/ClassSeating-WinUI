@@ -1445,8 +1445,8 @@ namespace ClassSeating.WinUI.Pages
             Color[] colors =
             {
                 palette.StatOk,
-                Color.FromArgb(255, 214, 168, 40),
-                Color.FromArgb(255, 226, 126, 40),
+                palette.StatVisionMild,
+                palette.StatVisionModerate,
                 palette.StatBad
             };
 

@@ -22,9 +22,52 @@ namespace ClassSeating.WinUI.Helpers
         public const string SeatDragFixedStatus = "该座位已固定，请先取消固定位置再拖动交换";
         public const string SeatSwapFixedStatus = "该座位已固定，请先取消固定位置再交换";
         public const string SeatSwapFixedMenuStatus = "该座位已固定，请先在右键菜单中取消固定位置再交换";
-        public const string SnapshotHint = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，Ctrl+Z 撤销。";
-        public const string SnapshotItemHelp = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键打开更多操作";
+        public const string SnapshotHint = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键更多，Ctrl+Z 撤销。";
+        public const string SnapshotItemHelp = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键打开更多操作";
         public const string SnapshotItemHelpArranging = "正在自动排座，请稍候再操作快照";
+        public const string StudentItemHelp = "双击或按 Enter/F2 编辑，右键、Shift+F10 或菜单键打开更多操作";
+        public const string RuleItemHelp = "双击、Enter 或 F2 编辑，右键、Shift+F10 或菜单键打开启用、复制、移动、删除等操作";
+        public const string FolderItemHelp = "双击或按 Enter 展开或收起，右键、Shift+F10 或菜单键打开规则架操作";
+
+        public static string RuleEnableCheckName(string displayName)
+        {
+            return "启用规则：" + (displayName ?? "");
+        }
+
+        public static string RulePickCheckName(string displayName)
+        {
+            return "多选规则：" + (displayName ?? "");
+        }
+
+        public static string RuleCollapseButtonName(bool collapsed)
+        {
+            return collapsed ? "展开子规则" : "收起子规则";
+        }
+
+        public static string FolderCollapseButtonName(bool collapsed)
+        {
+            return collapsed ? "展开规则架" : "收起规则架";
+        }
+
+        public static string SortHeaderName(string header)
+        {
+            return "按“" + (header ?? "") + "”排序";
+        }
+
+        public static string SnapshotSortDirectionName(bool descending)
+        {
+            return "切换快照排序方向，当前" + (descending ? "降序" : "升序");
+        }
+
+        public static string StudentSortDirectionName(bool ascending)
+        {
+            return "切换排序方向，当前" + (ascending ? "升序" : "降序");
+        }
+
+        public static string SeatPickerButtonName(int row, int column)
+        {
+            return string.Format("第 {0} 排第 {1} 列", row, column);
+        }
 
         public static string SeatingSelectedHint(int row, int column, string who)
         {
@@ -104,7 +147,7 @@ namespace ClassSeating.WinUI.Helpers
         {
             return filtering
                 ? "调整关键词、类型或状态筛选后再试。"
-                : "点击“新增规则”开始配置，或先新建规则组；规则架可在列表空白处右键新建。";
+                : "点击“新增规则”开始配置，或先新建规则组；规则架可在列表空白处右键、按 Shift+F10 或菜单键新建。";
         }
 
         public static string LibraryEmptyTitle(bool hasAnyItems)
@@ -149,7 +192,8 @@ namespace ClassSeating.WinUI.Helpers
                 "· Ctrl+1…7 切换页面（座位图 / 学生 / 教室布局 / 规则 / 统计 / 设置 / 班级库）\n" +
                 "· Ctrl+F 聚焦当前页搜索框（学生 / 规则 / 座位图快照 / 设置 / 班级库）\n" +
                 "· 学生页：Enter 或 F2 编辑选中学生、Delete 删除选中学生、Ctrl+A 全选当前列表\n" +
-                "· 快照列表：Enter 恢复、F2 重命名、Delete 删除；座位图支持方向键移动与右键 / Shift+F10 菜单\n" +
+                "· 学生页/规则列表/快照列表/班级库：右键、Shift+F10 或菜单键可打开当前项的更多操作\n" +
+                "· 快照列表：Enter 恢复、F2 重命名、Delete 删除；座位图支持方向键移动与右键 / Shift+F10 / 菜单键菜单\n" +
                 "\n" +
                 "规则说明：\n" +
                 "· 在“排座规则”页先选分类，再选择规范动作；\n" +

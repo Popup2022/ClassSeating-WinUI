@@ -90,7 +90,8 @@
         </CommandBar>
 
         <InfoBar x:Name="StartupInfo" Grid.Row="2" IsOpen="False" Severity="Warning"
-                 Title="提示" IsClosable="True" Margin="24,12,24,0" />
+                 Title="提示" IsClosable="True" Margin="24,12,24,0"
+                 AutomationProperties.LiveSetting="Polite" />
 
         <NavigationView x:Name="Nav" Grid.Row="3" IsSettingsVisible="False" IsBackButtonVisible="Collapsed"
                         PaneDisplayMode="Auto" OpenPaneLength="200" CompactPaneLength="48"
@@ -162,7 +163,8 @@
                              Fill="{ThemeResource SystemFillColorCautionBrush}"
                              VerticalAlignment="Center" Visibility="Collapsed"
                              ToolTipService.ToolTip="有未保存到班级文件的修改" />
-                    <TextBlock x:Name="StatusClassText" FontSize="12" VerticalAlignment="Center" />
+                    <TextBlock x:Name="StatusClassText" FontSize="12" VerticalAlignment="Center"
+                               MaxWidth="220" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="StatusStudentText" FontSize="12" VerticalAlignment="Center" />
                     <TextBlock x:Name="StatusSeatText" FontSize="12" VerticalAlignment="Center" />
                 </StackPanel>

@@ -40,6 +40,10 @@ namespace ClassSeating.WinUI.Controls
         private readonly Canvas _canvas;
         private int _selectedRow = -1;
         private int _selectedCol = -1;
+        // 座位图采用单一 Tab 停靠点 + 方向键移动焦点，避免大教室出现成百上千次 Tab。
+        private int _tabTargetRow = -1;
+        private int _tabTargetCol = -1;
+        private bool _tabTargetAssigned;
 
         // 按住快照预览时的临时教室（克隆体），不污染真实数据；为 null 时显示真实当前状态。
         private Classroom _previewRoom;
@@ -349,6 +353,20 @@ namespace ClassSeating.WinUI.Controls
 
         public void Rebuild()
         {
+            int focusedRow = -1;
+            int focusedCol = -1;
+            try
+            {
+                if (FocusManager.GetFocusedElement(this.XamlRoot) is Button focusedButton
+                    && focusedButton.Tag is Seat focusedSeat)
+                {
+                    focusedRow = focusedSeat.Row;
+                    focusedCol = focusedSeat.Column;
+                }
+            }
+            catch
+            {
+            }
             _hoverTimer.Stop();
             _hoverHideTimer.Stop();
             HideHoverCard();
@@ -470,6 +488,19 @@ namespace ClassSeating.WinUI.Controls
             _transposedLayout = transposed;
             _orthoCountLayout = orthoCount;
             _gridColsLayout = gridCols;
+            _tabTargetRow = -1;
+            _tabTargetCol = -1;
+            _tabTargetAssigned = false;
+            if (_selectedRow >= 0 && _selectedRow < room.Rows && _selectedCol >= 0 && _selectedCol < room.Columns)
+            {
+                _tabTargetRow = _selectedRow;
+                _tabTargetCol = _selectedCol;
+            }
+            else if (focusedRow >= 0 && focusedRow < room.Rows && focusedCol >= 0 && focusedCol < room.Columns)
+            {
+                _tabTargetRow = focusedRow;
+                _tabTargetCol = focusedCol;
+            }
 
             _canvas.Width = Math.Max(canvasW, 200);
             _canvas.Height = Math.Max(canvasH, 200);
@@ -634,6 +665,21 @@ namespace ClassSeating.WinUI.Controls
                     }
                 }
             }
+            EnsureTabStopAssigned();
+        }
+
+        private void EnsureTabStopAssigned()
+        {
+            if (_tabTargetAssigned) return;
+            foreach (FrameworkElement card in _seatCards.Values)
+            {
+                if (card is Button button)
+                {
+                    button.IsTabStop = true;
+                    _tabTargetAssigned = true;
+                    return;
+                }
+            }
         }
 
         private void ComputeVisibleRanges(out int rowStart, out int rowEnd, out int colStart, out int colEnd)
@@ -727,6 +773,20 @@ namespace ClassSeating.WinUI.Controls
                 _canvas.Children.Remove(element);
             _windowElements.Clear();
             _seatCards.Clear();
+            _tabTargetRow = -1;
+            _tabTargetCol = -1;
+            _tabTargetAssigned = false;
+            if (focusedSeat != null && focusedSeat.Row >= 0 && focusedSeat.Row < room.Rows
+                && focusedSeat.Column >= 0 && focusedSeat.Column < room.Columns)
+            {
+                _tabTargetRow = focusedSeat.Row;
+                _tabTargetCol = focusedSeat.Column;
+            }
+            else if (_selectedRow >= 0 && _selectedRow < room.Rows && _selectedCol >= 0 && _selectedCol < room.Columns)
+            {
+                _tabTargetRow = _selectedRow;
+                _tabTargetCol = _selectedCol;
+            }
             _renderedRowStart = rowStart;
             _renderedRowEnd = rowEnd;
             _renderedColStart = colStart;
@@ -780,6 +840,7 @@ namespace ClassSeating.WinUI.Controls
                 try { newOwner.Focus(FocusState.Programmatic); }
                 catch { }
             }
+            EnsureTabStopAssigned();
         }
 
         private void AddWindowSeat(Classroom room, int row, int col, AppSettings settings, SeatPalette palette)
@@ -1091,10 +1152,10 @@ namespace ClassSeating.WinUI.Controls
 
         private bool HandleNavigationKey(Seat seat, KeyRoutedEventArgs e)
         {
-            // 预览与演示模式只读：方向键/回车/Delete 不改变座位选中或状态，Esc 留给窗口退出演示。
-            if (_previewRoom != null || IsPresentationMode) return false;
+            // 预览与演示模式只读：方向键只移动焦点不改变选中/座位；Esc 留给窗口退出演示。
             if (e.Key == VirtualKey.Escape)
             {
+                if (_previewRoom != null || IsPresentationMode) return false;
                 ClearSelection();
                 Rebuild();
                 SelectionChanged?.Invoke();
@@ -1107,15 +1168,15 @@ namespace ClassSeating.WinUI.Controls
             else if (e.Key == VirtualKey.Up) dRow = -1;
             else if (e.Key == VirtualKey.Down) dRow = 1;
             else return false;
-            MoveFocusVisual(seat, dRow, dCol);
+            MoveFocusVisual(seat, dRow, dCol, _previewRoom == null && !IsPresentationMode);
             return true;
         }
 
-        /// <summary>按视觉方向移动焦点，兼容四种讲台方向。</summary>
-        private void MoveFocusVisual(Seat seat, int visualDRow, int visualDCol)
+        /// <summary>按视觉方向移动焦点，兼容四种讲台方向；只读状态仅移动焦点不改选中座位。</summary>
+        private void MoveFocusVisual(Seat seat, int visualDRow, int visualDCol, bool select)
         {
             if (State == null || State.Class == null || seat == null) return;
-            Classroom room = State.Class.Classroom;
+            Classroom room = _previewRoom ?? State.Class.Classroom;
             bool transposed = room.Direction == ClassroomDirection.East || room.Direction == ClassroomDirection.West;
             int maxVCol = transposed ? room.Rows - 1 : room.Columns - 1;
             int maxVRow = transposed ? room.Columns - 1 : room.Rows - 1;
@@ -1127,7 +1188,25 @@ namespace ClassSeating.WinUI.Controls
             VisualToSeat(room, vrow, vcol, out int r, out int c);
             if (r < 0 || r >= room.Rows || c < 0 || c >= room.Columns) return;
             if (!room.Seats[r, c].IsActive) return;
-            FocusSeat(r, c);
+            if (select) FocusSeat(r, c);
+            else FocusSeatReadOnly(r, c);
+        }
+
+        private void FocusSeatReadOnly(int row, int col)
+        {
+            if (!_seatCards.TryGetValue((long)row * 1000 + col, out FrameworkElement card)
+                || card is not Button target) return;
+            foreach (FrameworkElement entry in _seatCards.Values)
+            {
+                if (entry is Button button) button.IsTabStop = ReferenceEquals(button, target);
+            }
+            _tabTargetRow = row;
+            _tabTargetCol = col;
+            _tabTargetAssigned = true;
+            try { target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = true }); }
+            catch { }
+            try { target.Focus(FocusState.Programmatic); }
+            catch { }
         }
 
         private static void VisualToSeat(Classroom room, int vrow, int vcol, out int r, out int c)
@@ -1408,7 +1487,10 @@ namespace ClassSeating.WinUI.Controls
             button.Translation = new System.Numerics.Vector3(0, 0, 16);
             button.Shadow = new ThemeShadow();
             button.Tag = seat;
-            button.IsTabStop = true;
+            bool isTabTarget = (seat.Row == _tabTargetRow && seat.Column == _tabTargetCol)
+                || (_tabTargetRow < 0 && !_tabTargetAssigned);
+            if (isTabTarget) _tabTargetAssigned = true;
+            button.IsTabStop = isTabTarget;
             button.UseSystemFocusVisuals = true;
 
             string tip;
@@ -1645,7 +1727,7 @@ namespace ClassSeating.WinUI.Controls
             // 学生页筛选结果高亮：未命中的座位淡出显示。
             HashSet<string> highlight = State?.HighlightStudentIds;
             if (highlight != null && highlight.Count > 0 && seat.Student != null
-                && !highlight.Contains(seat.Student.Id))
+                && !highlight.Contains(seat.Student.Id) && !Visuals.IsHighContrastActive())
             {
                 button.Opacity = 0.35;
             }
@@ -1666,7 +1748,7 @@ namespace ClassSeating.WinUI.Controls
             button.RightTapped += Seat_RightTapped;
             button.KeyDown += (object sender, KeyRoutedEventArgs e) =>
             {
-                bool menuKey = e.Key == VirtualKey.Application || (e.Key == VirtualKey.F10 && IsShiftDown());
+                bool menuKey = KeyboardAccess.IsContextMenuKey(e);
                 if (menuKey)
                 {
                     e.Handled = true;
@@ -1688,20 +1770,6 @@ namespace ClassSeating.WinUI.Controls
                 if (HandleNavigationKey(seat, e)) e.Handled = true;
             };
             return button;
-        }
-
-        private static bool IsShiftDown()
-        {
-            try
-            {
-                Windows.UI.Core.CoreVirtualKeyStates state =
-                    InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
-                return (state & Windows.UI.Core.CoreVirtualKeyStates.Down) == Windows.UI.Core.CoreVirtualKeyStates.Down;
-            }
-            catch
-            {
-                return false;
-            }
         }
 
         private void RestoreSeatFocus(int row, int col)

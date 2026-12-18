@@ -14,6 +14,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
 using Windows.UI;
 
 namespace ClassSeating.WinUI.Pages
@@ -138,6 +139,7 @@ namespace ClassSeating.WinUI.Pages
             CboSortRules.SelectedIndex = 0;
 
             ListRules.RightTapped += ListRules_RightTapped;
+            ListRules.KeyDown += ListRules_KeyDown;
 
             _state.ClassChanged += OnClassChanged;
             _state.SeatingChanged += OnSeatingChanged;
@@ -1116,7 +1118,10 @@ namespace ClassSeating.WinUI.Pages
                 Tag = folder
             };
             toggle.Click += ToggleFolder_Click;
-            ToolTipService.SetToolTip(toggle, collapsed ? "展开规则架" : "收起规则架");
+            string toggleTip = collapsed ? "展开规则架" : "收起规则架";
+            ToolTipService.SetToolTip(toggle, toggleTip);
+            AutomationProperties.SetName(toggle, WorkflowText.FolderCollapseButtonName(collapsed));
+            AutomationProperties.SetHelpText(toggle, toggleTip);
             grid.Children.Add(toggle);
 
             StackPanel title = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -1156,11 +1161,11 @@ namespace ClassSeating.WinUI.Pages
                 Tag = folder,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
-            ToolTipService.SetToolTip(item, "规则架只改变组织方式，不影响规则效果。右键可重命名、删除或移动到其他规则架。");
+            ToolTipService.SetToolTip(item, "规则架只改变组织方式，不影响规则效果。右键、Shift+F10 或菜单键可重命名、删除或移动到其他规则架。");
             item.RightTapped += FolderItem_RightTapped;
             item.DoubleTapped += FolderItem_DoubleTapped;
             AutomationProperties.SetName(item, "规则架 " + folder.Name);
-            AutomationProperties.SetHelpText(item, "双击展开或收起，右键打开规则架操作");
+            AutomationProperties.SetHelpText(item, WorkflowText.FolderItemHelp);
             return item;
         }
 
@@ -1228,7 +1233,10 @@ namespace ClassSeating.WinUI.Pages
             };
             enabled.Checked += Enabled_Changed;
             enabled.Unchecked += Enabled_Changed;
+            string displayNameForA11y = RuleTree.DisplayName(rule);
             ToolTipService.SetToolTip(enabled, "启用 / 停用该规则");
+            AutomationProperties.SetName(enabled, WorkflowText.RuleEnableCheckName(displayNameForA11y));
+            AutomationProperties.SetHelpText(enabled, "勾选启用该规则，取消勾选停用该规则");
 
             StackPanel checks = new() { Orientation = Orientation.Horizontal, Spacing = 2 };
             if (_multiSelectMode)
@@ -1244,6 +1252,8 @@ namespace ClassSeating.WinUI.Pages
                 pick.Checked += MultiCheck_Changed;
                 pick.Unchecked += MultiCheck_Changed;
                 ToolTipService.SetToolTip(pick, "勾选后可批量启用、停用、移动或删除");
+                AutomationProperties.SetName(pick, WorkflowText.RulePickCheckName(displayNameForA11y));
+                AutomationProperties.SetHelpText(pick, "勾选后可批量启用、停用、移动或删除");
                 _multiChecks[rule.Id] = pick;
                 checks.Children.Add(pick);
             }
@@ -1266,7 +1276,10 @@ namespace ClassSeating.WinUI.Pages
                     Tag = rule
                 };
                 toggle.Click += ToggleCollapse_Click;
-                ToolTipService.SetToolTip(toggle, collapsed ? "展开子规则" : "收起子规则");
+                string collapseTip = collapsed ? "展开子规则" : "收起子规则";
+                ToolTipService.SetToolTip(toggle, collapseTip);
+                AutomationProperties.SetName(toggle, WorkflowText.RuleCollapseButtonName(collapsed));
+                AutomationProperties.SetHelpText(toggle, collapseTip);
                 Grid.SetColumn(toggle, 1);
                 grid.Children.Add(toggle);
             }
@@ -1291,7 +1304,6 @@ namespace ClassSeating.WinUI.Pages
                 {
                     Text = sentenceText,
                     FontSize = 11.5,
-                    Opacity = 0.78,
                     TextWrapping = TextWrapping.Wrap,
                     MaxWidth = textMax,
                     Foreground = Visuals.Brush(palette.SeatSubText)
@@ -1412,7 +1424,7 @@ namespace ClassSeating.WinUI.Pages
             ToolTipService.SetToolTip(item, tip);
             item.RightTapped += RuleItem_RightTapped;
             AutomationProperties.SetName(item, "规则 " + RuleTree.DisplayName(rule));
-            AutomationProperties.SetHelpText(item, "右键打开启用、复制、移动、删除等操作");
+            AutomationProperties.SetHelpText(item, WorkflowText.RuleItemHelp);
             return item;
         }
 
@@ -2207,6 +2219,7 @@ namespace ClassSeating.WinUI.Pages
             List<(Button Btn, int R, int C)> cells = [];
 
             TextBlock summary = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 460, FontSize = 12 };
+            AutomationProperties.SetLiveSetting(summary, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
             TextBlock note = new()
             {
                 Text = string.Format("讲台在{0}。按钮显示“排-列”（从 1 开始），灰色为停用座位。",
@@ -2214,7 +2227,7 @@ namespace ClassSeating.WinUI.Pages
                 TextWrapping = TextWrapping.Wrap,
                 MaxWidth = 460,
                 FontSize = 12,
-                Opacity = 0.7
+                Foreground = Visuals.Brush(palette.SeatSubText)
             };
 
             bool InPick(int r, int c)
@@ -2332,6 +2345,8 @@ namespace ClassSeating.WinUI.Pages
             for (int i = 0; i < gridCols; i++)
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+            List<Button> allButtons = [];
+            Dictionary<(int Row, int Col), Button> visualButtons = [];
             for (int r = 0; r < room.Rows; r++)
             {
                 for (int c = 0; c < room.Columns; c++)
@@ -2347,16 +2362,41 @@ namespace ClassSeating.WinUI.Pages
                         CornerRadius = new CornerRadius(6),
                         FontSize = 11,
                         HorizontalContentAlignment = HorizontalAlignment.Center,
-                        VerticalContentAlignment = VerticalAlignment.Center
+                        VerticalContentAlignment = VerticalAlignment.Center,
+                        IsTabStop = false
                     };
                     Seat seat = room.Seats[r, c];
                     if (!seat.IsActive) btn.IsEnabled = false;
+                    AutomationProperties.SetName(btn, WorkflowText.SeatPickerButtonName(r + 1, c + 1));
+                    AutomationProperties.SetHelpText(btn,
+                        seat.IsActive ? "点击选择该座位" : "该座位已停用，不可选择");
                     int row = r, col = c;
                     btn.Click += (_, _) => { OnSeat(row, col); };
+                    btn.GotFocus += (buttonSender, _) =>
+                    {
+                        foreach (Button candidate in allButtons)
+                            candidate.IsTabStop = ReferenceEquals(candidate, buttonSender);
+                    };
+                    btn.KeyDown += (_, keyArgs) =>
+                    {
+                        if (MoveSeatPickerFocus(keyArgs, row, col, dir, room.Rows, gridRows, gridCols,
+                            visualButtons, allButtons))
+                            keyArgs.Handled = true;
+                    };
                     Grid.SetRow(btn, vrow);
                     Grid.SetColumn(btn, vcol);
                     grid.Children.Add(btn);
                     cells.Add((btn, r, c));
+                    allButtons.Add(btn);
+                    visualButtons[(vrow, vcol)] = btn;
+                }
+            }
+            foreach (Button candidate in allButtons)
+            {
+                if (candidate.IsEnabled)
+                {
+                    candidate.IsTabStop = true;
+                    break;
                 }
             }
 
@@ -2367,7 +2407,7 @@ namespace ClassSeating.WinUI.Pages
                 Content = grid,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                MaxWidth = 560,
+                MaxWidth = 500,
                 MaxHeight = 420,
                 HorizontalAlignment = HorizontalAlignment.Left
             });
@@ -2398,6 +2438,36 @@ namespace ClassSeating.WinUI.Pages
             if (!EnsureCurrentClass(group, "选择座位范围")) return;
             TxtSeatRangeValue.Text = pickedValue;
             UpdateSeatRangeHint();
+        }
+
+        private static bool MoveSeatPickerFocus(KeyRoutedEventArgs e, int row, int col,
+            ClassroomDirection dir, int roomRows, int gridRows, int gridCols,
+            Dictionary<(int Row, int Col), Button> visualButtons, List<Button> allButtons)
+        {
+            int dr = 0, dc = 0;
+            if (e.Key == VirtualKey.Left) dc = -1;
+            else if (e.Key == VirtualKey.Right) dc = 1;
+            else if (e.Key == VirtualKey.Up) dr = -1;
+            else if (e.Key == VirtualKey.Down) dr = 1;
+            else return false;
+            GetSeatVisualPos(row, col, dir, roomRows, out int vcol, out int vrow);
+            int nr = vrow + dr;
+            int nc = vcol + dc;
+            while (nr >= 0 && nr < gridRows && nc >= 0 && nc < gridCols)
+            {
+                if (visualButtons.TryGetValue((nr, nc), out Button target)
+                    && target != null && target.IsEnabled)
+                {
+                    foreach (Button candidate in allButtons)
+                        candidate.IsTabStop = ReferenceEquals(candidate, target);
+                    try { target.StartBringIntoView(); } catch { }
+                    try { target.Focus(FocusState.Programmatic); } catch { }
+                    return true;
+                }
+                nr += dr;
+                nc += dc;
+            }
+            return true;
         }
 
         private static void GetSeatVisualPos(int r, int c, ClassroomDirection dir, int rows, out int vcol, out int vrow)
@@ -2494,7 +2564,7 @@ namespace ClassSeating.WinUI.Pages
                 {
                     Text = "还没有可作为子规则的规则。请先新增几条普通规则，再把它们组合起来。",
                     FontSize = 12,
-                    Opacity = 0.65,
+                    Foreground = Visuals.Brush(Visuals.Palette(this).SeatSubText),
                     TextWrapping = TextWrapping.Wrap
                 };
                 ListChildren.Items.Add(hint);
@@ -2542,7 +2612,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 Text = meta.ToString(),
                 FontSize = 10,
-                Opacity = 0.6,
+                Foreground = Visuals.Brush(Visuals.Palette(this).SeatSubText),
                 TextWrapping = TextWrapping.Wrap
             };
             panel.Children.Add(metaText);
@@ -4247,7 +4317,64 @@ namespace ClassSeating.WinUI.Pages
         {
             if (Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject) != null) return;
             e.Handled = true;
+            ShowRulesEmptyAreaMenu(e.GetPosition(ListRules));
+        }
 
+        private void ListRules_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (!_initialized) return;
+            if (KeyboardAccess.IsContextMenuKey(e))
+            {
+                e.Handled = true;
+                ShowRuleKeyboardContextMenu();
+                return;
+            }
+            if (e.Key != VirtualKey.Enter && e.Key != VirtualKey.F2) return;
+            FrameworkElement focused = null;
+            try { focused = FocusManager.GetFocusedElement(XamlRoot) as FrameworkElement; } catch { }
+            if (focused is CheckBox || focused is Button) return;
+            ListViewItem item = ListRules.SelectedItem as ListViewItem;
+            if (item == null) return;
+            if (item.Tag is RuleFolder folder)
+            {
+                e.Handled = true;
+                if (e.Key == VirtualKey.Enter) ToggleFolder(folder);
+                else RenameFolderAsync(folder);
+                return;
+            }
+            if (item.Tag is SeatingRule)
+            {
+                e.Handled = true;
+                if (!item.IsSelected)
+                {
+                    ListRules.SelectedItem = item;
+                    return;
+                }
+                EditSelected();
+            }
+        }
+
+        private void ShowRuleKeyboardContextMenu()
+        {
+            if (ListRules.SelectedItem is ListViewItem item)
+            {
+                var position = new Windows.Foundation.Point(8, Math.Max(8, item.ActualHeight / 2));
+                if (item.Tag is RuleFolder folder)
+                {
+                    ShowFolderContextMenu(item, folder, position);
+                    return;
+                }
+                if (item.Tag is SeatingRule rule)
+                {
+                    ShowRuleContextMenu(item, rule, position);
+                    return;
+                }
+            }
+            ShowRulesEmptyAreaMenu(new Windows.Foundation.Point(8, 8));
+        }
+
+        private void ShowRulesEmptyAreaMenu(Windows.Foundation.Point position)
+        {
             MenuFlyout flyout = new();
             MenuFlyoutItem newRule = new() { Text = "新增规则" };
             newRule.Click += (_, _) => { BtnNewRule_Click(null, null); };
@@ -4268,7 +4395,7 @@ namespace ClassSeating.WinUI.Pages
             clear.Click += (_, _) => { BtnClearRuleFilters_Click(null, null); };
             flyout.Items.Add(clear);
 
-            flyout.ShowAt(ListRules, e.GetPosition(ListRules));
+            flyout.ShowAt(ListRules, position);
         }
 
         #endregion

@@ -33,7 +33,7 @@ namespace ClassSeating.WinUI.Helpers
             StackPanel panel = new()
             {
                 Spacing = 10,
-                Width = 680
+                Width = 500
             };
 
             panel.Children.Add(MakeText(result.GetSummary(), 13, true));

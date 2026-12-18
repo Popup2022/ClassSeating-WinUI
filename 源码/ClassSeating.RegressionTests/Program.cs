@@ -371,6 +371,7 @@ internal static class Program
             Test("大班同组相邻评价与逐组暴力距离一致", LargeGroupConcentrateHistogramMatchesBruteForce),
             Test("大班排序违规定位中规模快速路径与逐对一致", LargeSortIssueFastPathMidScaleMatchesPairCount),
             Test("大班历史座位与同桌预计算缓存评价一致", LargeHistoryCacheMatchesBruteForce),
+            Test("可访问性标签与菜单键判定一致", AccessibilityKeyboardAndTextConsistency),
             Test("规则评价与违规明细热点优化口径一致", RuleEvaluationDetailOptimizationParity)
         };
 
@@ -17518,6 +17519,45 @@ internal static class Program
         {
             engine.EndSolveSelectionCache();
         }
+    }
+
+    private static void AccessibilityKeyboardAndTextConsistency()
+    {
+        Assert(InteractionPolicy.IsContextMenuKey(true, false, false)
+            && InteractionPolicy.IsContextMenuKey(false, true, true)
+            && !InteractionPolicy.IsContextMenuKey(false, true, false)
+            && !InteractionPolicy.IsContextMenuKey(false, false, true)
+            && !InteractionPolicy.IsContextMenuKey(false, false, false),
+            "菜单键/Shift+F10 判定不一致：只有 Application 或 F10+Shift 才应打开上下文菜单");
+        Assert(WorkflowText.StudentItemHelp.Contains("Shift+F10")
+            && WorkflowText.StudentItemHelp.Contains("菜单键")
+            && WorkflowText.RuleItemHelp.Contains("Enter")
+            && WorkflowText.RuleItemHelp.Contains("Shift+F10")
+            && WorkflowText.RuleItemHelp.Contains("菜单键")
+            && WorkflowText.FolderItemHelp.Contains("Enter")
+            && WorkflowText.FolderItemHelp.Contains("Shift+F10")
+            && WorkflowText.FolderItemHelp.Contains("菜单键"),
+            "学生/规则/规则架列表的读屏帮助未统一说明 Enter、Shift+F10 或菜单键");
+        Assert(WorkflowText.SnapshotHint.Contains("菜单键")
+            && WorkflowText.SnapshotItemHelp.Contains("Shift+F10")
+            && WorkflowText.SnapshotItemHelp.Contains("菜单键")
+            && WorkflowText.SnapshotItemHelpText(true).Contains("菜单键")
+            && WorkflowText.AboutHelpText().Contains("菜单键")
+            && WorkflowText.RulesEmptyHint(false).Contains("菜单键"),
+            "快照提示、帮助或规则空状态未与菜单键/Shift+F10 入口保持一致");
+        Assert(WorkflowText.RuleEnableCheckName("甲") == "启用规则：甲"
+            && WorkflowText.RulePickCheckName("乙") == "多选规则：乙"
+            && WorkflowText.RuleCollapseButtonName(true) == "展开子规则"
+            && WorkflowText.RuleCollapseButtonName(false) == "收起子规则"
+            && WorkflowText.FolderCollapseButtonName(true) == "展开规则架"
+            && WorkflowText.FolderCollapseButtonName(false) == "收起规则架"
+            && WorkflowText.SortHeaderName("姓名") == "按“姓名”排序"
+            && WorkflowText.SnapshotSortDirectionName(true) == "切换快照排序方向，当前降序"
+            && WorkflowText.SnapshotSortDirectionName(false) == "切换快照排序方向，当前升序"
+            && WorkflowText.StudentSortDirectionName(true) == "切换排序方向，当前升序"
+            && WorkflowText.StudentSortDirectionName(false) == "切换排序方向，当前降序"
+            && WorkflowText.SeatPickerButtonName(2, 3) == "第 2 排第 3 列",
+            "复选框/折叠/排序/座位选择按钮的读屏名称不一致");
     }
 
     private static void SeatInteractionTextAndImportPlanConsistency()

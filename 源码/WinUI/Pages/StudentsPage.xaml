@@ -132,6 +132,8 @@
 
                 <Grid Grid.Row="1" MinHeight="240">
                     <ListView x:Name="ListStudents" SelectionMode="Extended"
+                              AutomationProperties.Name="学生列表"
+                              AutomationProperties.HelpText="双击或按 Enter/F2 编辑，右键、Shift+F10 或菜单键更多操作"
                               IsMultiSelectCheckBoxEnabled="True"
                               SelectionChanged="ListStudents_SelectionChanged"
                               ContainerContentChanging="ListStudents_ContainerContentChanging"
@@ -178,6 +180,6 @@
         </Border>
 
         <TextBlock Grid.Row="2" Style="{StaticResource QuietTextStyle}"
-                   Text="双击、Enter 或 F2 编辑，右键更多操作；Ctrl 多选、Shift 连选、Ctrl+A 全选、Delete 删除、Ctrl+F 搜索；宽表格可使用横向滚动条。" />
+                   Text="双击、Enter 或 F2 编辑，右键、Shift+F10 或菜单键更多操作；Ctrl 多选、Shift 连选、Ctrl+A 全选、Delete 删除、Ctrl+F 搜索；宽表格可使用横向滚动条。" />
     </Grid>
 </UserControl>

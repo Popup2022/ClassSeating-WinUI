@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Threading.Tasks;
 using ClassSeating.Models;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace ClassSeating.WinUI.Helpers
@@ -17,6 +18,7 @@ namespace ClassSeating.WinUI.Helpers
 
             CheckBox genderCheck = new() { Content = "性别", IsChecked = false, MinWidth = 96 };
             ComboBox gender = new() { IsEnabled = false, MinWidth = 150 };
+            AutomationProperties.SetName(gender, "性别");
             gender.Items.Add("未填写（清空）");
             gender.Items.Add("男");
             gender.Items.Add("女");
@@ -38,11 +40,13 @@ namespace ClassSeating.WinUI.Helpers
                 SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
                 MinWidth = 150
             };
+            AutomationProperties.SetName(height, "身高（厘米）");
             heightCheck.Checked += (_, _) => { height.IsEnabled = true; };
             heightCheck.Unchecked += (_, _) => { height.IsEnabled = false; };
 
             CheckBox visionCheck = new() { Content = "视力", IsChecked = false, MinWidth = 96 };
             TextBox vision = new() { Text = "", PlaceholderText = "如 5.0", IsEnabled = false, MinWidth = 150 };
+            AutomationProperties.SetName(vision, "视力");
             visionCheck.Checked += (_, _) => { vision.IsEnabled = true; };
             visionCheck.Unchecked += (_, _) => { vision.IsEnabled = false; };
 
@@ -59,16 +63,19 @@ namespace ClassSeating.WinUI.Helpers
                 SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
                 MinWidth = 150
             };
+            AutomationProperties.SetName(grade, "成绩");
             gradeCheck.Checked += (_, _) => { grade.IsEnabled = true; };
             gradeCheck.Unchecked += (_, _) => { grade.IsEnabled = false; };
 
             CheckBox groupCheck = new() { Content = "小组", IsChecked = false, MinWidth = 96 };
             TextBox group = new() { IsEnabled = false, MinWidth = 150, MaxLength = 20 };
+            AutomationProperties.SetName(group, "小组");
             groupCheck.Checked += (_, _) => { group.IsEnabled = true; };
             groupCheck.Unchecked += (_, _) => { group.IsEnabled = false; };
 
             CheckBox leaderCheck = new() { Content = "班干部", IsChecked = false, MinWidth = 96 };
             ComboBox leader = new() { IsEnabled = false, MinWidth = 150 };
+            AutomationProperties.SetName(leader, "班干部");
             leader.Items.Add("是");
             leader.Items.Add("否");
             leader.SelectedIndex = 0;
@@ -82,6 +89,7 @@ namespace ClassSeating.WinUI.Helpers
                 TextWrapping = TextWrapping.Wrap,
                 Visibility = Visibility.Collapsed
             };
+            AutomationProperties.SetLiveSetting(error, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
 
             Grid grid = new()
             {
@@ -111,8 +119,7 @@ namespace ClassSeating.WinUI.Helpers
             panel.Children.Add(new TextBlock
             {
                 Text = "提示：勾选后留空身高/视力/成绩表示清空为“未填写”；同桌与规则中的学生引用不会改变；修改后可用 Ctrl+Z 一次撤销。",
-                FontSize = 12,
-                Opacity = 0.7,
+                Style = Application.Current.Resources["CaptionTextStyle"] as Style,
                 TextWrapping = TextWrapping.Wrap
             });
 

@@ -42,6 +42,8 @@ namespace ClassSeating.WinUI.Helpers
         public Color StatEmpty;
         public Color StatOk;
         public Color StatBad;
+        public Color StatVisionMild;
+        public Color StatVisionModerate;
     }
 
     public static class Visuals
@@ -91,7 +93,9 @@ namespace ClassSeating.WinUI.Helpers
             StatOther = Color.FromArgb(255, 111, 191, 115),
             StatEmpty = Color.FromArgb(255, 160, 160, 160),
             StatOk = Color.FromArgb(255, 16, 124, 16),
-            StatBad = WarningColor
+            StatBad = WarningColor,
+            StatVisionMild = Color.FromArgb(255, 214, 168, 40),
+            StatVisionModerate = Color.FromArgb(255, 226, 126, 40)
         };
 
         private static readonly SeatPalette DarkPalette = new()
@@ -124,7 +128,9 @@ namespace ClassSeating.WinUI.Helpers
             StatOther = Color.FromArgb(255, 126, 216, 135),
             StatEmpty = Color.FromArgb(255, 112, 112, 112),
             StatOk = Color.FromArgb(255, 108, 203, 95),
-            StatBad = Color.FromArgb(255, 255, 153, 164)
+            StatBad = Color.FromArgb(255, 255, 153, 164),
+            StatVisionMild = Color.FromArgb(255, 214, 168, 40),
+            StatVisionModerate = Color.FromArgb(255, 226, 126, 40)
         };
 
         private static bool _highContrastCached;
@@ -212,8 +218,16 @@ namespace ClassSeating.WinUI.Helpers
                 StatOther = fg,
                 StatEmpty = fg,
                 StatOk = fg,
-                StatBad = fg
+                StatBad = fg,
+                StatVisionMild = fg,
+                StatVisionModerate = fg
             };
+        }
+
+        /// <summary>当前是否启用 Windows 高对比度主题（供自定义绘制避免透明叠加导致不可读）。</summary>
+        public static bool IsHighContrastActive()
+        {
+            return TryHighContrast(out _, out _, out _, out _);
         }
 
         public static SeatPalette Palette(ElementTheme theme)

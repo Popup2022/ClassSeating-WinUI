@@ -166,6 +166,7 @@ namespace ClassSeating.WinUI.Pages
                 Style = StyleOf("QuietTextStyle"),
                 Text = "目录扫描仅限单层 *.seat 文件；自动保存与备份文件已自动纳入。"
             };
+            AutomationProperties.SetLiveSetting(_lblHint, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
             host.Children.Add(_lblHint);
 
             _searchBox.TextChanged += SearchBox_TextChanged;
@@ -178,6 +179,7 @@ namespace ClassSeating.WinUI.Pages
             _listFiles.ItemClick += ListFiles_ItemClick;
             _listFiles.DoubleTapped += ListFiles_DoubleTapped;
             _listFiles.RightTapped += ListFiles_RightTapped;
+            _listFiles.KeyDown += ListFiles_KeyDown;
             _listFolders.SelectionChanged += (_, _) => UpdateFolderButtons();
         }
 
@@ -223,6 +225,7 @@ namespace ClassSeating.WinUI.Pages
             searchRow.Children.Add(searchBoxHost);
 
             _filterBox = new ComboBox();
+            AutomationProperties.SetName(_filterBox, "按来源筛选班级文件");
             foreach (string label in new[] { "全部来源", "仅收藏", "最近打开", "扫描目录" })
                 _filterBox.Items.Add(new ComboBoxItem { Content = label });
             _filterBox.SelectedIndex = 0;
@@ -302,6 +305,8 @@ namespace ClassSeating.WinUI.Pages
                 MinHeight = 180,
                 MaxHeight = 460
             };
+            AutomationProperties.SetName(_listFiles, "班级文件列表");
+            AutomationProperties.SetHelpText(_listFiles, "双击或按 Enter 打开，右键、Shift+F10 或菜单键打开更多操作");
             _filesEmptyState = new StackPanel
             {
                 Spacing = 4,
@@ -354,6 +359,7 @@ namespace ClassSeating.WinUI.Pages
                 SelectionMode = ListViewSelectionMode.Single,
                 BorderThickness = new Thickness(0)
             };
+            AutomationProperties.SetName(_listFolders, "自定义扫描目录列表");
             body.Children.Add(_listFolders);
 
             StackPanel actions = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -575,21 +581,27 @@ namespace ClassSeating.WinUI.Pages
                 cell.Children.Add(new TextBlock
                 {
                     Text = item.Title,
-                    FontWeight = FontWeights.SemiBold
-                });
-                cell.Children.Add(new TextBlock
-                {
-                    Text = item.Subtitle,
-                    FontSize = 12,
-                    Opacity = 0.7
-                });
-                cell.Children.Add(new TextBlock
-                {
-                    Text = item.Path,
-                    FontSize = 11,
-                    Opacity = 0.55,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.NoWrap,
                     TextTrimming = TextTrimming.CharacterEllipsis
                 });
+                TextBlock subtitle = new()
+                {
+                    Text = item.Subtitle,
+                    Style = StyleOf("CaptionTextStyle"),
+                    TextWrapping = TextWrapping.NoWrap,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                cell.Children.Add(subtitle);
+                TextBlock pathText = new()
+                {
+                    Text = item.Path,
+                    Style = StyleOf("QuietTextStyle"),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.NoWrap,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                cell.Children.Add(pathText);
                 rows.Add(new ListViewItem
                 {
                     Content = cell,
@@ -598,7 +610,10 @@ namespace ClassSeating.WinUI.Pages
                 });
                 ListViewItem row = rows[rows.Count - 1];
                 ToolTipService.SetToolTip(row, item.Path);
-                AutomationProperties.SetName(row, item.Title);
+                string rowName = string.IsNullOrWhiteSpace(item.Subtitle)
+                    ? item.Title : item.Title + "，" + item.Subtitle;
+                AutomationProperties.SetName(row, rowName);
+                AutomationProperties.SetHelpText(row, "双击或按 Enter 打开，右键、Shift+F10 或菜单键打开更多操作");
             }
             return rows;
         }
@@ -865,13 +880,37 @@ namespace ClassSeating.WinUI.Pages
             UpdateFolderButtons();
         }
 
+        private void ListFiles_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (KeyboardAccess.IsContextMenuKey(e))
+            {
+                e.Handled = true;
+                if (_listFiles.SelectedItem is ListViewItem row && row.Tag is LibraryItem item)
+                {
+                    ShowFileContextMenu(row, item,
+                        new Windows.Foundation.Point(8, Math.Max(8, row.ActualHeight / 2)));
+                }
+                return;
+            }
+            if (e.Key == Windows.System.VirtualKey.Enter)
+            {
+                e.Handled = true;
+                OpenSelected();
+            }
+        }
+
         private void ListFiles_RightTapped(object sender, RightTappedRoutedEventArgs e)
         {
             ListViewItem row = FindRow(e.OriginalSource);
             if (row?.Tag is not LibraryItem item) return;
+            e.Handled = true;
             _listFiles.SelectedItem = row;
             UpdateFavoriteButton();
+            ShowFileContextMenu(row, item, e.GetPosition(row));
+        }
 
+        private void ShowFileContextMenu(ListViewItem row, LibraryItem item, Windows.Foundation.Point position)
+        {
             MenuFlyout flyout = new();
             MenuFlyoutItem open = new() { Text = "在新标签页打开", IsEnabled = File.Exists(item.Path) };
             open.Click += (_, _) => { OpenSelected(); };
@@ -902,7 +941,7 @@ namespace ClassSeating.WinUI.Pages
             };
             flyout.Items.Add(copy);
 
-            flyout.ShowAt(row, e.GetPosition(row));
+            flyout.ShowAt(row, position);
         }
 
         private static string NormalizePath(string path)

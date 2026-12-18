@@ -72,5 +72,11 @@ namespace ClassSeating.WinUI.Helpers
         {
             return hasHistory && !isBusy && !isArranging;
         }
+
+        /// <summary>上下文菜单键：菜单键（Application）或 Shift+F10；F10 单独按下不打开菜单。</summary>
+        public static bool IsContextMenuKey(bool isApplicationKey, bool isF10Key, bool shiftDown)
+        {
+            return isApplicationKey || (isF10Key && shiftDown);
+        }
     }
 }

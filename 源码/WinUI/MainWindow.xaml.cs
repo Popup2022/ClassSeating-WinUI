@@ -1240,8 +1240,7 @@ namespace ClassSeating.WinUI
                     "学生 {0} 人 · 已入座 {1} 人 · 座位 {2} 排 × {3} 列 · 规则 {4} 条 · 快照 {5} 条\n创建时间：{6:yyyy-MM-dd HH:mm}",
                     cls.Students.Count, seated, room.Rows, room.Columns,
                     cls.Rules.Count, cls.Snapshots.Count, cls.CreateTime),
-                FontSize = 12,
-                Opacity = 0.7,
+                Style = Application.Current.Resources["CaptionTextStyle"] as Style,
                 TextWrapping = TextWrapping.Wrap
             };
 
@@ -3061,7 +3060,7 @@ namespace ClassSeating.WinUI
             {
                 Text = PageTitle(NormalizePageTag(tab.PageTag)),
                 FontSize = 10,
-                Opacity = 0.65,
+                Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush,
                 MaxWidth = 210,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
@@ -3497,6 +3496,7 @@ namespace ClassSeating.WinUI
             if (_state == null || _state.Class == null)
             {
                 StatusClassText.Text = "班级：未打开";
+                ToolTipService.SetToolTip(StatusClassText, null);
                 StatusStudentText.Text = "";
                 StatusSeatText.Text = "";
                 BtnUndo.IsEnabled = false;
@@ -3512,6 +3512,7 @@ namespace ClassSeating.WinUI
             }
             ClassGroup cls = _state.Class;
             StatusClassText.Text = "班级：" + (string.IsNullOrEmpty(cls.Name) ? "未命名班级" : cls.Name);
+            ToolTipService.SetToolTip(StatusClassText, StatusClassText.Text);
             StatusStudentText.Text = "学生：" + cls.Students.Count;
             StatusSeatText.Text = "座位：—";
             Classroom room = cls.Classroom;

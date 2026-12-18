@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
 
 namespace ClassSeating.WinUI.Pages
 {
@@ -233,6 +234,9 @@ namespace ClassSeating.WinUI.Pages
             RenderPreviewDeskmateBackdrops(grid, room, dir, transposed, previewDeskmates,
                 previewRows, previewCols, previewPerDesk, useSavedDeskmateGroups, podiumLeft ? 1 : 0, podiumTop ? 1 : 0);
 
+            List<Button> allButtons = [];
+            Dictionary<(int Row, int Col), Button> visualButtons = [];
+            Button restoreTabButton = null;
             for (int r = 0; r < previewRows; r++)
             {
                 for (int c = 0; c < previewCols; c++)
@@ -252,6 +256,7 @@ namespace ClassSeating.WinUI.Pages
                     button.Padding = new Thickness(0);
                     button.Tag = seat;
                     button.HorizontalContentAlignment = HorizontalAlignment.Center;
+                    button.IsTabStop = false;
 
                     if (seat != null && !seat.IsActive)
                     {
@@ -276,21 +281,46 @@ namespace ClassSeating.WinUI.Pages
                         ? "尚未应用布局（点击“应用布局”后生效）"
                         : (!seat.IsActive ? "已停用" : (seat.Student == null ? "启用 · 空座" : "启用 · " + seat.Student.Name));
                     ToolTipService.SetToolTip(button, string.Format(
-                        "第 {0} 排第 {1} 列\n{2}\n点击可切换启用状态",
+                        "第 {0} 排第 {1} 列\n{2}\n点击可切换启用状态；右键、Shift+F10 或菜单键可按排或按列批量操作",
                         r + 1, c + 1, seatState));
                     AutomationProperties.SetName(button,
                         string.Format("第 {0} 排第 {1} 列，{2}", r + 1, c + 1, seatState));
                     AutomationProperties.SetHelpText(button,
-                        seatState + "\n点击可切换启用状态；右键可按排或按列批量启用/停用");
+                        seatState + "\n点击可切换启用状态；方向键可移动；右键、Shift+F10 或菜单键可按排或按列批量启用/停用");
 
+                    int row = r, col = c;
                     button.Click += SeatButton_Click;
                     button.RightTapped += SeatButton_RightTapped;
+                    button.GotFocus += (_, _) =>
+                    {
+                        foreach (Button candidate in allButtons)
+                            candidate.IsTabStop = ReferenceEquals(candidate, button);
+                    };
+                    button.KeyDown += (_, keyArgs) =>
+                    {
+                        if (KeyboardAccess.IsContextMenuKey(keyArgs))
+                        {
+                            keyArgs.Handled = true;
+                            ShowSeatContextMenu(button, new Windows.Foundation.Point(8, Math.Max(8, button.ActualHeight / 2)));
+                            return;
+                        }
+                        if (MovePreviewFocus(keyArgs, row, col, dir, previewRows, gridRows, gridCols,
+                            visualButtons, allButtons))
+                            keyArgs.Handled = true;
+                    };
 
                     Grid.SetRow(button, vrow + (podiumTop ? 1 : 0));
                     Grid.SetColumn(button, vcol + (podiumLeft ? 1 : 0));
                     grid.Children.Add(button);
+                    allButtons.Add(button);
+                    visualButtons[(vrow, vcol)] = button;
+                    if (focusedSeat != null && seat != null
+                        && seat.Row == focusedSeat.Row && seat.Column == focusedSeat.Column)
+                        restoreTabButton = button;
                 }
             }
+            Button initialTabStop = restoreTabButton ?? (allButtons.Count > 0 ? allButtons[0] : null);
+            if (initialTabStop != null) initialTabStop.IsTabStop = true;
 
             Border podium = new Border();
             podium.Background = Visuals.Brush(palette.Podium);
@@ -361,7 +391,7 @@ namespace ClassSeating.WinUI.Pages
             if (TglEditDeskmate.IsOn && TglDeskmates.IsOn)
                 LblHint.Text = "编辑同桌关系：点击座位切换它与相邻列的同桌关系（再点一次取消）；关闭此开关后再点座位才会启用/停用。";
             else
-                LblHint.Text = "预览：浅色为启用座位，灰色为停用座位，蓝色连体为同桌。第 1 排始终紧邻讲台；右键座位可按排或按列批量启用/停用。";
+                LblHint.Text = "预览：浅色为启用座位，灰色为停用座位，蓝色连体为同桌。第 1 排始终紧邻讲台；右键、Shift+F10 或菜单键可按排或按列批量启用/停用。";
         }
 
         private async void SeatButton_Click(object sender, RoutedEventArgs e)
@@ -468,8 +498,13 @@ namespace ClassSeating.WinUI.Pages
         {
             Button button = sender as Button;
             if (button == null) return;
-            Seat tagged = button.Tag as Seat;
             e.Handled = true;
+            ShowSeatContextMenu(button, e.GetPosition(button));
+        }
+
+        private void ShowSeatContextMenu(Button button, Windows.Foundation.Point position)
+        {
+            Seat tagged = button.Tag as Seat;
             if (_state.IsArranging)
             {
                 _state.RaiseStatus("正在自动排座，请稍候再修改布局");
@@ -590,7 +625,7 @@ namespace ClassSeating.WinUI.Pages
             };
             flyout.Items.Add(colOff);
 
-            flyout.ShowAt(button, e.GetPosition(button));
+            flyout.ShowAt(button, position);
         }
 
         private static List<Seat> RowSeats(ClassGroup group, int row)
@@ -743,6 +778,29 @@ namespace ClassSeating.WinUI.Pages
                 case ClassroomDirection.West: vcol = r; vrow = c; break;
                 default: vcol = c; vrow = r; break;
             }
+        }
+
+        private static bool MovePreviewFocus(KeyRoutedEventArgs e, int row, int col,
+            ClassroomDirection dir, int previewRows, int gridRows, int gridCols,
+            Dictionary<(int Row, int Col), Button> visualButtons, List<Button> allButtons)
+        {
+            int dr = 0, dc = 0;
+            if (e.Key == VirtualKey.Left) dc = -1;
+            else if (e.Key == VirtualKey.Right) dc = 1;
+            else if (e.Key == VirtualKey.Up) dr = -1;
+            else if (e.Key == VirtualKey.Down) dr = 1;
+            else return false;
+            GetPreviewVPos(row, col, dir, previewRows, out int vcol, out int vrow);
+            int nr = Math.Max(0, Math.Min(gridRows - 1, vrow + dr));
+            int nc = Math.Max(0, Math.Min(gridCols - 1, vcol + dc));
+            if (visualButtons.TryGetValue((nr, nc), out Button target) && target != null)
+            {
+                foreach (Button candidate in allButtons)
+                    candidate.IsTabStop = ReferenceEquals(candidate, target);
+                try { target.StartBringIntoView(); } catch { }
+                try { target.Focus(FocusState.Programmatic); } catch { }
+            }
+            return true;
         }
 
         /// <summary>预览分组与“应用布局”使用同一规则：参数变化时生成新默认组，否则保留自定义分组。</summary>
