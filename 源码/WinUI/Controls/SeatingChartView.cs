@@ -521,20 +521,24 @@ namespace ClassSeating.WinUI.Controls
                 }
             }
 
-            // 讲台
-            bool showPodium = true;
+            // 讲台沿座位网格的列轴铺开：北/南向为水平方向，东/西向旋转后为垂直方向，长度都以列数为上限。
+            int podiumCols = SeatingPrintLayout.GetPodiumColumns(room);
+            bool showPodium;
+            double verticalPodiumTop = 0;
+            double verticalPodiumHeight = 0;
             if (!transposed)
             {
                 // 讲台只画在靠近讲台的那一页（北：第一页；南：最后一页）。
-                showPodium = room.Direction == ClassroomDirection.North
+                showPodium = podiumCols > 0 && (room.Direction == ClassroomDirection.North
                     ? orthoStart == 0
-                    : orthoStart + orthoCount >= room.Rows;
+                    : orthoStart + orthoCount >= room.Rows);
             }
-            // 讲台沿座位网格的列轴铺开：北/南向为水平方向，东/西向旋转后为垂直方向，长度都以列数为上限。
-            int podiumAxis = room.Columns;
-            int podiumCols = room.PodiumWidth;
-            if (podiumCols <= 0) podiumCols = (int)Math.Ceiling(podiumAxis * 0.6);
-            podiumCols = Math.Max(1, Math.Min(podiumCols, podiumAxis));
+            else
+            {
+                // 东/西向分页时讲台只画与当前列切片相交的部分，避免每页重复整段或画到页外。
+                showPodium = SeatingPrintLayout.TryGetVerticalPodiumSegment(room, orthoStart, orthoCount,
+                    _seatH + Gap, Gap, out verticalPodiumTop, out verticalPodiumHeight);
+            }
 
             if (showPodium)
             {
@@ -568,15 +572,13 @@ namespace ClassSeating.WinUI.Controls
                 }
                 else
                 {
-                    double ph = podiumCols * _seatH + (podiumCols - 1) * Gap;
-                    double py = gridTop + (gridH - ph) / 2;
                     double px = room.Direction == ClassroomDirection.East
                         ? gridLeft + gridW + 14
                         : 12;
                     podium.Width = PodiumThickness;
-                    podium.Height = ph;
+                    podium.Height = verticalPodiumHeight;
                     Canvas.SetLeft(podium, px);
-                    Canvas.SetTop(podium, py);
+                    Canvas.SetTop(podium, gridTop + verticalPodiumTop);
                 }
                 _canvas.Children.Add(podium);
             }
@@ -1430,6 +1432,7 @@ namespace ClassSeating.WinUI.Controls
                         FontWeight = FontWeights.SemiBold,
                         Foreground = Visuals.Brush(palette.SeatText),
                         TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = Math.Max(0, _seatW - 12),
                         HorizontalAlignment = HorizontalAlignment.Center,
                         TextAlignment = TextAlignment.Center
                     });
@@ -1491,6 +1494,7 @@ namespace ClassSeating.WinUI.Controls
                     FontWeight = FontWeights.SemiBold,
                     Foreground = Visuals.Brush(palette.SeatText),
                     TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = Math.Max(0, _seatW - 12),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     TextAlignment = TextAlignment.Center
                 };
@@ -1505,6 +1509,7 @@ namespace ClassSeating.WinUI.Controls
                         FontSize = 10,
                         Foreground = Visuals.Brush(palette.SeatSubText),
                         TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = Math.Max(0, _seatW - 12),
                         HorizontalAlignment = HorizontalAlignment.Center,
                         TextAlignment = TextAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center

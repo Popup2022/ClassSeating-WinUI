@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ClassSeating.Models;
@@ -257,6 +258,9 @@ internal static class Program
             Test("自动保存孤儿临时文件清理", AutoSaveResidueCleanupRemovesOnlyOrphans),
             Test("撤销状态比较仅忽略班级信息", UndoStateComparerOnlyIgnoresClassInfo),
             Test("规则上移下移判定与执行一致", RuleTreeMoveGuardMatchesExecution),
+            Test("打印分页布局与讲台切片一致", SeatingPrintLayoutPaginatesAndClipsPodium),
+            Test("可打印网页大班级分页无丢座重座", PrintableHtmlPaginatesLargeClassWithoutLoss),
+            Test("排座报告截断保留总数且座位图完整", ReportSeatTruncationKeepsTotalAndSeatMapComplete),
             Test("求解器边界输入正确完成且最大教室不退化", SolverBoundaryInputsRemainCorrect),
             Test("规则输入全角空格与座位范围校验", RuleInputNormalizationAndSeatRangeValidation),
             Test("选择器校验预检诊断口径一致", SelectorValidationPreflightDiagnosisConsistent),
@@ -11185,18 +11189,228 @@ internal static class Program
 
     private static void ExportBudgetLimitsPixels()
     {
-        Assert(ExportBudget.TryComputePixels(500, 400, out int w, out int h, out string error)
+        Assert(ExportBudget.TryComputePixels(500, 400, out int w, out int h, out bool downsampled, out string error)
+            && error == null && w == 2000 && h == 1600 && !downsampled,
+            "普通尺寸未按4倍导出：" + w + "x" + h + " down=" + downsampled);
+        Assert(ExportBudget.TryComputePixels(10000, 10000, out w, out h, out downsampled, out error)
+            && error == null && downsampled && (long)w * h <= ExportBudget.MaxPixels
+            && w <= ExportBudget.MaxEdge && h <= ExportBudget.MaxEdge && w < 10000 && h < 10000,
+            "超大座位图未限制像素/边长或未标记降采样：" + w + "x" + h + " down=" + downsampled);
+        Assert(ExportBudget.TryComputePixels(100000, 100, out w, out h, out downsampled, out error)
+            && error == null && downsampled && w <= ExportBudget.MaxEdge
+            && (long)w * h <= ExportBudget.MaxPixels && w < 100000,
+            "极端长宽比未限制边长或未标记降采样：" + w + "x" + h + " down=" + downsampled);
+        Assert(ExportBudget.TryComputePixels(500, 400, out w, out h, out error)
             && error == null && w == 2000 && h == 1600,
-            "普通尺寸未按4倍导出：" + w + "x" + h);
-        Assert(ExportBudget.TryComputePixels(10000, 10000, out w, out h, out error)
-            && error == null && (long)w * h <= ExportBudget.MaxPixels
-            && w <= ExportBudget.MaxEdge && h <= ExportBudget.MaxEdge,
-            "超大座位图未限制像素/边长：" + w + "x" + h);
-        Assert(ExportBudget.TryComputePixels(100000, 100, out w, out h, out error)
-            && error == null && w <= ExportBudget.MaxEdge && (long)w * h <= ExportBudget.MaxPixels,
-            "极端长宽比未限制边长：" + w + "x" + h);
-        Assert(!ExportBudget.TryComputePixels(0, 400, out _, out _, out error) && error != null,
-            "非法尺寸应返回预算失败");
+            "旧签名导出预算结果应与带降采样标记的重载一致");
+        Assert(!ExportBudget.TryComputePixels(0, 400, out _, out _, out downsampled, out error)
+            && error != null && !downsampled,
+            "非法尺寸应返回预算失败且不标记降采样");
+    }
+
+    private static void SeatingPrintLayoutPaginatesAndClipsPodium()
+    {
+        Assert(SeatingPrintLayout.DisplayClassName(null) == "未命名班级"
+            && SeatingPrintLayout.DisplayClassName("") == "未命名班级"
+            && SeatingPrintLayout.DisplayClassName("高一(1)班") == "高一(1)班"
+            && SeatingPrintLayout.TitleText("") == "未命名班级 · 座位表"
+            && SeatingPrintLayout.PageLabel(0, 6) == "第 1 / 6 页"
+            && SeatingPrintLayout.PageLabel(5, 6) == "第 6 / 6 页",
+            "打印/可打印网页标题回退与页码文案应统一");
+        DateTime t = new(2026, 12, 19, 9, 30, 0);
+        Assert(SeatingPrintLayout.FooterText(1, 6, SeatingPrintLayout.PrintTimeLabel, t)
+                == "第 2 / 6 页 · 打印时间 2026-12-19 09:30"
+            && SeatingPrintLayout.FooterText(5, 6, SeatingPrintLayout.ExportTimeLabel, t)
+                == "第 6 / 6 页 · 导出时间 2026-12-19 09:30",
+            "页脚打印时间/导出时间文案格式不一致");
+
+        var north = new Classroom(60, 60);
+        var east = new Classroom(60, 60) { Direction = ClassroomDirection.East };
+        var south = new Classroom(13, 7) { Direction = ClassroomDirection.South };
+        var west = new Classroom(7, 23) { Direction = ClassroomDirection.West };
+        Assert(SeatingPrintLayout.GetPageCount(null) == 1
+            && SeatingPrintLayout.GetOrthoTotal(null) == 0
+            && SeatingPrintLayout.GetPageCount(north) == 6
+            && SeatingPrintLayout.GetPageCount(east) == 6
+            && SeatingPrintLayout.GetPageCount(south) == 2
+            && SeatingPrintLayout.GetPageCount(west) == 3,
+            "分页数未按垂直方向每页10行/列计算");
+        foreach (Classroom room in new[] { north, east, south, west })
+        {
+            int total = SeatingPrintLayout.GetOrthoTotal(room);
+            int pages = SeatingPrintLayout.GetPageCount(room);
+            int covered = 0;
+            for (int p = 0; p < pages; p++)
+            {
+                SeatingPrintLayout.GetPageSlice(room, p, out int start, out int count);
+                Assert(start == covered && count == Math.Min(10, total - covered) && count > 0,
+                    "分页切片出现缺口/重复/超长：" + room.Direction + " 第" + (p + 1) + "页 "
+                    + start + "+" + count);
+                covered += count;
+            }
+            Assert(covered == total, "分页切片未覆盖全部行/列：" + room.Direction + " " + covered + "/" + total);
+        }
+        SeatingPrintLayout.GetPageSlice(null, 0, out int emptyStart, out int emptyCount);
+        Assert(emptyStart == 0 && emptyCount == 0, "空教室分页切片应为空");
+        SeatingPrintLayout.GetPageSlice(north, 6, out int beyondStart, out int beyondCount);
+        Assert(beyondStart == 60 && beyondCount == 0, "越界页不应返回任何行");
+
+        // 东/西向 60 列、显式自动讲台 36 列居中（0 基第 12..47 列）：
+        var east60 = new Classroom(60, 60)
+        {
+            Direction = ClassroomDirection.East,
+            PodiumWidth = 0
+        };
+        Assert(SeatingPrintLayout.GetPodiumColumns(null) == 0
+            && SeatingPrintLayout.GetPodiumColumns(new Classroom(2, 4)) == 4
+            && SeatingPrintLayout.GetPodiumColumns(east60) == 36,
+            "默认/自动讲台列数计算错误");
+        Assert(!SeatingPrintLayout.TryGetVerticalPodiumSegment(east60, 0, 10, 54, 0, out _, out _),
+            "第 1 页（第 1–10 列）不应出现讲台");
+        Assert(!SeatingPrintLayout.TryGetVerticalPodiumSegment(east60, 50, 10, 54, 0, out _, out _),
+            "第 6 页（第 51–60 列）不应出现讲台");
+        Assert(SeatingPrintLayout.TryGetVerticalPodiumSegment(east60, 10, 10, 54, 0, out double top1, out double h1)
+            && Math.Abs(top1 - 108) < 0.001 && Math.Abs(h1 - 432) < 0.001,
+            "第 2 页讲台应只保留与第 13–20 列相交的 8 列：" + top1 + "/" + h1);
+        Assert(SeatingPrintLayout.TryGetVerticalPodiumSegment(east60, 20, 10, 54, 0, out double top2, out double h2)
+            && Math.Abs(top2) < 0.001 && Math.Abs(h2 - 540) < 0.001,
+            "第 3 页讲台应完整覆盖本页 10 列：" + top2 + "/" + h2);
+        Assert(SeatingPrintLayout.TryGetVerticalPodiumSegment(east60, 40, 10, 54, 0, out double top5, out double h5)
+            && Math.Abs(top5) < 0.001 && Math.Abs(h5 - 432) < 0.001,
+            "第 5 页讲台应只保留与第 41–48 列相交的 8 列：" + top5 + "/" + h5);
+        // 座位图带间距时（步长 56、间距 8）与旧整页居中公式一致。
+        Assert(SeatingPrintLayout.TryGetVerticalPodiumSegment(east60, 0, 60, 56, 8, out double fullTop, out double fullH)
+            && Math.Abs(fullTop - 12 * 56) < 0.001 && Math.Abs(fullH - (36 * 56 - 8)) < 0.001,
+            "整页讲台居中高度/偏移与座位图公式不一致");
+        Assert(SeatingPrintLayout.TryGetVerticalPodiumSegment(east60, 10, 10, 56, 8, out double clipTop, out double clipH)
+            && Math.Abs(clipTop - (12 * 56 - 10 * 56)) < 0.001
+            && Math.Abs(clipH - (20 * 56 - 8 - 12 * 56)) < 0.001,
+            "带间距分页讲台切片高度/偏移错误：" + clipTop + "/" + clipH);
+        Assert(!SeatingPrintLayout.TryGetVerticalPodiumSegment(null, 0, 10, 54, 0, out _, out _)
+            && !SeatingPrintLayout.TryGetVerticalPodiumSegment(north, 0, 10, 54, 0, out _, out _)
+            && !SeatingPrintLayout.TryGetVerticalPodiumSegment(east60, 0, 0, 54, 0, out _, out _),
+            "空参数/非转置方向/空切片不应产生垂直讲台");
+    }
+
+    private static void PrintableHtmlPaginatesLargeClassWithoutLoss()
+    {
+        var room = new Classroom(60, 60) { PodiumWidth = 0 };
+        Student longStudent = Student("long", "超长姓名测试一二三四五六七八九十");
+        room.Seats[0, 0].Student = longStudent;
+        Student disabledOccupant = Student("off", "停用残留学生");
+        room.Seats[50, 59].IsActive = false;
+        room.Seats[50, 59].Student = disabledOccupant;
+        room.Seats[59, 59].IsActive = false;
+        DateTime exportTime = new(2026, 12, 19, 9, 30, 0);
+        var expected = new HashSet<(int, int)>();
+        for (int r = 0; r < 60; r++)
+            for (int c = 0; c < 60; c++) expected.Add((r + 1, c + 1));
+
+        foreach (ClassroomDirection direction in Enum.GetValues(typeof(ClassroomDirection)))
+        {
+            room.Direction = direction;
+            string html = SeatingPrintableHtml.Build(room, "", 2, 5, exportTime);
+            Assert(html.Contains("<h1>未命名班级 · 座位表</h1>")
+                && html.Contains("text-overflow:ellipsis")
+                && html.Contains("table-layout:fixed")
+                && html.Contains("overflow:hidden")
+                && html.Contains("white-space:nowrap")
+                && html.Contains("page-break-after:always")
+                && html.Contains(SeatingPrintLayout.ExportTimeLabel + " 2026-12-19 09:30"),
+                "可打印网页标题/超长姓名截断/分页打印样式缺失：" + direction);
+            string[] pages = html.Split("<div class=\"page\">", StringSplitOptions.None);
+            Assert(pages.Length == 7, "60×60 座位表应输出 6 页：" + direction + " 实际 " + (pages.Length - 1));
+            var seen = new HashSet<(int, int)>();
+            for (int p = 1; p < pages.Length; p++)
+            {
+                string page = pages[p];
+                Assert(page.Contains("<h1>未命名班级 · 座位表</h1>")
+                    && page.Contains("第 " + p + " / 6 页")
+                    && page.Contains("已入座 2/3599 人")
+                    && page.Contains("学生 2 人 · 规则 5 条")
+                    && Regex.Matches(page, "<tr>").Count == 10,
+                    "可打印网页页眉/页码/页脚/每页行数不一致：" + direction + " 第" + p + "页");
+                MatchCollection matches = Regex.Matches(page, "<small>(\\d+)排(\\d+)列</small>");
+                Assert(matches.Count == 600,
+                    "每页应输出 600 个单元格：" + direction + " 第" + p + "页 实际 " + matches.Count);
+                foreach (Match m in matches)
+                {
+                    var key = (int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value));
+                    Assert(expected.Contains(key) && seen.Add(key),
+                        "可打印网页出现越界/丢失/重复单元格：" + direction + " "
+                        + key.Item1 + "排" + key.Item2 + "列");
+                }
+            }
+            Assert(seen.Count == 3600, "可打印网页单元格总数错误：" + direction + " " + seen.Count);
+            Assert(Regex.Matches(html, Regex.Escape(longStudent.Name)).Count == 1
+                && Regex.Matches(html, Regex.Escape(disabledOccupant.Name + "（已停用）")).Count == 1,
+                "长姓名/停用残留学生应在可打印网页中完整保留一次：" + direction);
+
+            if (direction == ClassroomDirection.North)
+            {
+                Assert(pages[1].Contains("讲 台") && !pages[2].Contains("讲 台"),
+                    "北向讲台只应出现在第 1 页");
+            }
+            else if (direction == ClassroomDirection.South)
+            {
+                Assert(!pages[1].Contains("讲 台") && pages[6].Contains("讲 台"),
+                    "南向讲台只应出现在最后一页");
+            }
+            else
+            {
+                Assert(!pages[1].Contains("podium v") && !pages[6].Contains("podium v")
+                    && pages[2].Contains("podium v")
+                    && pages[2].Contains("height:432px")
+                    && pages[2].Contains("margin-top:108px")
+                    && pages[3].Contains("height:540px"),
+                    "东/西向讲台应按页只保留与列切片相交的部分：" + direction);
+            }
+        }
+
+        var remainder = new Classroom(23, 3);
+        string remainderHtml = SeatingPrintableHtml.Build(remainder, "余数班", 0, 0, exportTime);
+        string[] remainderPages = remainderHtml.Split("<div class=\"page\">", StringSplitOptions.None);
+        Assert(remainderPages.Length == 4
+            && Regex.Matches(remainderPages[1], "<tr>").Count == 10
+            && Regex.Matches(remainderPages[2], "<tr>").Count == 10
+            && Regex.Matches(remainderPages[3], "<tr>").Count == 3
+            && remainderHtml.Contains("第 3 / 3 页"),
+            "非整十排/列分页余数页错误");
+    }
+
+    private static void ReportSeatTruncationKeepsTotalAndSeatMapComplete()
+    {
+        var room = new Classroom(8, 8);
+        var cls = new ClassGroup { Name = "大班<报告>", Classroom = room };
+        for (int i = 0; i < 64; i++)
+        {
+            Student s = Student("s" + i, "学生" + i);
+            cls.Students.Add(s);
+            room.Seats[i / 8, i % 8].Student = s;
+        }
+        var violation = new RuleViolation
+        {
+            RuleId = "r", RuleName = "范围", Description = "规则<30处>", IsHard = true,
+            Penalty = 12, Deviation = 0.5
+        };
+        for (int i = 0; i < 30; i++)
+            violation.Seats.Add(new SeatRef { Row = i / 8, Column = i % 8, StudentId = "s" + i });
+        var result = new SeatingResult
+        {
+            IsSuccess = false, Violations = [violation],
+            HardConstraintsTotal = 1, HardConstraintsSatisfied = 0
+        };
+        string html = SeatingReportHtml.BuildHtml(result, cls, null);
+        string plain = SeatingReportHtml.BuildPlainText(result, cls, null);
+        MatchCollection htmlSeats = Regex.Matches(html, "第\\d+排第\\d+列");
+        MatchCollection plainSeats = Regex.Matches(plain, "第\\d+排第\\d+列");
+        Assert(htmlSeats.Count == 12 && plainSeats.Count == 12
+            && html.Contains("等 30 处") && plain.Contains("等 30 处"),
+            "报告违规座位截断应明确保留总数，实际 html=" + htmlSeats.Count + " plain=" + plainSeats.Count);
+        Assert(Regex.Matches(html, "<br>").Count == 64,
+            "报告座位图不应因违规列表截断而丢座，实际单元格 " + Regex.Matches(html, "<br>").Count);
+        foreach (Student s in cls.Students)
+            Assert(html.Contains(s.Name), "报告座位图缺少学生：" + s.Name);
     }
 
     private static void AtomicExportDoesNotCreateBackup()

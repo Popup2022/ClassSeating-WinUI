@@ -15,8 +15,20 @@ namespace ClassSeating.WinUI.Helpers
         public static bool TryComputePixels(double logicalWidth, double logicalHeight,
             out int pixelWidth, out int pixelHeight, out string error)
         {
+            return TryComputePixels(logicalWidth, logicalHeight,
+                out pixelWidth, out pixelHeight, out _, out error);
+        }
+
+        /// <summary>
+        /// 计算导出像素尺寸；当座位图自然尺寸超过像素预算而被缩小时，
+        /// <paramref name="downsampled"/> 为 true，供界面明确提示“已降采样”。
+        /// </summary>
+        public static bool TryComputePixels(double logicalWidth, double logicalHeight,
+            out int pixelWidth, out int pixelHeight, out bool downsampled, out string error)
+        {
             pixelWidth = 0;
             pixelHeight = 0;
+            downsampled = false;
             error = null;
             if (!double.IsFinite(logicalWidth) || !double.IsFinite(logicalHeight)
                 || logicalWidth <= 0 || logicalHeight <= 0)
@@ -46,6 +58,7 @@ namespace ClassSeating.WinUI.Helpers
                 error = "座位图过大，超过导出像素上限";
                 return false;
             }
+            downsampled = pixelWidth < logicalWidth || pixelHeight < logicalHeight;
             return true;
         }
     }

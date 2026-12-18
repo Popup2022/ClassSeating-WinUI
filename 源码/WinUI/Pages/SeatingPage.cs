@@ -768,7 +768,7 @@ namespace ClassSeating.WinUI.Pages
 
                 // 限制单边长度、倍率与总像素，避免大教室一次分配数百 MB 像素缓冲。
                 if (!ExportBudget.TryComputePixels(content.Width, content.Height,
-                    out int pixelW, out int pixelH, out string budgetError))
+                    out int pixelW, out int pixelH, out bool downsampled, out string budgetError))
                 {
                     _state.RaiseStatus("导出 PNG 失败：" + budgetError);
                     return;
@@ -815,7 +815,8 @@ namespace ClassSeating.WinUI.Pages
                 }
                 _state.RaiseStatus("已导出 PNG" + (previewSnapshot != null
                     ? "（快照“" + previewSnapshot.Name + "”）" : "") + "：" + Path.GetFileName(path)
-                    + "（" + bitmap.PixelWidth + "×" + bitmap.PixelHeight + "）");
+                    + "（" + bitmap.PixelWidth + "×" + bitmap.PixelHeight
+                    + (downsampled ? "，超大座位图已按像素上限降采样" : "") + "）");
             }
             catch (Exception ex)
             {
