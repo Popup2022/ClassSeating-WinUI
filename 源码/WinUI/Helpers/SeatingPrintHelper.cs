@@ -213,7 +213,7 @@ namespace ClassSeating.WinUI.Helpers
 
             TextBlock footer = new()
             {
-                Text = "第 " + (pageIndex + 1) + " / " + pageCount + " 页 · 导出时间 "
+                Text = "第 " + (pageIndex + 1) + " / " + pageCount + " 页 · 打印时间 "
                     + DateTime.Now.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture),
                 FontSize = 10,
                 HorizontalAlignment = HorizontalAlignment.Right,

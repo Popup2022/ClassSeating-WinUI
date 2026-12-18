@@ -1259,12 +1259,14 @@ namespace ClassSeating.WinUI
             }
             MenuFlyout flyout = new();
             MenuFlyoutItem native = new() { Text = "系统打印…" };
+            ToolTipService.SetToolTip(native, "打开 Windows 打印对话框并预览当前座位表（大班级自动分页）");
             native.Click += async (_, _) =>
             {
                 await Helpers.DialogHelper.RunGuardedAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
                     "系统打印", ShowNativePrintAsync);
             };
             MenuFlyoutItem html = new() { Text = "导出可打印网页…" };
+            ToolTipService.SetToolTip(html, "把当前座位表导出为可打印网页并自动用浏览器打开");
             html.Click += (_, _) => { ExportPrintableHtml(); };
             flyout.Items.Add(native);
             flyout.Items.Add(html);
@@ -1375,8 +1377,8 @@ namespace ClassSeating.WinUI
             {
                 Title = "帮助 / 关于",
                 Content = scroll,
-                PrimaryButtonText = "关闭",
-                DefaultButton = ContentDialogButton.Primary,
+                CloseButtonText = "关闭",
+                DefaultButton = ContentDialogButton.Close,
                 XamlRoot = this.Content.XamlRoot
             };
             string error = null;
@@ -1433,6 +1435,7 @@ namespace ClassSeating.WinUI
                 Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left
             };
+            ToolTipService.SetToolTip(link, "在浏览器中打开作者的 B 站主页");
             info.Children.Add(link);
 
             Grid.SetColumn(info, 1);

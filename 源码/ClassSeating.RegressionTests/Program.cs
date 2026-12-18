@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using ClassSeating.Models;
 using ClassSeating.Services;
 using ClassSeating.WinUI.Helpers;
+using ClassSeating.WinUI.Models;
 using ClassSeating.WinUI.Services;
 
 internal static class Program
@@ -282,6 +283,8 @@ internal static class Program
             Test("跨快照有效筛选与对比平移统计", SnapshotMetricFilterAndDiffSummary),
             Test("统计页空态脚注与规则报告元数据一致", StatsPageStateAndReportMetadata),
             Test("统计页规则分析复用缓存且结果一致", StatsRuleAnalysisReusesEvaluationCache),
+            Test("设置恢复默认值复位数据卡开关并保留用户路径", SettingsResetDataCardPreservesUserPaths),
+            Test("报告导出策略与统计口径及耗时格式一致", ReportExportPolicyMatchesStatsLabels),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
             Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
@@ -13335,6 +13338,62 @@ internal static class Program
             RuleAnalysis exact = engine.AnalyzeRule(rule);
             AssertRuleAnalysisEquivalent(cached, exact, "布局变化后复用缓存：" + rule.Name);
         }
+    }
+
+    private static void SettingsResetDataCardPreservesUserPaths()
+    {
+        var settings = new AppSettings
+        {
+            AutoCreateFileOnNewClass = false,
+            DataDirectory = @"D:\CustomData",
+            RecentFiles = @"C:\a.seat|C:\b.seat",
+            Favorites = @"C:\fav.seat",
+            LibraryFolders = @"C:\library",
+            AutoSaveEnabled = false,
+            ThemeMode = "Dark"
+        };
+        SettingsCatalog.ResetDataCardSettings(settings);
+        Assert(settings.AutoCreateFileOnNewClass && new AppSettings().AutoCreateFileOnNewClass,
+            "恢复默认值应把数据卡“新建班级时自动创建班级文件”开关复位为默认开启");
+        Assert(settings.DataDirectory == @"D:\CustomData"
+            && settings.RecentFiles == @"C:\a.seat|C:\b.seat"
+            && settings.Favorites == @"C:\fav.seat"
+            && settings.LibraryFolders == @"C:\library"
+            && !settings.AutoSaveEnabled && settings.ThemeMode == "Dark",
+            "复位数据卡开关不得改动自动保存目录、用户路径或其它设置项");
+        SettingsCatalog.ResetDataCardSettings(null);
+    }
+
+    private static void ReportExportPolicyMatchesStatsLabels()
+    {
+        Assert(ReportExportPolicy.DefaultFileName == "排座报告.html"
+            && ReportExportPolicy.DialogTitle == "保存排座报告",
+            "排座报告导出文件名与文件对话框标题应固定且区分于座位表网页导出");
+        foreach (RulePriority priority in new[]
+        {
+            RulePriority.Hard, RulePriority.High, RulePriority.Medium, RulePriority.Low
+        })
+        {
+            string label = ReportExportPolicy.PriorityLabel(priority);
+            Assert(label == StatsDisplayFormatter.RulePriorityName(priority)
+                && (label == "硬性约束" || label.Contains("优先级")),
+                "排座报告优先级文案应与统计页中文口径一致：" + label);
+        }
+
+        string root = Path.Combine(Path.GetTempPath(), "ClassSeating.ReportDirTest");
+        string currentFile = Path.Combine(root, "高一(1)班.seat");
+        Assert(ReportExportPolicy.ResolveDirectory(currentFile, @"D:\Fallback") == root,
+            "已保存班级的排座报告导出目录应沿用班级文件所在目录");
+        string resolved = ReportExportPolicy.ResolveDirectory("", @"D:\Fallback");
+        Assert(!string.IsNullOrWhiteSpace(resolved)
+            && Path.GetFullPath(resolved) != Path.GetFullPath(AppContext.BaseDirectory),
+            "未保存班级的排座报告导出目录不应落到程序发布目录");
+
+        var result = new SeatingResult { ElapsedMilliseconds = 1500, Seed = 0 };
+        string html = SeatingReportHtml.BuildHtml(result, null, null);
+        Assert(html.Contains("<div class=\"card\">耗时<b>1.5s</b></div>")
+            && !html.Contains("1500 ms"),
+            "HTML 报告耗时应与统计页/结果对比共用 FormatElapsed 格式");
     }
 
     private static void AssertRuleAnalysisEquivalent(RuleAnalysis left, RuleAnalysis right, string context)

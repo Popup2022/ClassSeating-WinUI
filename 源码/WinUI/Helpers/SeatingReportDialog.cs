@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading.Tasks;
 using ClassSeating.Models;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
@@ -18,7 +19,8 @@ namespace ClassSeating.WinUI.Helpers
     public static class SeatingReportDialog
     {
         public static async Task ShowAsync(XamlRoot root, IntPtr hwnd, SeatingResult result,
-            ClassGroup cls, bool timedOut, Action<int, int> locate, Action<string> status)
+            ClassGroup cls, bool timedOut, Action<int, int> locate, Action<string> status,
+            string initialDirectory = null)
         {
             if (result == null) return;
             List<string> diagnosis = SeatingDiagnosis.Build(result, cls, timedOut);
@@ -124,6 +126,9 @@ namespace ClassSeating.WinUI.Helpers
                             if (queue != null) queue.TryEnqueue(() => { locate(first.Row, first.Column); });
                             else locate(first.Row, first.Column);
                         };
+                        string seatText = "第 " + (first.Row + 1) + " 排第 " + (first.Column + 1) + " 列";
+                        ToolTipService.SetToolTip(go, "关闭报告并定位到" + seatText);
+                        AutomationProperties.SetName(go, "定位到" + seatText);
                         Grid.SetColumn(go, 1);
                         head.Children.Add(go);
                     }
@@ -187,9 +192,13 @@ namespace ClassSeating.WinUI.Helpers
             if (r == ContentDialogResult.Primary)
             {
                 string html = BuildHtml(result, cls, diagnosis);
+                string exportDir = !string.IsNullOrEmpty(initialDirectory)
+                    ? initialDirectory
+                    : ReportExportPolicy.ResolveDirectory(null, AppSettings.GetDefaultDataDirectory());
                 FileDialogResult picked = FileDialogHelper.SaveTextFile(hwnd,
-                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                    "排座报告.html", "HTML 报告 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0\0", "html");
+                    exportDir, ReportExportPolicy.DefaultFileName,
+                    "HTML 报告 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0\0", "html",
+                    ReportExportPolicy.DialogTitle);
                 if (!picked.Ok)
                 {
                     if (!picked.Canceled && status != null)
@@ -240,13 +249,7 @@ namespace ClassSeating.WinUI.Helpers
 
         private static string PriorityLabel(RulePriority priority)
         {
-            return priority switch
-            {
-                RulePriority.Hard => "Hard",
-                RulePriority.High => "High",
-                RulePriority.Medium => "Medium",
-                _ => "Low"
-            };
+            return ReportExportPolicy.PriorityLabel(priority);
         }
 
         private static string FormatMetric(double value)

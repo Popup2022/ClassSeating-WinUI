@@ -56,7 +56,7 @@ namespace ClassSeating.WinUI.Helpers
             Card(sb, "硬约束", StatsDisplayFormatter.ConstraintCount(result.HardConstraintsSatisfied, result.HardConstraintsTotal));
             Card(sb, "软约束", StatsDisplayFormatter.ConstraintCount(result.SoftConstraintsSatisfied, result.SoftConstraintsTotal));
             Card(sb, "总罚分", result.TotalScore.ToString(CultureInfo.InvariantCulture));
-            Card(sb, "耗时", result.ElapsedMilliseconds + " ms");
+            Card(sb, "耗时", ResultComparisonFormatter.FormatElapsed(result.ElapsedMilliseconds));
             Card(sb, "迭代", result.Iterations.ToString(CultureInfo.InvariantCulture));
             Card(sb, "停止原因", result.GetStopReasonText());
             Card(sb, "随机种子", ResultComparisonFormatter.FormatSeed(result.Seed));

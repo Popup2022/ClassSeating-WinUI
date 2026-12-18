@@ -8,6 +8,7 @@ using ClassSeating.Models;
 using ClassSeating.WinUI.Helpers;
 using ClassSeating.WinUI.Models;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -445,6 +446,9 @@ namespace ClassSeating.WinUI.Pages
 
             FrameworkElement editor = CreateEditor(desc);
             editor.VerticalAlignment = VerticalAlignment.Center;
+            AutomationProperties.SetName(editor, desc.Title ?? "");
+            if (!string.IsNullOrEmpty(desc.Description))
+                AutomationProperties.SetHelpText(editor, desc.Description);
             Grid.SetColumn(editor, 1);
             row.Children.Add(editor);
             _editors[desc.Key] = editor;
@@ -823,6 +827,8 @@ namespace ClassSeating.WinUI.Pages
                 OffContent = "关",
                 IsOn = _state.Settings.AutoCreateFileOnNewClass
             };
+            AutomationProperties.SetHelpText(_tglAutoCreate,
+                "开启后新建标签页会立即在自动保存目录下生成同名 .seat 文件。");
             _tglAutoCreate.Toggled += BtnAutoCreateToggled;
             panel.Children.Add(_tglAutoCreate);
 
@@ -1150,6 +1156,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 SetSetting(desc.Key, desc.DefaultValue, pushClassUndo: false);
             }
+            SettingsCatalog.ResetDataCardSettings(_state.Settings);
 
             Rebuild();
             SaveConfig();

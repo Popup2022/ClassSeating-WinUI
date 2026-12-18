@@ -57,7 +57,7 @@
                 </AppBarButton.Icon>
             </AppBarButton>
             <AppBarSeparator />
-            <AppBarButton x:Name="BtnPrint" Label="打印" ToolTipService.ToolTip="打印座位表（大班级自动分页）(Ctrl+P)" Click="BtnPrint_Click">
+            <AppBarButton x:Name="BtnPrint" Label="打印" ToolTipService.ToolTip="打印当前座位表（大班级自动分页）(Ctrl+P)" Click="BtnPrint_Click">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xE749;" />
                 </AppBarButton.Icon>

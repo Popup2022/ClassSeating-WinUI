@@ -88,9 +88,9 @@ namespace ClassSeating.WinUI.Helpers
 
         /// <summary>导出文本文件（CSV 等）。</summary>
         public static FileDialogResult SaveTextFile(IntPtr owner, string initialDir, string defaultName,
-            string filter, string defaultExt)
+            string filter, string defaultExt, string title = null)
         {
-            return Show(owner, initialDir, defaultName, true, filter, defaultExt);
+            return Show(owner, initialDir, defaultName, true, filter, defaultExt, title);
         }
 
         private static FileDialogResult Show(IntPtr owner, string initialDir, string defaultName, bool save)
@@ -99,7 +99,7 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         private static FileDialogResult Show(IntPtr owner, string initialDir, string defaultName, bool save,
-            string filter, string defaultExt)
+            string filter, string defaultExt, string title = null)
         {
             if (string.IsNullOrEmpty(filter)) filter = Filter;
             // lpstrFilter 必须是“描述\0模式\0…\0\0”；兼容调用方用 | 分隔的简写，避免越过缓冲区读取。
@@ -125,7 +125,9 @@ namespace ClassSeating.WinUI.Helpers
                     nFilterIndex = 1,
                     lpstrFile = fileBuffer,
                     nMaxFile = bufferSize,
-                    lpstrTitle = save
+                    lpstrTitle = !string.IsNullOrEmpty(title)
+                        ? title
+                        : save
                         ? (string.Equals(defaultExt, "csv", StringComparison.OrdinalIgnoreCase) ? "导出文件"
                             : (string.Equals(defaultExt, "html", StringComparison.OrdinalIgnoreCase) ? "保存座位表网页"
                             : (string.Equals(defaultExt, "png", StringComparison.OrdinalIgnoreCase) ? "导出座位图图片" : "保存班级文件")))

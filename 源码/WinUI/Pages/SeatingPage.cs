@@ -264,10 +264,13 @@ namespace ClassSeating.WinUI.Pages
             }
             ApplyViolationOverlay();
             bool timedOut = result.StopReason == SolveStopReason.TimeLimit;
+            string exportDirectory = ReportExportPolicy.ResolveDirectory(
+                _state.FilePath, AppSettings.GetDefaultDataDirectory());
             await SeatingReportDialog.ShowAsync(this.XamlRoot, _hwnd, result, _state.Class,
                 timedOut,
                 (int row, int col) => { _chart.FocusSeat(row, col); },
-                (string msg) => { _state.RaiseStatus(msg); });
+                (string msg) => { _state.RaiseStatus(msg); },
+                exportDirectory);
         }
 
         /// <summary>定位到指定座位（供统计页等外部入口跳转后聚焦违规座位）。</summary>

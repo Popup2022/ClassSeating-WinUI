@@ -416,8 +416,10 @@ namespace ClassSeating.WinUI.Pages
             Action<int, int> locate = null;
             if (allowLocate && _locateSeat != null)
                 locate = (row, col) => _locateSeat(row, col);
+            string exportDirectory = ReportExportPolicy.ResolveDirectory(
+                _state.FilePath, AppSettings.GetDefaultDataDirectory());
             await SeatingReportDialog.ShowAsync(XamlRoot, _hwnd, result, snapshot ?? _state.Class,
-                timedOut, locate, (string msg) => _state.RaiseStatus(msg));
+                timedOut, locate, (string msg) => _state.RaiseStatus(msg), exportDirectory);
         }
 
         private void BtnLatestReport_Click(object sender, RoutedEventArgs e)

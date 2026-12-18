@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using ClassSeating.Models;
 
 namespace ClassSeating.WinUI.Models
 {
@@ -75,6 +76,15 @@ namespace ClassSeating.WinUI.Models
                 if (All[i].Key == key) return All[i];
             }
             return null;
+        }
+
+        /// <summary>
+        /// “恢复默认值”时复位数据卡中未纳入目录的开关；自动保存目录等用户路径保持不变。
+        /// </summary>
+        public static void ResetDataCardSettings(AppSettings settings)
+        {
+            if (settings == null) return;
+            settings.AutoCreateFileOnNewClass = true;
         }
 
         private static List<SettingDescriptor> Build()
