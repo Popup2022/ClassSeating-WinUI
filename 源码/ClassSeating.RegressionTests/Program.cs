@@ -306,6 +306,7 @@ internal static class Program
             Test("历史快照跳过未入座与跨快照缺失单点多点对账", StatsHistoryAndCrossSnapshotBoundaries),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
+            Test("限时非确定性求解补刀轮次预算", TimedPolishPassBudget),
             Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
             Test("零人班求解清理残留座位引用", ZeroStudentSolveClearsResidualSeatReferences),
             Test("空教室与座位不足等边界诊断口径一致", SolverBoundaryNullAndDiagnosticsConsistent),
@@ -7788,6 +7789,19 @@ internal static class Program
         string firstBig = RunSparse();
         string secondBig = RunSparse();
         Assert(firstBig == secondBig, "60×60 稀疏固定种子两次求解布局不一致");
+    }
+
+    private static void TimedPolishPassBudget()
+    {
+        Assert(SeatingSolver.DefaultPolishPassLimit == 3, "默认优先修复补刀轮次被意外修改");
+        Assert(SeatingSolver.ResolvePolishPassLimit(true, 0) == 3
+            && SeatingSolver.ResolvePolishPassLimit(true, 5) == 3,
+            "确定性核心（含限时设置）应保持固定 3 轮补刀");
+        Assert(SeatingSolver.ResolvePolishPassLimit(false, 0) == 3,
+            "不限时非确定性实例应保持固定 3 轮补刀");
+        Assert(SeatingSolver.ResolvePolishPassLimit(false, 1) == SeatingSolver.TimedPolishPassLimit
+            && SeatingSolver.TimedPolishPassLimit > SeatingSolver.DefaultPolishPassLimit,
+            "限时非确定性实例应允许在阶段预算内继续补刀");
     }
 
     private static void SolverDeterministicBoundaryAndStopReason()

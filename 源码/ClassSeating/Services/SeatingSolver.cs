@@ -167,11 +167,24 @@ namespace ClassSeating.Services
 
         internal const int DeterministicMaxStudents = 60;
         internal const int DeterministicMaxRules = 20;
+        internal const int DefaultPolishPassLimit = 3;
+        internal const int TimedPolishPassLimit = 512;
 
         /// <summary>小规模实例走确定性核心：不受墙钟阶段截止影响，只受固定评估/迭代上限约束。</summary>
         internal static bool IsDeterministicInstance(int studentCount, int ruleCount)
         {
             return studentCount <= DeterministicMaxStudents && ruleCount <= DeterministicMaxRules;
+        }
+
+        /// <summary>
+        /// 补偿修复轮次上限：限时非确定性实例在冷却结束得早时用剩余阶段预算继续做优先修复补刀，
+        /// 直到连续无改进或到达阶段截止；确定性核心与不限时路径保持固定 3 轮。
+        /// </summary>
+        internal static int ResolvePolishPassLimit(bool deterministicCore, int timeLimitSeconds)
+        {
+            return !deterministicCore && timeLimitSeconds > 0
+                ? TimedPolishPassLimit
+                : DefaultPolishPassLimit;
         }
 
         /// <summary>
@@ -632,7 +645,10 @@ namespace ClassSeating.Services
             RepairByPriorityUntil(sw, token, RuleEngine.PriorityLevelCount - 1, FinalRepairBudgetMs,
                 10, CycleSourceLimit, prefixDeadlineMs, deterministicRepair, 2000);
             CaptureCurrentIfBetter(ref bestAssignment);
-            for (int polishPass = 0; polishPass < 3 && sw.ElapsedMilliseconds < prefixDeadlineMs; polishPass++)
+            // 限时非确定性实例若提前完成冷却且仍有阶段预算，持续用剩余时间做优先修复补刀；
+            // 每轮预算/截止不变，直到连续无改进或到达阶段截止，确定性核心与不限时路径保持 3 轮。
+            int polishPassLimit = ResolvePolishPassLimit(deterministicCore, TimeLimitSeconds);
+            for (int polishPass = 0; polishPass < polishPassLimit && sw.ElapsedMilliseconds < prefixDeadlineMs; polishPass++)
             {
                 bool improved = RepairByPriorityUntil(sw, token, RuleEngine.PriorityLevelCount - 1,
                     (int)Math.Min(250, Math.Max(0, prefixDeadlineMs - sw.ElapsedMilliseconds)),
