@@ -321,7 +321,7 @@ namespace ClassSeating.WinUI.Pages
             if (!HasClass)
             {
                 LegendDeskmate.Visibility = Visibility.Collapsed;
-                SeatEmptyState.Visibility = Visibility.Collapsed;
+                ShowSeatEmptyState(WorkflowText.SeatingNoClassTitle, WorkflowText.SeatingNoClassHint, "", null);
                 _chart.ClearSelection();
                 if (_chart.SelectedSeat == null)
                     LblSelection.Text = "提示：请先新建或打开一个班级。";
@@ -329,8 +329,20 @@ namespace ClassSeating.WinUI.Pages
             }
             LegendDeskmate.Visibility = _state.Class.Classroom.HasDeskmates
                 ? Visibility.Visible : Visibility.Collapsed;
-            SeatEmptyState.Visibility = _state.Class.Students == null || _state.Class.Students.Count == 0
-                ? Visibility.Visible : Visibility.Collapsed;
+            int studentCount = _state.Class.Students == null ? 0 : _state.Class.Students.Count;
+            int activeSeats = _state.Class.Classroom.GetActiveSeatCount();
+            if (studentCount <= 0 || activeSeats <= 0)
+            {
+                ShowSeatEmptyState(
+                    WorkflowText.SeatingEmptyTitle(studentCount, activeSeats),
+                    WorkflowText.SeatingEmptyHint(studentCount, activeSeats),
+                    WorkflowText.SeatingEmptyActionLabel(studentCount, activeSeats),
+                    WorkflowText.SeatingEmptyActionTag(studentCount, activeSeats));
+            }
+            else
+            {
+                SeatEmptyState.Visibility = Visibility.Collapsed;
+            }
             if (_chart.SelectedSeat == null)
                 LblSelection.Text = "提示：左键点选座位，再点另一个座位即可交换；右键座位可安排学生、编辑或停用座位。";
             // 只重建一次：自动缩放下等本轮布局完成后再按视口尺寸重建。
@@ -338,6 +350,20 @@ namespace ClassSeating.WinUI.Pages
                 DispatcherQueue.TryEnqueue(() => _chart.Rebuild());
             else
                 _chart.Rebuild();
+        }
+
+        private string _emptyActionTag;
+
+        private void ShowSeatEmptyState(string title, string hint, string actionLabel, string actionTag)
+        {
+            SeatEmptyTitle.Text = title ?? "";
+            SeatEmptyHint.Text = hint ?? "";
+            _emptyActionTag = actionTag ?? "";
+            bool hasAction = _emptyActionTag.Length > 0 && !string.IsNullOrEmpty(actionLabel);
+            BtnEmptyAction.Content = actionLabel ?? "";
+            BtnEmptyAction.Visibility = hasAction ? Visibility.Visible : Visibility.Collapsed;
+            BtnEmptyAction.IsEnabled = hasAction;
+            SeatEmptyState.Visibility = Visibility.Visible;
         }
 
         private void Chart_SelectionChanged()
@@ -531,9 +557,9 @@ namespace ClassSeating.WinUI.Pages
             LblSnapshotHint.Text = "已退出预览，座位图显示当前座位。";
         }
 
-        private void BtnGoStudents_Click(object sender, RoutedEventArgs e)
+        private void BtnEmptyAction_Click(object sender, RoutedEventArgs e)
         {
-            _navigate?.Invoke("students");
+            if (!string.IsNullOrEmpty(_emptyActionTag)) _navigate?.Invoke(_emptyActionTag);
         }
 
         #region 班级名称 / 刷新 / 清空 / 导出
@@ -655,7 +681,11 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task ExportPngCoreAsync()
         {
-            if (_state.Class == null || _state.Class.Classroom == null) return;
+            if (_state.Class == null || _state.Class.Classroom == null)
+            {
+                _state.RaiseStatus("没有打开的班级，无法导出 PNG");
+                return;
+            }
             if (_state.IsPresentationMode)
             {
                 _state.RaiseStatus("请先退出演示模式再导出图片");

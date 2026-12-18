@@ -1164,7 +1164,16 @@ namespace ClassSeating.WinUI
 
         private async Task ShowClassInfoAsync()
         {
-            if (_state.Class == null) return;
+            if (_state.Class == null)
+            {
+                _state.RaiseStatus("请先新建或打开一个班级");
+                return;
+            }
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus("正在自动排座，请稍候再修改班级信息");
+                return;
+            }
             ClassGroup cls = _state.Class;
 
             TextBox name = new() { Header = "班级名称", Text = cls.Name ?? "" };
@@ -1243,6 +1252,11 @@ namespace ClassSeating.WinUI
 
         private void BtnPrint_Click(object sender, RoutedEventArgs e)
         {
+            if (_state == null || _state.Class == null || _state.Class.Classroom == null)
+            {
+                _state?.RaiseStatus("请先新建或打开一个班级");
+                return;
+            }
             MenuFlyout flyout = new();
             MenuFlyoutItem native = new() { Text = "系统打印…" };
             native.Click += async (_, _) =>
@@ -1428,7 +1442,11 @@ namespace ClassSeating.WinUI
 
         private bool SaveCurrent(bool saveAs)
         {
-            if (_state.Class == null) return false;
+            if (_state.Class == null)
+            {
+                _state.RaiseStatus("请先新建或打开一个班级");
+                return false;
+            }
             try
             {
                 ClassGroup classAtStart = _state.Class;
@@ -1593,7 +1611,11 @@ namespace ClassSeating.WinUI
                 _state?.RaiseStatus("正在排座，可按 Esc 或点击状态栏“取消排座”中止");
                 return;
             }
-            if (_state == null || _state.Class == null) return;
+            if (_state == null || _state.Class == null)
+            {
+                _state?.RaiseStatus("请先新建或打开一个班级");
+                return;
+            }
             if (_state.Class.Students.Count == 0)
             {
                 await Helpers.DialogHelper.ShowMessageAsync(this.Content.XamlRoot,
@@ -1669,7 +1691,9 @@ namespace ClassSeating.WinUI
             if (violations.Count == 0)
             {
                 sb.AppendLine();
-                sb.Append("所有规则均已满足。");
+                string completion = WorkflowText.ArrangeCompletionMessage(
+                    0, result.HardConstraintsTotal, result.SoftConstraintsTotal);
+                if (!string.IsNullOrEmpty(completion)) sb.Append(completion);
             }
             else
             {
@@ -3399,7 +3423,22 @@ namespace ClassSeating.WinUI
 
         private void UpdateStatus()
         {
-            if (_state == null || _state.Class == null) return;
+            if (_state == null || _state.Class == null)
+            {
+                StatusClassText.Text = "班级：未打开";
+                StatusStudentText.Text = "";
+                StatusSeatText.Text = "";
+                BtnUndo.IsEnabled = false;
+                BtnRedo.IsEnabled = false;
+                ToolTipService.SetToolTip(BtnUndo, "撤销 (Ctrl+Z)");
+                ToolTipService.SetToolTip(BtnRedo, "重做 (Ctrl+Y)");
+                Title = "班级排座系统";
+                DirtyDot.Visibility = Visibility.Collapsed;
+                ToolTipService.SetToolTip(BtnSave, "保存班级 (Ctrl+S)");
+                UpdateNavHeader(_currentPageTag);
+                UpdateTabHeaders();
+                return;
+            }
             ClassGroup cls = _state.Class;
             StatusClassText.Text = "班级：" + (string.IsNullOrEmpty(cls.Name) ? "未命名班级" : cls.Name);
             StatusStudentText.Text = "学生：" + cls.Students.Count;

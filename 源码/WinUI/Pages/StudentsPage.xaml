@@ -159,7 +159,19 @@
                         <TextBlock x:Name="EmptyTitle" FontSize="14" FontWeight="SemiBold"
                                    HorizontalAlignment="Center" />
                         <TextBlock x:Name="EmptyHint" Style="{StaticResource CaptionTextStyle}"
-                                   TextAlignment="Center" />
+                                   TextAlignment="Center" TextWrapping="Wrap" MaxWidth="420" />
+                        <StackPanel x:Name="EmptyActions" Orientation="Horizontal" Spacing="8"
+                                    HorizontalAlignment="Center" Margin="0,6,0,0">
+                            <Button x:Name="BtnEmptyAdd" Content="添加学生" Style="{StaticResource AccentButtonStyle}"
+                                    ToolTipService.ToolTip="添加一名学生" Click="BtnAdd_Click" />
+                            <Button x:Name="BtnEmptyImport" Content="导入名单…"
+                                    ToolTipService.ToolTip="从 TXT / CSV 或 Excel 粘贴内容批量导入学生"
+                                    Click="BtnImport_Click" />
+                            <Button x:Name="BtnEmptyClearFilters" Content="清除筛选"
+                                    Style="{StaticResource QuietButtonStyle}"
+                                    ToolTipService.ToolTip="清空搜索与所有筛选条件"
+                                    Visibility="Collapsed" Click="BtnClearFilters_Click" />
+                        </StackPanel>
                     </StackPanel>
                 </Grid>
             </Grid>

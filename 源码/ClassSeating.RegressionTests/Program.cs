@@ -276,6 +276,7 @@ internal static class Program
             Test("可打印座位表停用学生与文件名清洗", PrintableHtmlKeepsInactiveOccupants),
             Test("统计占用口径与报告格式一致", StatsOccupancyAndFormatConsistency),
             Test("全局口径一致性与边界文案", GlobalConsistencyBoundaryTexts),
+            Test("主流程空状态与引导文案", WorkflowEmptyStateAndGuidanceTexts),
             Test("跨快照指标忽略停用座位", CrossSnapshotMetricsIgnoreInactiveSeats),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
@@ -12917,6 +12918,68 @@ internal static class Program
             && roomText.Contains("讲台在下方。")
             && occ.Capacity - occ.Seated == occ.Empty,
             "存在停用占用时教室摘要口径不一致：" + roomText);
+    }
+
+    private static void WorkflowEmptyStateAndGuidanceTexts()
+    {
+        // 座位图空状态：无学生优先于无可用座位；正常状态不显示任何空状态标题。
+        Assert(WorkflowText.SeatingEmptyTitle(0, 0) == "还没有学生"
+            && WorkflowText.SeatingEmptyHint(0, 0).Contains("学生管理")
+            && WorkflowText.SeatingEmptyActionLabel(0, 0) == "去学生管理"
+            && WorkflowText.SeatingEmptyActionTag(0, 0) == "students",
+            "无学生时座位图空状态引导口径错误");
+        Assert(WorkflowText.SeatingEmptyTitle(3, 0) == "教室里没有可用座位"
+            && WorkflowText.SeatingEmptyHint(3, 0).Contains("教室布局")
+            && WorkflowText.SeatingEmptyActionLabel(3, 0) == "去教室布局"
+            && WorkflowText.SeatingEmptyActionTag(3, 0) == "classroom",
+            "有学生但无可用座位时座位图空状态引导口径错误");
+        Assert(WorkflowText.SeatingEmptyTitle(3, 4) == ""
+            && WorkflowText.SeatingEmptyHint(3, 4) == ""
+            && WorkflowText.SeatingEmptyActionLabel(3, 4) == ""
+            && WorkflowText.SeatingEmptyActionTag(3, 4) == "",
+            "学生与可用座位均存在时不应显示座位图空状态");
+        Assert(WorkflowText.SeatingNoClassTitle == "还没有打开的班级"
+            && WorkflowText.SeatingNoClassHint.Contains("新建")
+            && WorkflowText.SeatingNoClassHint.Contains("打开"),
+            "无班级时座位图空状态提示不完整");
+
+        // 学生页空状态：无数据引导添加/导入，筛选无结果引导清除筛选。
+        Assert(WorkflowText.StudentsEmptyTitle(false) == "还没有学生"
+            && WorkflowText.StudentsEmptyHint(false).Contains("添加学生")
+            && WorkflowText.StudentsEmptyHint(false).Contains("导入名单")
+            && WorkflowText.StudentsEmptyTitle(true) == "没有符合条件的学生"
+            && WorkflowText.StudentsEmptyHint(true).Contains("清除"),
+            "学生页空状态文案口径错误");
+
+        // 规则页空状态提示需与实际按钮/右键入口一致（规则架没有常驻按钮，需提示列表空白处右键）。
+        Assert(WorkflowText.RulesEmptyHint(false).Contains("新增规则")
+            && WorkflowText.RulesEmptyHint(false).Contains("新建规则组")
+            && WorkflowText.RulesEmptyHint(false).Contains("右键")
+            && !WorkflowText.RulesEmptyHint(false).Contains("新建规则组/规则架")
+            && WorkflowText.RulesEmptyHint(true).Contains("筛选")
+            && WorkflowText.RulesNoClassHint.Contains("班级"),
+            "规则页空状态引导与实际入口不一致");
+
+        // 班级库空状态：区分没有任何文件与筛选/搜索无匹配。
+        Assert(WorkflowText.LibraryEmptyTitle(false) == "还没有班级文件"
+            && WorkflowText.LibraryEmptyHint(false).Contains("新建或保存班级")
+            && WorkflowText.LibraryEmptyHint(false).Contains("扫描目录")
+            && WorkflowText.LibraryEmptyTitle(true) == "没有符合条件的班级文件"
+            && WorkflowText.LibraryEmptyHint(true).Contains("筛选")
+            && WorkflowText.LibraryEmptyHint(true).Contains("刷新"),
+            "班级库空状态文案口径错误");
+
+        // 排座完成说明：有未满足规则时不输出总结；无独立规则时不得误报“所有规则均已满足”。
+        Assert(WorkflowText.ArrangeCompletionMessage(1, 0, 0) == "",
+            "存在未满足规则时应由违规明细输出，不应输出完成总结");
+        string noRules = WorkflowText.ArrangeCompletionMessage(0, 0, 0);
+        Assert(noRules.Contains("当前没有独立生效的规则")
+            && noRules.Contains("排座规则")
+            && !noRules.Contains("所有规则均已满足"),
+            "无独立规则排座完成时仍误报所有规则均已满足：" + noRules);
+        Assert(WorkflowText.ArrangeCompletionMessage(0, 2, 0) == "所有规则均已满足。"
+            && WorkflowText.ArrangeCompletionMessage(0, 0, 2) == "所有规则均已满足。",
+            "存在已满足约束时完成说明口径错误");
     }
 
     private static void CrossSnapshotMetricsIgnoreInactiveSeats()

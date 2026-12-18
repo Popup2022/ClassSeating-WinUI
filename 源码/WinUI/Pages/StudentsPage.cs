@@ -668,10 +668,11 @@ namespace ClassSeating.WinUI.Pages
             ListEmptyState.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             if (empty)
             {
-                EmptyTitle.Text = filtering ? "没有符合条件的学生" : "还没有学生";
-                EmptyHint.Text = filtering
-                    ? "调整或清除筛选条件后再试。"
-                    : "点击“添加学生”或从“更多”中导入名单。";
+                EmptyTitle.Text = WorkflowText.StudentsEmptyTitle(filtering);
+                EmptyHint.Text = WorkflowText.StudentsEmptyHint(filtering);
+                BtnEmptyAdd.Visibility = filtering ? Visibility.Collapsed : Visibility.Visible;
+                BtnEmptyImport.Visibility = filtering ? Visibility.Collapsed : Visibility.Visible;
+                BtnEmptyClearFilters.Visibility = filtering ? Visibility.Visible : Visibility.Collapsed;
             }
             UpdateSelectionUi();
             UpdateListWidth();
@@ -713,6 +714,9 @@ namespace ClassSeating.WinUI.Pages
                 MenuInvertSelection.IsEnabled = false;
                 MenuClearSelection.IsEnabled = false;
                 MenuImport.IsEnabled = false;
+                BtnEmptyAdd.IsEnabled = false;
+                BtnEmptyImport.IsEnabled = false;
+                BtnEmptyClearFilters.IsEnabled = false;
                 return;
             }
             int selected = ListStudents.SelectedItems.Count;
@@ -740,6 +744,9 @@ namespace ClassSeating.WinUI.Pages
             MenuInvertSelection.IsEnabled = hasRows;
             MenuClearSelection.IsEnabled = selected > 0;
             MenuImport.IsEnabled = canEdit;
+            BtnEmptyAdd.IsEnabled = canEdit;
+            BtnEmptyImport.IsEnabled = canEdit;
+            BtnEmptyClearFilters.IsEnabled = true;
             LblCount.Text = string.Format("共 {0} 名学生 · 显示 {1} 名{2}",
                 _state.Class.Students.Count, _filtered.Count,
                 selected > 0 ? " · 已选 " + selected + " 名" : "");

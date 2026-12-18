@@ -104,7 +104,7 @@
                                     Visibility="Collapsed">
                             <TextBlock x:Name="RulesEmptyTitle" Text="还没有规则" FontSize="14" FontWeight="SemiBold"
                                        HorizontalAlignment="Center" />
-                            <TextBlock x:Name="RulesEmptyHint" Text="点击“新增规则”开始配置，或先新建规则组。"
+                            <TextBlock x:Name="RulesEmptyHint" Text="点击“新增规则”开始配置，或先新建规则组；规则架可在列表空白处右键新建。"
                                        Style="{StaticResource CaptionTextStyle}" TextAlignment="Center" />
                         </StackPanel>
                     </Grid>

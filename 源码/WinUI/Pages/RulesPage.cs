@@ -551,6 +551,8 @@ namespace ClassSeating.WinUI.Pages
                 if (_state.Class == null)
                 {
                     LblRuleCount.Text = "0 条";
+                    RulesEmptyTitle.Text = "还没有规则";
+                    RulesEmptyHint.Text = WorkflowText.RulesNoClassHint;
                     RulesEmptyState.Visibility = Visibility.Visible;
                     return;
                 }
@@ -575,9 +577,7 @@ namespace ClassSeating.WinUI.Pages
                 if (entries.Count == 0)
                 {
                     RulesEmptyTitle.Text = IsFiltering ? "没有匹配的规则" : "还没有规则";
-                    RulesEmptyHint.Text = IsFiltering
-                        ? "调整关键词、类型或状态筛选后再试。"
-                        : "点击“新增规则”开始配置，或先新建规则组/规则架。";
+                    RulesEmptyHint.Text = WorkflowText.RulesEmptyHint(IsFiltering);
                 }
 
                 if (selectedId != null)

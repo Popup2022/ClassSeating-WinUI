@@ -85,13 +85,13 @@
                             <StackPanel Spacing="6">
                                 <FontIcon Glyph="&#xE716;" FontSize="26" HorizontalAlignment="Center"
                                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                <TextBlock Text="还没有学生" FontSize="17" FontWeight="SemiBold"
-                                           HorizontalAlignment="Center" />
-                                <TextBlock Text="先到“学生管理”添加或导入名单，再回来安排座位。"
+                                <TextBlock x:Name="SeatEmptyTitle" Text="还没有学生" FontSize="17" FontWeight="SemiBold"
+                                           HorizontalAlignment="Center" TextWrapping="Wrap" />
+                                <TextBlock x:Name="SeatEmptyHint" Text="先到“学生管理”添加或导入名单，再回来安排座位。"
                                            Style="{StaticResource CaptionTextStyle}" TextAlignment="Center"
                                            TextWrapping="Wrap" />
-                                <Button Content="去学生管理" HorizontalAlignment="Center" Margin="0,4,0,0"
-                                        Click="BtnGoStudents_Click" />
+                                <Button x:Name="BtnEmptyAction" Content="去学生管理" HorizontalAlignment="Center" Margin="0,4,0,0"
+                                        Click="BtnEmptyAction_Click" />
                             </StackPanel>
                         </Border>
                     </Grid>

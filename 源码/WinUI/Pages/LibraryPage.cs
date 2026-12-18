@@ -40,6 +40,9 @@ namespace ClassSeating.WinUI.Pages
         private Button _btnFavorite;
         private Button _btnReveal;
         private ListView _listFiles;
+        private StackPanel _filesEmptyState;
+        private TextBlock _filesEmptyTitle;
+        private TextBlock _filesEmptyHint;
         private TextBlock _lblCount;
         private ListView _listFolders;
         private Button _btnRemoveFolder;
@@ -273,8 +276,34 @@ namespace ClassSeating.WinUI.Pages
                 MinHeight = 180,
                 MaxHeight = 460
             };
-            Grid.SetRow(_listFiles, 1);
-            layout.Children.Add(_listFiles);
+            _filesEmptyState = new StackPanel
+            {
+                Spacing = 4,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            _filesEmptyTitle = new TextBlock
+            {
+                Text = WorkflowText.LibraryEmptyTitle(false),
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            _filesEmptyHint = new TextBlock
+            {
+                Text = WorkflowText.LibraryEmptyHint(false),
+                Style = StyleOf("QuietTextStyle"),
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 420
+            };
+            _filesEmptyState.Children.Add(_filesEmptyTitle);
+            _filesEmptyState.Children.Add(_filesEmptyHint);
+            Grid filesHost = new();
+            filesHost.Children.Add(_listFiles);
+            filesHost.Children.Add(_filesEmptyState);
+            Grid.SetRow(filesHost, 1);
+            layout.Children.Add(filesHost);
 
             return new Border { Style = StyleOf("CardStyle"), Child = layout };
         }
@@ -485,6 +514,14 @@ namespace ClassSeating.WinUI.Pages
             _lblCount.Text = filtered.Count == _items.Count
                 ? "共 " + _items.Count + " 个"
                 : "显示 " + filtered.Count + " / " + _items.Count + " 个";
+            bool filteredEmpty = filtered.Count == 0;
+            _filesEmptyState.Visibility = filteredEmpty ? Visibility.Visible : Visibility.Collapsed;
+            if (filteredEmpty)
+            {
+                bool hasAnyItems = _items.Count > 0;
+                _filesEmptyTitle.Text = WorkflowText.LibraryEmptyTitle(hasAnyItems);
+                _filesEmptyHint.Text = WorkflowText.LibraryEmptyHint(hasAnyItems);
+            }
             SelectItem(selectedPath);
             UpdateFavoriteButton();
         }
