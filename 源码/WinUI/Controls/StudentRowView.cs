@@ -162,7 +162,7 @@ namespace ClassSeating.WinUI.Controls
 
             ApplyWidth();
             AutomationProperties.SetName(this, student.Name ?? "");
-            AutomationProperties.SetHelpText(this, "双击编辑，右键查看更多操作");
+            AutomationProperties.SetHelpText(this, "双击或按 Enter/F2 编辑，右键查看更多操作");
         }
 
         private void OnRowWidthChanged(double width)

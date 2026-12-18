@@ -1,13 +1,14 @@
 班级排座系统（WinUI 3 版） v0.6.0
-打包时间：2026-12-18
+打包时间：2026-12-19
 
-v0.6.0 为 2026-12-17 晚至 2026-12-18 凌晨规则系统与排座算法 11 轮迭代、并经正式发布收尾的版本：更新日志包含 0.6.0 第 1–12 轮改动汇总、发布验证与待人工真机 GUI 冒烟清单（详见 程序\更新日志.md 与 .trae\documents\遗留决策清单.md）。
+当前程序版本号保持 v0.6.0（2026-12-17 晚至 2026-12-18 凌晨规则系统与排座算法 11 轮迭代、并经第 12 轮正式发布收尾）；本包在此基础上合入 v0.7.0 未发布第 1–32 轮迭代（含第 32 轮文档/界面帮助文案与统计脚注口径对账），评分口径、规则语义、优先级、容差、随机种子、停止原因定义及固定基准/诊断场景定义均未改变。逐轮改动、验证结果与待人工真机 GUI 冒烟清单详见 程序\更新日志.md、程序\使用教程.html 与 .trae\documents\ 下的项目状态台账、发布检查清单、遗留决策清单（P2 #10、P2 #13 仍待拍板未动）。
 
 目录说明
 --------
 程序\
     可直接运行的发布版本，双击 ClassSeating.WinUI.exe 启动。
-    内含：使用教程.html、示例班级.seat、更新日志.md。
+    内含：使用教程.html、示例班级.seat、更新日志.md；
+    仅包含发布版程序与上述文档，不包含回归测试/诊断工具。
 
 源码\WinUI\
     WinUI 3 工程（ClassSeating.WinUI.csproj、页面、控件、设置等）。
@@ -21,7 +22,8 @@ v0.6.0 为 2026-12-17 晚至 2026-12-18 凌晨规则系统与排座算法 11 轮
     （仅包含 WinUI 共用的数据模型与服务源码）
 
 源码\ClassSeating.RegressionTests\
-    直接链接生产源码的回归测试项目。
+    直接链接生产源码的回归测试项目（全量回归 + 只读基准/诊断 CLI）。
+    不随 程序\ 发布，不启动 GUI，不写入用户数据目录。
 
 工作区目录
 ----------
@@ -39,11 +41,24 @@ Windows 10 1809（17763）及以上，x64；需安装 .NET 11 桌面运行时。
     dotnet build ClassSeating.WinUI.csproj -c Release
     dotnet publish ClassSeating.WinUI.csproj -c Release -r win-x64 -o <输出目录>
 发布后可执行文件位于 <输出目录>\ClassSeating.WinUI.exe。
+回归测试在“源码”目录执行（先构建 ClassSeating.RegressionTests）：
+    dotnet build ClassSeating.RegressionTests\ClassSeating.RegressionTests.csproj -c Release
+    dotnet run --project ClassSeating.RegressionTests -c Release --no-build
+
+只读诊断与基准（开发 / 回归）
+----------------------------
+以下入口仅存在于 源码\ClassSeating.RegressionTests 的 CLI，不随 程序\ 发布：
+    dotnet run --project ClassSeating.RegressionTests -c Release --no-build -- --benchmark
+    dotnet run --project ClassSeating.RegressionTests -c Release --no-build -- --benchmark-60x60
+    dotnet run --project ClassSeating.RegressionTests -c Release --no-build -- --diagnose-quality
+    dotnet run --project ClassSeating.RegressionTests -c Release --no-build -- --diagnose-large-class [场景过滤]
+    dotnet run --project ClassSeating.RegressionTests -c Release --no-build -- --profile-rule-scale [场景过滤]
+分别用于固定基准、60×60 满座基准、固定 10 场景质量诊断（S1–S10）、9 个大班场景诊断（L1–L9）与规则规模性能剖析。命令只把结果输出到终端，不启动 GUI、不写用户数据目录；固定基准与诊断场景定义及输出格式不随界面改动，普通使用无需调用。
 
 发布前自检（只读）
 ------------------
 在项目根目录执行：
-    powershell -ExecutionPolicy Bypass -File 工具\发布前自检.ps1
+    powershell -ExecutionPolicy Bypass -File 工具\发布前自检.ps1 -ExpectedVersion 0.6.0
 脚本只读核对 csproj/说明/教程/更新日志版本号与 程序\ 发布目录洁净度
 （不修改文件、不启动 GUI、不写入用户数据目录）；真机界面冒烟仍需人工完成。
 
@@ -51,8 +66,10 @@ Windows 10 1809（17763）及以上，x64；需安装 .NET 11 桌面运行时。
 ------------------
 自动保存与自动备份默认写入用户数据目录 %LOCALAPPDATA%\ClassSeating\Data
 （该目录不可写时依次回退到 %LOCALAPPDATA%\ClassSeating 与程序目录），
-只有用户在“设置 → 自动保存”中显式设置目录时才使用自定义位置，
-实际路径见“设置 → 关于”。从旧版本升级时，启动会把程序目录中遗留的
+只有用户在“设置 → 数据与文件”的“自动保存与备份”卡片中显式设置目录时才使用自定义位置，
+实际路径也可在“设置 → 全部 → 关于”卡片查看；数据目录默认不写入程序安装目录。
+切换/新建/打开班级时，若当前班级有未保存修改且距上次备份超过约 60 秒，会先在数据目录的“自动备份”子目录保留一份备份（份数由“保留自动备份数量”控制，0 表示不备份）。
+从旧版本升级时，启动会把程序目录中遗留的
 自动保存/备份按 SHA-256 校验后迁移到新数据目录，不覆盖冲突文件。
 配置文件与崩溃日志固定位于 %LOCALAPPDATA%\ClassSeating\。
 程序不注册 .seat 文件关联；可通过“打开”按钮、拖入窗口或命令行参数打开。

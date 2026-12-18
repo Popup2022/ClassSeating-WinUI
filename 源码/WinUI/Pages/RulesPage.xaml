@@ -18,7 +18,7 @@
         <StackPanel Spacing="2">
             <TextBlock Text="排座规则" Style="{StaticResource PageTitleStyle}" />
             <TextBlock Style="{StaticResource PageSubtitleStyle}"
-                       Text="用规则组把多条规则组合成规则链；被勾选的子规则只在所属规则组内生效。" />
+                       Text="用规则组把多条规则组合成规则链（最多嵌套 8 层，超出部分按未满足处理）；被勾选的子规则只在所属规则组内生效。" />
         </StackPanel>
 
         <Grid Grid.Row="1" ColumnSpacing="16">
@@ -288,7 +288,7 @@
                                 Padding="12">
                             <StackPanel Spacing="6">
                                 <TextBlock Text="子规则" Style="{StaticResource SubsectionTitleStyle}" />
-                                <TextBlock Text="勾选要组合的规则。子规则也可以再是规则组，从而形成规则链；被勾选的规则只随本组生效。"
+                                <TextBlock Text="勾选要组合的规则。子规则也可以再是规则组，从而形成规则链（最多嵌套 8 层，超出部分按未满足处理）；被勾选的规则只随本组生效。"
                                            Style="{StaticResource ParagraphHintStyle}" />
                                 <TextBlock Text="本组按下方“优先级”设置整体强度并计分；子规则自身的优先级在组内不生效，只在其独立生效时使用。"
                                            Style="{StaticResource ParagraphHintStyle}" />

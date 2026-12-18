@@ -858,7 +858,7 @@ namespace ClassSeating.WinUI.Pages
             if (args.ItemContainer is ListViewItem container && args.Item is StudentRowData row)
             {
                 AutomationProperties.SetName(container, row.Student?.Name ?? "");
-                AutomationProperties.SetHelpText(container, "双击编辑，右键查看更多操作");
+                AutomationProperties.SetHelpText(container, "双击或按 Enter/F2 编辑，右键查看更多操作");
             }
         }
 

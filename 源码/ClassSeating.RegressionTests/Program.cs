@@ -3631,6 +3631,17 @@ internal static class Program
         RuleTypeInfo repeatLimit = RuleCatalog.Get(RuleType.DeskmateRepeatLimit);
         Assert(repeatLimit.Criteria.Contains("最大重复次数") && !repeatLimit.Criteria.Contains("全部/任一"),
             "同桌重复次数上限的判定口径被错误套用全部/任一口径");
+        RuleTypeInfo compositeAnd = RuleCatalog.Get(RuleType.CompositeAnd);
+        RuleTypeInfo compositeNot = RuleCatalog.Get(RuleType.CompositeNot);
+        string compositeCriteria = RuleCatalog.GetCriteria(compositeAnd);
+        Assert(compositeAnd != null && compositeNot != null
+            && compositeCriteria.Contains("最多嵌套 8 层")
+            && compositeCriteria.Contains("超出部分按未满足处理")
+            && compositeCriteria.Contains("最外层规则组优先级"),
+            "组合规则判定口径未说明 8 层上限或根优先级计分：" + compositeCriteria);
+        Assert(compositeNot.Help.Contains("对子规则取反")
+            && RuleCatalog.GetCriteria(compositeNot).Contains("全部不满足"),
+            "“非”规则组现有帮助口径被改动（P2 #13 待拍板，不应在本轮修改）：" + compositeNot.Help);
 
         foreach (RuleTypeInfo info in RuleCatalog.All)
         {
@@ -17384,6 +17395,13 @@ internal static class Program
             "帮助未列出学生全选或快照/座位图键盘操作");
         Assert(help.Contains("子规则只随规则组生效") && help.Contains("优先级是唯一的强度控制"),
             "帮助中的规则说明缺失或漂移");
+        Assert(help.Contains("Enter 或 F2 编辑选中学生") && help.Contains("最多 8 层")
+            && help.Contains("子规则自身优先级仅在独立生效时使用"),
+            "帮助未说明学生 Enter 编辑或规则组 8 层/子规则优先级口径");
+        Assert(SettingsCatalog.Find("ShowStudentNumber")?.Description.Contains("座位悬停") == true
+            && SettingsCatalog.Find("MaxBackups")?.Description.Contains("未保存修改") == true
+            && SettingsCatalog.Find("MaxBackups")?.Description.Contains("60 秒") == true,
+            "设置描述与实际学号显示/自动备份行为不一致");
 
         Assert(WorkflowText.NoClassStatus == "请先新建或打开一个班级"
             && WorkflowText.CopyFailedStatus == "复制失败：无法访问剪贴板",

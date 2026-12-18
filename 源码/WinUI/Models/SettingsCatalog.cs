@@ -93,7 +93,7 @@ namespace ClassSeating.WinUI.Models
             [
                 // 常规 · 学生属性
                 SBool("ShowStudentNumber", CatGeneral, "学生属性显示", "显示学号",
-                    "座位卡片或学生列表中使用学号。", true),
+                    "学生列表中默认显示学号列，并控制座位悬停提示与读屏帮助中是否显示学号（悬停详情卡仍显示学号）。", true),
                 SBool("ShowGender", CatGeneral, "学生属性显示", "显示性别",
                     "显示学生性别，便于人工核对男女搭配。", true),
                 SBool("ShowHeight", CatGeneral, "学生属性显示", "显示身高",
@@ -112,7 +112,7 @@ namespace ClassSeating.WinUI.Models
                 SBool("ConfirmOnClear", CatGeneral, "窗口与交互", "清空座位前需要确认",
                     "清空座位图时弹出确认对话框。", true),
                 SEnum("CloseLastTabAction", CatGeneral, "窗口与交互", "关闭最后一个标签页时",
-                    "关闭多标签窗口中的最后一个标签时执行的动作。",
+                    "关闭窗口的最后一个标签页时执行的动作。",
                     new string[] { "关闭窗口", "新建空白标签", "禁止关闭" },
                     new string[] { "CloseWindow", "NewTab", "None" },
                     "CloseWindow"),
@@ -155,7 +155,8 @@ namespace ClassSeating.WinUI.Models
                 SInt("AutoSaveIntervalSeconds", CatAutoSave, "实时自动保存", "自动保存延迟",
                     "单位：秒。修改停止多久后写入磁盘。", 1, 300, "秒", 1),
                 SInt("MaxBackups", CatAutoSave, "实时自动保存", "保留自动备份数量",
-                    "切换或新建班级前备份当前内容，0 表示不备份。", 0, 50, "份", 10),
+                    "切换或新建班级时，如当前班级有未保存修改且距上次备份超过约 60 秒，会先自动备份一份；0 表示不备份。",
+                    0, 50, "份", 10),
                 SInt("MaxRecentFiles", CatAutoSave, "文件与最近打开", "最近文件数量上限",
                     "“最近打开”菜单和班级库最多显示的文件数，0 表示按默认 10 个处理。", 0, 50, "份", 10),
                 // 排座算法
