@@ -146,7 +146,7 @@ namespace ClassSeating.WinUI.Pages
             sb.AppendLine();
             if (_ruleAnalyses.Count == 0)
             {
-                sb.AppendLine("当前没有可分析的独立规则。");
+                sb.AppendLine("当前没有独立生效的规则。");
             }
             else
             {
@@ -164,12 +164,13 @@ namespace ClassSeating.WinUI.Pages
                     sb.AppendLine();
                 }
             }
-            // 无效规则与是否有可分析的独立规则无关，始终列出，避免用户误以为当前规则全部有效。
+            // 无效规则与是否有可分析的独立规则无关，始终列出，避免用户误以为当前规则全部有效；
+            // 与“规则满足情况”/规则页一致，只统计启用且独立生效的顶层规则（停用、子规则不在此列）。
             if (_state.Class != null)
             {
                 foreach (SeatingRule rule in _state.Class.Rules)
                 {
-                    if (rule == null) continue;
+                    if (rule == null || !_engine.IsStandaloneRule(rule)) continue;
                     string reason = InvalidRuleReason(rule);
                     if (reason != null) sb.AppendLine("· [无效] " + RuleDescription(rule) + "：" + reason);
                 }
@@ -348,8 +349,8 @@ namespace ClassSeating.WinUI.Pages
         {
             SeatingResult r = entry.Result;
             string text = (r.IsSuccess ? "排座成功" : "未完全满足")
-                + " · 硬约束 " + r.HardConstraintsSatisfied + "/" + r.HardConstraintsTotal
-                + " · 软约束 " + r.SoftConstraintsSatisfied + "/" + r.SoftConstraintsTotal
+                + " · 硬约束 " + StatsDisplayFormatter.ConstraintCount(r.HardConstraintsSatisfied, r.HardConstraintsTotal)
+                + " · 软约束 " + StatsDisplayFormatter.ConstraintCount(r.SoftConstraintsSatisfied, r.SoftConstraintsTotal)
                 + " · 总罚分 " + r.TotalScore
                 + " · 耗时 " + ResultComparisonFormatter.FormatElapsed(r.ElapsedMilliseconds)
                 + " · " + StrengthText(r.Strength)
@@ -364,8 +365,8 @@ namespace ClassSeating.WinUI.Pages
             SeatingResult r = entry.Result;
             return entry.Time.ToString("MM-dd HH:mm")
                 + " · " + (r.IsSuccess ? "成功" : "未全满足")
-                + " · 硬 " + r.HardConstraintsSatisfied + "/" + r.HardConstraintsTotal
-                + " · 软 " + r.SoftConstraintsSatisfied + "/" + r.SoftConstraintsTotal
+                + " · 硬 " + StatsDisplayFormatter.ConstraintCount(r.HardConstraintsSatisfied, r.HardConstraintsTotal)
+                + " · 软 " + StatsDisplayFormatter.ConstraintCount(r.SoftConstraintsSatisfied, r.SoftConstraintsTotal)
                 + " · 罚分 " + r.TotalScore
                 + " · " + ResultComparisonFormatter.FormatElapsed(r.ElapsedMilliseconds)
                 + " · " + StrengthText(r.Strength)

@@ -251,15 +251,20 @@ namespace ClassSeating.Models
         /// </summary>
         public string GetSummary()
         {
+            // 没有对应约束时统一显示“无”，避免与统计页/报告卡片的“无”口径混用 0/0。
+            string hardCount = HardConstraintsTotal > 0
+                ? HardConstraintsSatisfied + " / " + HardConstraintsTotal
+                : "无";
+            string softCount = SoftConstraintsTotal > 0
+                ? SoftConstraintsSatisfied + " / " + SoftConstraintsTotal
+                : "无";
             string summary = string.Format(
-                "排座{0} | 满意度：{1:F1}% | 总罚分：{2} | 硬约束：{3}/{4} | 软约束：{5}/{6} | 耗时：{7}ms | 强度：{8} | 上限：{9} | 评估次数：{10}",
+                "排座{0} | 满意度：{1:F1}% | 总罚分：{2} | 硬约束：{3} | 软约束：{4} | 耗时：{5}ms | 强度：{6} | 上限：{7} | 评估次数：{8}",
                 IsSuccess ? "成功" : "未完全成功",
                 GetSatisfactionPercentage(),
                 TotalScore,
-                HardConstraintsSatisfied,
-                HardConstraintsTotal,
-                SoftConstraintsSatisfied,
-                SoftConstraintsTotal,
+                hardCount,
+                softCount,
                 ElapsedMilliseconds,
                 Strength switch
                 {

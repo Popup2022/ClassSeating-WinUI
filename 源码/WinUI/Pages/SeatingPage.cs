@@ -908,6 +908,17 @@ namespace ClassSeating.WinUI.Pages
                     }
                 }
             }
+            else if (seat.Student != null)
+            {
+                // 停用座位上残留的学生在座位图上可见，提供直接清空入口，便于清理旧/异常数据。
+                MenuFlyoutItem clear = new() { Text = "清空该座位" };
+                clear.Click += (_, _) =>
+                {
+                    if (_state.ClearSeat(seat))
+                        _state.RaiseStatus("已清空该座位（可撤销）");
+                };
+                flyout.Items.Add(clear);
+            }
 
             MenuFlyoutItem toggle = new()
             {

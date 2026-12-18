@@ -1204,9 +1204,14 @@ namespace ClassSeating.WinUI.Controls
             };
             TextBlock head = new()
             {
-                Text = seat.Student == null
-                    ? string.Format("第 {0} 排第 {1} 列（空座）", seat.Row + 1, seat.Column + 1)
-                    : string.Format("{0} · 第 {1} 排第 {2} 列", seat.Student.Name, seat.Row + 1, seat.Column + 1),
+                Text = !seat.IsActive
+                    ? (seat.Student == null
+                        ? string.Format("第 {0} 排第 {1} 列（已停用）", seat.Row + 1, seat.Column + 1)
+                        : string.Format("{0} · 第 {1} 排第 {2} 列（已停用）",
+                            seat.Student.Name, seat.Row + 1, seat.Column + 1))
+                    : seat.Student == null
+                        ? string.Format("第 {0} 排第 {1} 列（空座）", seat.Row + 1, seat.Column + 1)
+                        : string.Format("{0} · 第 {1} 排第 {2} 列", seat.Student.Name, seat.Row + 1, seat.Column + 1),
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold
             };
@@ -1216,7 +1221,7 @@ namespace ClassSeating.WinUI.Controls
             {
                 AddHoverLine(panel, "该座位已停用");
             }
-            else if (seat.Student != null)
+            if (seat.Student != null)
             {
                 Student s = seat.Student;
                 if (!string.IsNullOrEmpty(s.StudentNumber)) AddHoverLine(panel, "学号：" + s.StudentNumber);
@@ -1230,14 +1235,17 @@ namespace ClassSeating.WinUI.Controls
                 if (s.HasGrade) extra += "　成绩：" + s.Grade;
                 AddHoverLine(panel, extra);
                 AddHoverLine(panel, "班干部：" + (s.IsLeader ? "是" : "否"));
-                if (IsStudentFixed(s)) AddHoverLine(panel, "固定位置：已锁定");
-                List<string> ruleNames = CollectSeatViolationRules(seat);
-                if (ruleNames.Count > 0)
-                    AddHoverLine(panel, "未满足规则：" + string.Join("、", ruleNames.ToArray()));
-                else
-                    AddHoverLine(panel, _previewRoom != null
-                        ? "未满足规则：无（当前快照）"
-                        : "未满足规则：无（最近一次排座）");
+                if (seat.IsActive)
+                {
+                    if (IsStudentFixed(s)) AddHoverLine(panel, "固定位置：已锁定");
+                    List<string> ruleNames = CollectSeatViolationRules(seat);
+                    if (ruleNames.Count > 0)
+                        AddHoverLine(panel, "未满足规则：" + string.Join("、", ruleNames.ToArray()));
+                    else
+                        AddHoverLine(panel, _previewRoom != null
+                            ? "未满足规则：无（当前快照）"
+                            : "未满足规则：无（最近一次排座）");
+                }
             }
 
             // 系统卡片底色自带透明度，悬停在密集座位图上会让下层文字透出来，这里改用不透明调色板色。
@@ -1370,16 +1378,52 @@ namespace ClassSeating.WinUI.Controls
             string tip;
             if (!seat.IsActive)
             {
-                TextBlock x = new()
+                if (seat.Student != null)
                 {
-                    Text = "✕",
-                    FontSize = 18,
-                    Foreground = Visuals.Brush(palette.SeatSubText),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                button.Content = x;
-                tip = string.Format("第 {0} 排第 {1} 列（已停用）", seat.Row + 1, seat.Column + 1);
+                    // 停用座位上若仍有学生（旧/异常数据），与报告/可打印座位表/CSV 一样显示姓名并标注已停用，
+                    // 不能只画一个 ✕ 把学生静默隐藏。
+                    Student s = seat.Student;
+                    StackPanel stack = new()
+                    {
+                        Spacing = 0,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = s.Name,
+                        FontSize = _seatW < 64 ? 11 : 12,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = Visuals.Brush(palette.SeatText),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        TextAlignment = TextAlignment.Center
+                    });
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = "已停用",
+                        FontSize = 9,
+                        Foreground = Visuals.Brush(palette.SeatSubText),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        TextAlignment = TextAlignment.Center
+                    });
+                    button.Content = stack;
+                    tip = string.Format("{0}\n第 {1} 排第 {2} 列（已停用）",
+                        s.Name, seat.Row + 1, seat.Column + 1);
+                }
+                else
+                {
+                    TextBlock x = new()
+                    {
+                        Text = "✕",
+                        FontSize = 18,
+                        Foreground = Visuals.Brush(palette.SeatSubText),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    button.Content = x;
+                    tip = string.Format("第 {0} 排第 {1} 列（已停用）", seat.Row + 1, seat.Column + 1);
+                }
             }
             else if (seat.Student == null)
             {
@@ -1547,7 +1591,10 @@ namespace ClassSeating.WinUI.Controls
                 ToolTipService.SetToolTip(button, tip);
             // 面向读屏软件的名称保持“位置优先”的一致格式，详细信息放进帮助文本。
             string seatName = !seat.IsActive
-                ? string.Format(CultureInfo.InvariantCulture, "第 {0} 排第 {1} 列（已停用）", seat.Row + 1, seat.Column + 1)
+                ? (seat.Student == null
+                    ? string.Format(CultureInfo.InvariantCulture, "第 {0} 排第 {1} 列（已停用）", seat.Row + 1, seat.Column + 1)
+                    : string.Format(CultureInfo.InvariantCulture, "第 {0} 排第 {1} 列，{2}（已停用）",
+                        seat.Row + 1, seat.Column + 1, seat.Student.Name))
                 : seat.Student == null
                     ? string.Format(CultureInfo.InvariantCulture, "第 {0} 排第 {1} 列（空座）", seat.Row + 1, seat.Column + 1)
                     : string.Format(CultureInfo.InvariantCulture, "第 {0} 排第 {1} 列，{2}", seat.Row + 1, seat.Column + 1, seat.Student.Name);
@@ -1566,7 +1613,7 @@ namespace ClassSeating.WinUI.Controls
             {
                 button.BorderThickness = new Thickness(selected ? 3 : 2);
                 button.BorderBrush = Visuals.Brush(palette.SeatHoverBorder);
-                if (seat.IsActive) Seat_PointerEntered(button, seat);
+                if (seat.IsActive || seat.Student != null) Seat_PointerEntered(button, seat);
             };
             button.PointerExited += (_, _) =>
             {

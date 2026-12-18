@@ -6,19 +6,23 @@ namespace ClassSeating.WinUI.Helpers
 {
     public readonly struct StudentSeatPosition
     {
-        public StudentSeatPosition(int row, int column)
+        public StudentSeatPosition(int row, int column, bool isActive = true)
         {
             Row = row;
             Column = column;
+            IsActive = isActive;
         }
 
         public int Row { get; }
         public int Column { get; }
+        public bool IsActive { get; }
         public int Rank => Row * 1000 + Column;
 
         public string FormatText()
         {
-            return (Row + 1) + "排" + (Column + 1) + "列";
+            string text = (Row + 1) + "排" + (Column + 1) + "列";
+            // 与报告/可打印座位表/CSV 一致：停在用座位上的学生仍保留座位文本，但明确标注“已停用”，不能静默当作正常入座。
+            return IsActive ? text : text + "（已停用）";
         }
     }
 
@@ -58,7 +62,7 @@ namespace ClassSeating.WinUI.Helpers
                     Student student = seat == null ? null : seat.Student;
                     if (student == null || student.Id == null) continue;
                     // 与旧实现一致：同一学生 Id 出现多次时后扫描到的座位覆盖先前的记录。
-                    map._positions[student.Id] = new StudentSeatPosition(r, c);
+                    map._positions[student.Id] = new StudentSeatPosition(r, c, seat.IsActive);
                 }
             }
             return map;

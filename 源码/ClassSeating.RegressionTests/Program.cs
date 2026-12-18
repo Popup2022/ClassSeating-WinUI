@@ -275,6 +275,7 @@ internal static class Program
             Test("导入预览筛选截断与只读投影", ImportPreviewPresenterFiltersAndTruncates),
             Test("可打印座位表停用学生与文件名清洗", PrintableHtmlKeepsInactiveOccupants),
             Test("统计占用口径与报告格式一致", StatsOccupancyAndFormatConsistency),
+            Test("全局口径一致性与边界文案", GlobalConsistencyBoundaryTexts),
             Test("跨快照指标忽略停用座位", CrossSnapshotMetricsIgnoreInactiveSeats),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
@@ -6154,6 +6155,15 @@ internal static class Program
             SeatRangeValue = "1"
         };
         var unknown = new SeatingRule(RuleType.Custom, "未知类型") { Id = "unknown", TypeUnknown = true };
+        var disabledInvalid = new SeatingRule(RuleType.MustInSeatRange, "停用且无效")
+        {
+            Id = "disabled-invalid",
+            IsEnabled = false,
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [],
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
         var customNote = new SeatingRule(RuleType.Custom, "备注")
         {
             Id = "custom-note",
@@ -6171,7 +6181,7 @@ internal static class Program
         var engine = new RuleEngine(room, [a, b],
         [
             validChild, disabledChild, emptyGroup, missingGroup, disabledGroup, pairOne,
-            missingStudent, emptySelection, invalidAll, legacyFlag, unknown, customNote, validRule
+            missingStudent, emptySelection, invalidAll, legacyFlag, unknown, disabledInvalid, customNote, validRule
         ]);
 
         foreach ((SeatingRule rule, string label) in new[]
@@ -6189,6 +6199,12 @@ internal static class Program
             "自定义备注不应标为无效或参与评分");
         Assert(engine.DescribeInvalidRule(validRule) == null,
             "正常规则被误报无效：" + engine.DescribeInvalidRule(validRule));
+        // 统计页结果详情/规则满足情况/规则页只把“启用且独立生效”的顶层规则纳入无效/不参与评分清单；
+        // DescribeInvalidRule 本身只回答结构是否无效，调用方必须先用 IsStandaloneRule 过滤停用与子规则。
+        Assert(engine.DescribeInvalidRule(disabledInvalid) != null && !engine.IsStandaloneRule(disabledInvalid)
+            && engine.DescribeInvalidRule(missingStudent) != null && engine.IsStandaloneRule(missingStudent)
+            && !engine.IsStandaloneRule(validChild),
+            "无效规则统计范围过滤口径不一致（停用/子规则不应进入无效规则清单）");
         foreach (SeatingRule invalid in new[]
         {
             emptyGroup, missingGroup, pairOne, missingStudent, emptySelection, invalidAll, legacyFlag
@@ -7928,9 +7944,10 @@ internal static class Program
             && !map.Contains("missing") && !map.Contains(null),
             "学生座位映射数量或包含判定错误");
         Assert(map.GetText("a") == "1排1列" && map.GetText("b") == "2排3列"
+            && map.GetText("c") == "1排3列（已停用）"
             && map.GetText("missing") == "" && map.GetTextOrUnseated("missing") == "未入座"
             && map.GetRank("b") == 1002 && map.GetRank("missing") == StudentSeatMap.UnseatedRank,
-            "学生座位映射文本或名次错误");
+            "学生座位映射文本或名次错误（停用座位学生应保留座位并标注已停用）");
         Assert(StudentSeatMap.FromClassroom(null).Count == 0
             && StudentSeatMap.FromClassroom(new Classroom(2, 2)).Count == 0,
             "空教室或空参数应返回空座位映射");
@@ -7939,7 +7956,7 @@ internal static class Program
         {
             ["a"] = "1排1列",
             ["b"] = "2排3列",
-            ["c"] = "1排3列"
+            ["c"] = "1排3列（已停用）"
         };
         Dictionary<string, int[]> oldIndex = new()
         {
@@ -11480,7 +11497,7 @@ internal static class Program
         string better = ResultComparisonFormatter.Describe(previous, improved);
         Assert(better.Contains("种子 100 → 200"), "对比文案应显示前后种子：" + better);
         Assert(better.Contains("总罚分 80 → 65（降低 15，改善）"), "应说明罚分下降与改善：" + better);
-        Assert(better.Contains("硬约束满足 3/3 → 3/3") && better.Contains("软约束满足 4/8 → 5/8"),
+        Assert(better.Contains("硬约束满足 3 / 3 → 3 / 3") && better.Contains("软约束满足 4 / 8 → 5 / 8"),
             "对比文案应显示硬/软约束满足数变化：" + better);
         Assert(better.Contains("1.5s → 950ms"), "对比文案应格式化耗时：" + better);
         Assert(!better.Contains("规则数量不同"), "规则数量一致时不应附加规则变化提示");
@@ -12828,6 +12845,78 @@ internal static class Program
             && SeatingReportHtml.BuildHtml(randomResult, null, null).Contains("<b>随机</b>")
             && SeatingReportHtml.BuildPlainText(new SeatingResult { Seed = 12345 }, null, null).Contains("随机种子：12345"),
             "排座报告随机种子口径不一致");
+    }
+
+    private static void GlobalConsistencyBoundaryTexts()
+    {
+        // 无规则 / 规则全部停用：摘要、对比、报告与统计页统一显示“无”，不出现 0/0。
+        var zero = new SeatingResult { Seed = 0 };
+        string zeroSummary = zero.GetSummary();
+        Assert(zeroSummary.Contains("硬约束：无") && zeroSummary.Contains("软约束：无")
+            && !zeroSummary.Contains("0/0") && !zeroSummary.Contains("0 / 0"),
+            "零约束结果摘要未统一显示“无”：" + zeroSummary);
+        string zeroHtml = SeatingReportHtml.BuildHtml(zero, null, null);
+        Assert(zeroHtml.Contains("当前没有配置硬约束")
+            && zeroHtml.Contains("<div class=\"card\">硬约束<b>无</b></div>")
+            && zeroHtml.Contains("<div class=\"card\">软约束<b>无</b></div>")
+            && !zeroHtml.Contains("0 / 0"),
+            "零约束 HTML 报告卡片应显示“无”且不出现 0 / 0");
+        string zeroPlain = SeatingReportHtml.BuildPlainText(zero, null, null);
+        Assert(zeroPlain.Contains("硬约束：无") && zeroPlain.Contains("软约束：无")
+            && zeroPlain.Contains("随机种子：随机") && !zeroPlain.Contains("0/0"),
+            "零约束文本报告口径不一致：" + zeroPlain);
+        string zeroCompare = ResultComparisonFormatter.Describe(zero, new SeatingResult { Seed = 9 });
+        Assert(zeroCompare.Contains("硬约束满足 无 → 无") && zeroCompare.Contains("软约束满足 无 → 无")
+            && !zeroCompare.Contains("0/0") && !zeroCompare.Contains("规则数量不同"),
+            "零约束对比文案应显示“无 → 无”且不提示规则数量不同：" + zeroCompare);
+
+        // 非零约束：统一“s / t”格式；报告状态以实际硬约束总数为准，不依赖调用方额外设置 HasHardConstraints。
+        var counted = new SeatingResult
+        {
+            IsSuccess = true,
+            HardConstraintsSatisfied = 1,
+            HardConstraintsTotal = 1,
+            SoftConstraintsSatisfied = 2,
+            SoftConstraintsTotal = 3
+        };
+        Assert(counted.GetSummary().Contains("硬约束：1 / 1") && counted.GetSummary().Contains("软约束：2 / 3"),
+            "非零约束摘要格式不一致：" + counted.GetSummary());
+        string countedHtml = SeatingReportHtml.BuildHtml(counted, null, null);
+        Assert(countedHtml.Contains("全部硬约束已满足")
+            && countedHtml.Contains("<div class=\"card\">硬约束<b>1 / 1</b></div>")
+            && countedHtml.Contains("<div class=\"card\">软约束<b>2 / 3</b></div>"),
+            "非零约束 HTML 报告状态或卡片格式不一致");
+        string countedCompare = ResultComparisonFormatter.Describe(
+            new SeatingResult { HardConstraintsSatisfied = 1, HardConstraintsTotal = 2, SoftConstraintsSatisfied = 1, SoftConstraintsTotal = 3 },
+            new SeatingResult { HardConstraintsSatisfied = 2, HardConstraintsTotal = 2, SoftConstraintsSatisfied = 2, SoftConstraintsTotal = 3 });
+        Assert(countedCompare.Contains("硬约束满足 1 / 2 → 2 / 2")
+            && countedCompare.Contains("软约束满足 1 / 3 → 2 / 3"),
+            "对比文案约束计数格式不一致：" + countedCompare);
+
+        // 教室布局摘要：无停用占用保持原文案；存在停在用座位上的学生时补充停用占用与可用容量。
+        var emptyRoom = new Classroom(2, 3);
+        SeatOccupancySummary emptyOcc = SeatOccupancySummary.From(emptyRoom, 0);
+        string emptyText = emptyOcc.FormatClassroomSummary(2, 3, "上方");
+        Assert(emptyText == "共 2 排 × 3 列，有效座位 6/6，已入座 0 人，空余 6 座。\n讲台在上方。"
+            && !emptyText.Contains("停用座位占用"),
+            "无停用占用时教室摘要不应增加多余说明：" + emptyText);
+
+        var room = new Classroom(2, 3) { Direction = ClassroomDirection.South };
+        Student a = Student("a", "甲");
+        Student b = Student("b", "乙");
+        Student c = Student("c", "丙");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[0, 2].Student = c;
+        room.Seats[0, 2].IsActive = false;
+        room.Seats[1, 0].IsActive = false;
+        SeatOccupancySummary occ = SeatOccupancySummary.From(room, 3);
+        string roomText = occ.FormatClassroomSummary(room.Rows, room.Columns, "下方");
+        Assert(roomText.Contains("有效座位 4/6，已入座 3 人，空余 2 座。")
+            && roomText.Contains("停用座位占用 1 人（已计入已入座与可用容量 5 座，不计入空余）。")
+            && roomText.Contains("讲台在下方。")
+            && occ.Capacity - occ.Seated == occ.Empty,
+            "存在停用占用时教室摘要口径不一致：" + roomText);
     }
 
     private static void CrossSnapshotMetricsIgnoreInactiveSeats()

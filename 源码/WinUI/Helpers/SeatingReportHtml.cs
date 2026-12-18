@@ -46,15 +46,15 @@ namespace ClassSeating.WinUI.Helpers
             string className = cls == null || string.IsNullOrEmpty(cls.Name) ? "未命名班级" : cls.Name;
             sb.AppendLine("<h1>排座报告 · " + Enc(className) + "</h1>");
             string statusText;
-            if (!result.HasHardConstraints) statusText = "当前没有配置硬约束";
+            if (result.HardConstraintsTotal <= 0) statusText = "当前没有配置硬约束";
             else statusText = result.IsSuccess ? "全部硬约束已满足" : "存在未满足的硬约束";
             sb.AppendLine("<div class=\"muted\">生成时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
                 + " · " + Enc(statusText) + "</div>");
 
             sb.AppendLine("<div class=\"cards\">");
             Card(sb, "满意度", result.GetSatisfactionPercentage().ToString("0.0", CultureInfo.InvariantCulture) + "%");
-            Card(sb, "硬约束", result.HardConstraintsSatisfied + " / " + result.HardConstraintsTotal);
-            Card(sb, "软约束", result.SoftConstraintsSatisfied + " / " + result.SoftConstraintsTotal);
+            Card(sb, "硬约束", StatsDisplayFormatter.ConstraintCount(result.HardConstraintsSatisfied, result.HardConstraintsTotal));
+            Card(sb, "软约束", StatsDisplayFormatter.ConstraintCount(result.SoftConstraintsSatisfied, result.SoftConstraintsTotal));
             Card(sb, "总罚分", result.TotalScore.ToString(CultureInfo.InvariantCulture));
             Card(sb, "耗时", result.ElapsedMilliseconds + " ms");
             Card(sb, "迭代", result.Iterations.ToString(CultureInfo.InvariantCulture));

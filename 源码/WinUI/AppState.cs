@@ -1636,7 +1636,8 @@ namespace ClassSeating.WinUI
             ApplySolverMetricsFallback(result, Volatile.Read(ref latestProgress));
             LastArrangeResult = result;
             RecordArrangeResult(result);
-            string status = result.Message + "（" + result.ElapsedMilliseconds + " ms，种子 " + result.Seed + "）";
+            string status = result.Message + "（" + result.ElapsedMilliseconds + " ms，种子 "
+                + ResultComparisonFormatter.FormatSeed(result.Seed) + "）";
             if (result.PreflightMessages != null && result.PreflightMessages.Count > 0)
             {
                 status += " · 预检提示：" + result.PreflightMessages[0];

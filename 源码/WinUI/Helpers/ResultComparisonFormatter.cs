@@ -40,10 +40,14 @@ namespace ClassSeating.WinUI.Helpers
                         ? "增加 " + scoreDelta + "，变差"
                         : "持平";
             }
-            string hardChange = previous.HardConstraintsSatisfied + "/" + previous.HardConstraintsTotal
-                + " → " + current.HardConstraintsSatisfied + "/" + current.HardConstraintsTotal;
-            string softChange = previous.SoftConstraintsSatisfied + "/" + previous.SoftConstraintsTotal
-                + " → " + current.SoftConstraintsSatisfied + "/" + current.SoftConstraintsTotal;
+            string hardChange = StatsDisplayFormatter.ConstraintCount(previous.HardConstraintsSatisfied,
+                    previous.HardConstraintsTotal)
+                + " → " + StatsDisplayFormatter.ConstraintCount(current.HardConstraintsSatisfied,
+                    current.HardConstraintsTotal);
+            string softChange = StatsDisplayFormatter.ConstraintCount(previous.SoftConstraintsSatisfied,
+                    previous.SoftConstraintsTotal)
+                + " → " + StatsDisplayFormatter.ConstraintCount(current.SoftConstraintsSatisfied,
+                    current.SoftConstraintsTotal);
             string text = "与上次结果对比（种子 " + FormatSeed(previous.Seed) + " → " + FormatSeed(current.Seed) + "）："
                 + "总罚分 " + previous.TotalScore + " → " + current.TotalScore + "（" + scoreTrend + "）"
                 + "；硬约束满足 " + hardChange
