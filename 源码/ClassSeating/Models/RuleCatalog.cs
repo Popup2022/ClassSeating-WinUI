@@ -137,7 +137,7 @@ namespace ClassSeating.Models
 
             Add(new RuleTypeInfo(RuleType.MustInSeatRange, "坐在座位范围", CatSeat,
                 RuleSubjectKind.StudentSet,
-                "要求某些学生只能坐在指定范围内（如前三排、某几列、某个矩形区域）。选“反向”就变成禁止坐进该范围。",
+                "要求某些学生只能坐在指定范围内（如前三排、某几列、某个矩形区域）。方向选“禁止出现”就变成禁止坐进该范围。",
                 "所有学生 · 坐在座位范围 前2排")
                 .WithPolarity(RuleType.NotInSeatRange));
 
@@ -160,7 +160,7 @@ namespace ClassSeating.Models
             // ============ 两人关系 ============
             RuleTypeInfo sameRow = new RuleTypeInfo(RuleType.SameRowRequired, "同排", CatPair,
                 RuleSubjectKind.StudentPair,
-                "让两个（或一组）学生坐在同一排。选择“反向”表示不能同排。",
+                "让两个（或一组）学生坐在同一排。方向选“禁止出现”表示不能同排。",
                 "张三 与 李四 · 同排").WithPolarity(RuleType.SameRowForbidden);
             Add(sameRow);
             Add(new RuleTypeInfo(RuleType.SameRowForbidden, "不同排", CatPair,
@@ -170,7 +170,7 @@ namespace ClassSeating.Models
 
             RuleTypeInfo sameCol = new RuleTypeInfo(RuleType.SameColumnRequired, "同列", CatPair,
                 RuleSubjectKind.StudentPair,
-                "让两个学生坐在同一列（前后方向对齐）。选择“反向”表示不能同列。",
+                "让两个学生坐在同一列（前后方向对齐）。方向选“禁止出现”表示不能同列。",
                 "张三 与 李四 · 同列").WithPolarity(RuleType.SameColumnForbidden);
             Add(sameCol);
             Add(new RuleTypeInfo(RuleType.SameColumnForbidden, "不同列", CatPair,
@@ -180,7 +180,7 @@ namespace ClassSeating.Models
 
             RuleTypeInfo adjacent = new RuleTypeInfo(RuleType.LeftRightAdjacent, "左右相邻", CatPair,
                 RuleSubjectKind.StudentPair,
-                "两个学生必须紧挨着坐（同一排、列号相差 1），通常就是“同桌”。选择“反向”表示不能左右相邻。",
+                "两个学生必须紧挨着坐（同一排、列号相差 1），通常就是“同桌”。方向选“禁止出现”表示不能左右相邻。",
                 "张三 与 李四 · 左右相邻").WithPolarity(RuleType.NotLeftRightAdjacent);
             Add(adjacent);
             Add(new RuleTypeInfo(RuleType.NotLeftRightAdjacent, "不能左右相邻", CatPair,
@@ -196,7 +196,7 @@ namespace ClassSeating.Models
 
             Add(new RuleTypeInfo(RuleType.DeskmatePair, "成为同桌", CatPair,
                 RuleSubjectKind.StudentPair,
-                "两个学生必须坐在同一张桌子（由教室设置里的同桌分组决定）。选择“反向”表示禁止成为同桌。",
+                "两个学生必须坐在同一张桌子（由教室设置里的同桌分组决定）。方向选“禁止出现”表示禁止成为同桌。",
                 "张三 与 李四 · 成为同桌").WithPolarity(RuleType.DeskmateForbidden));
 
             Add(new RuleTypeInfo(RuleType.DeskmateForbidden, "不能成为同桌", CatPair,
@@ -253,7 +253,7 @@ namespace ClassSeating.Models
                 "所有学生 · 视力优先坐前排")
                 .AsGraded()
                 .WithPolarity(RuleType.VisionPriorityReversed)
-                .WithCriteria("按视力排序后逐对检查：视力差在“最小差异”以内的学生视为相当，不要求先后；其余每对中视力更差的学生必须坐在视力更好者的同排或更靠前，存在任何一对相反即未满足。")
+                .WithCriteria("按视力排序后逐对检查：视力差在“最小差异”以内的学生视为相当，不要求先后；其余每对中视力更差的学生必须坐在视力更好者的同排或更靠前，存在相反配对会计入原始偏差，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.MinGap, "最小差异", ParamValueType.Double, "0.1", 0, 2, 0.1, "",
                     "视力差小于或等于该值的学生视为“相当”，互相之间不要求前后顺序；填 0 表示任何差异都要排序。"));
             Add(vision);
@@ -263,7 +263,7 @@ namespace ClassSeating.Models
                 "按身高从矮到高排序，矮的坐前排、高的坐后排，避免挡视线。身高差在“最小差异”以内的学生视为相当。",
                 "所有学生 · 身高矮坐前排")
                 .AsGraded()
-                .WithCriteria("按身高排序后逐对检查：身高差在“最小差异”以内的学生视为相当，不要求先后；其余每对中更矮的学生必须坐在更高者的同排或更靠前，存在任何一对相反即未满足。")
+                .WithCriteria("按身高排序后逐对检查：身高差在“最小差异”以内的学生视为相当，不要求先后；其余每对中更矮的学生必须坐在更高者的同排或更靠前，存在相反配对会计入原始偏差，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Direction, "排序方向", ParamValueType.Enum, "升序",
                     new string[] { "升序", "降序" },
                     "升序=矮的坐前排（默认）；降序=高的坐前排。"))
@@ -283,7 +283,7 @@ namespace ClassSeating.Models
                     new string[] { "仅正后方", "含左右斜后方" },
                     "仅正后方=同一列正对；含左右斜后方=邻列的斜对座位也算遮挡。"))
                 .AsGraded()
-                .WithCriteria("逐组比较后排与其前方同学的身高；没有一处前排比后排高出允许值才算满足。"));
+                .WithCriteria("逐组比较后排与其前方同学的身高；前排比后排高出允许值会计入原始偏差，最终按“最低满足度”判定是否达标。"));
 
             Add(new RuleTypeInfo(RuleType.GenderMix, "同桌男女搭配", CatDeskmate,
                 RuleSubjectKind.StudentSet,
@@ -291,7 +291,7 @@ namespace ClassSeating.Models
                 "所有学生 · 同桌男女搭配")
                 .AsGraded()
                 .WithPolarity(RuleType.GenderAvoidMix)
-                .WithCriteria("逐张同桌判定是否男女混合，统计达标比例；达到“搭配比例”即满足（比例 1.0 表示每桌都要混合）。")
+                .WithCriteria("逐张同桌判定是否男女混合，统计达标比例；达到“搭配比例”作为原始达标线，最终按“最低满足度”判定是否达标（比例 1.0 表示每桌都要混合）。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Ratio, "搭配比例", ParamValueType.Double, "0.5", 0, 1, 0.05, "",
                     "0~1 之间的小数：0.5 表示同桌中一半左右是男女搭配，1.0 表示尽量全部搭配。")));
 
@@ -301,7 +301,7 @@ namespace ClassSeating.Models
                 "所有学生 · 小组分散就坐")
                 .AsGraded()
                 .WithPolarity(RuleType.GroupConcentrate)
-                .WithCriteria("逐个小组计算组内两两座位平均距离；所有小组都达到目标距离才算满足。")
+                .WithCriteria("逐个小组计算组内两两座位平均距离；达到目标距离作为原始达标线，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Distance, "目标平均距离", ParamValueType.Int, "3", 1, 15, 1, "格",
                     "同组成员的平均座位距离希望达到的格数，越大越分散。")));
 
@@ -311,7 +311,7 @@ namespace ClassSeating.Models
                 "班干部 · 班干部坐前排")
                 .AsGraded()
                 .WithPolarity(RuleType.LeaderAvoidRows)
-                .WithCriteria("统计目标学生（默认班干部）落在指定范围内的比例；达到“覆盖率”即满足。")
+                .WithCriteria("统计目标学生（默认班干部）落在指定范围内的比例；达到“覆盖率”作为原始达标线，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.N, "前N排", ParamValueType.Int, "2", 1, 20, 1, "排",
                     "班干部希望落在第1~N排内。"))
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Ratio, "覆盖率", ParamValueType.Double, "0.8", 0, 1, 0.05, "",
@@ -322,7 +322,7 @@ namespace ClassSeating.Models
                 "把学生按成绩分成若干层，让每一排（或每个区域）都有不同层次的学生，避免好学生扎堆。",
                 "所有学生 · 成绩分层均匀分布")
                 .AsGraded()
-                .WithCriteria("按成绩从高到低切成若干层；每一排各层的最优整数人数为 rowCount/tiers 的向下或向上取整，实际 L1 偏差超过该排最小值即未满足。")
+                .WithCriteria("按成绩从高到低切成若干层；每一排各层的最优整数人数为 rowCount/tiers 的向下或向上取整，实际 L1 偏差计入原始偏差，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Tiers, "分层数", ParamValueType.Int, "3", 2, 8, 1, "层",
                     "把成绩从高到低切成几层，例如 3 表示好/中/弱三层。")));
 
@@ -448,7 +448,7 @@ namespace ClassSeating.Models
                 "控制学生连续坐在指定座位范围的轮数：范围选“后1排”就是最后一排连续次数上限，选“前1排”就是第一排连续次数上限，也可设为后2排、左1列等任意范围；超过上限时扣分。",
                 "所有学生 · 座位范围连续 后1排 上限2次")
                 .AsGraded()
-                .WithCriteria("逐人统计当前布局及最近快照中连续坐在所选座位范围的次数；连续次数超过上限即未满足。")
+                .WithCriteria("逐人统计当前布局及最近快照中连续坐在所选座位范围的次数；连续次数超过上限计入原始偏差，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Count, "连续次数", ParamValueType.Int, "2", 1, 10, 1, "次",
                     "允许的最长连续次数，填 2 表示最多连着两次。")));
 
@@ -464,7 +464,7 @@ namespace ClassSeating.Models
                 "统计最近若干份快照，控制同一对学生成为同桌的累计次数，用于长期轮换。",
                 "所有学生 · 同桌重复 上限3轮2次")
                 .AsGraded()
-                .WithCriteria("取最近若干份快照，按当前同桌逐人统计与同一人同桌的累计次数；任一同桌组合次数超过“最大重复次数”即该学生未满足，偏差按超出次数占统计轮数的比例累计。")
+                .WithCriteria("取最近若干份快照，按当前同桌逐人统计与同一人同桌的累计次数；任一同桌组合次数超过“最大重复次数”计入该学生原始偏差，偏差按超出次数占统计轮数的比例累计，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.Count, "统计轮数", ParamValueType.Int, "3", 1, 20, 1, "轮",
                     "往前统计多少份快照，默认 3 轮。"))
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.MaxRepeat, "最大重复次数", ParamValueType.Int, "2", 1, 10, 1, "次",
@@ -475,7 +475,7 @@ namespace ClassSeating.Models
                 "把当前候选布局与最近若干份快照一起计数，让每位学生坐前排与坐后排的次数大致均衡。只计算该学生实际有座位的轮数；没有历史时，当前已落座也可评价。前后排范围重叠时，同一轮在前后两处都计入。",
                 "所有学生 · 前后排次数差 ≤ 1")
                 .AsGraded()
-                .WithCriteria("对每位已落座学生，把当前候选布局与最近若干份快照逐轮计数；分母仅为其实际有座位的轮数。前排与后排范围重叠时同一轮两处都计入，次数差超过上限即未满足。")
+                .WithCriteria("对每位已落座学生，把当前候选布局与最近若干份快照逐轮计数；分母仅为其实际有座位的轮数。前排与后排范围重叠时同一轮两处都计入，次数差超过上限计入原始偏差，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.N, "前后各N排", ParamValueType.Int, "1", 1, 10, 1, "排",
                     "把最靠讲台的 N 排视为前排，最后 N 排视为后排；范围重叠时同一轮两处都计数。"))
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.MaxDiff, "次数差上限", ParamValueType.Int, "1", 0, 10, 1, "次",
@@ -488,7 +488,7 @@ namespace ClassSeating.Models
                 "按最近 N 份快照逐轮判断：该轮坐在最后 N 排的学生，本轮座位必须比该轮更靠前。每一轮都参与判定，不是只比较上一轮。",
                 "所有学生 · 最近3轮中每轮坐后1排的学生本轮均应前移")
                 .AsGraded()
-                .WithCriteria("取最近 N 份快照逐轮检查；学生在某一快照中坐在该轮最后 N 排，则其当前排号必须小于该快照中的排号。所有有效轮次都满足才达标，无历史或没有需要补偿的学生时视为满足。")
+                .WithCriteria("取最近 N 份快照逐轮检查；学生在某一快照中坐在该轮最后 N 排，则其当前排号必须小于该快照中的排号。未满足轮次计入原始偏差，最终按“最低满足度”判定是否达标；无历史或没有需要补偿的学生时视为满足。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.N, "后排排数N", ParamValueType.Int, "1", 1, 10, 1, "排",
                     "把每轮最后 N 排视为需要补偿的后排。"))
                 .Add(HistoryCountSpec()));
@@ -602,7 +602,7 @@ namespace ClassSeating.Models
                 "“视力优先坐前排”的反向写法：视力越好越靠讲台。视力差在“最小差异”以内的学生视为相当，不要求先后。",
                 "所有学生 · 视力较好坐前排")
                 .AsGraded()
-                .WithCriteria("按视力排序后逐对检查：视力差在“最小差异”以内的学生视为相当，不要求先后；其余每对中视力更好的学生必须坐在视力更差者的同排或更靠前，存在任何一对相反即未满足。")
+                .WithCriteria("按视力排序后逐对检查：视力差在“最小差异”以内的学生视为相当，不要求先后；其余每对中视力更好的学生必须坐在视力更差者的同排或更靠前，存在相反配对会计入原始偏差，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.MinGap, "最小差异", ParamValueType.Double, "0.1", 0, 2, 0.1, "",
                     "视力差小于或等于该值的学生视为“相当”，互相之间不要求前后顺序；填 0 表示任何差异都要排序。")));
 
@@ -612,7 +612,7 @@ namespace ClassSeating.Models
                 "同一张桌子的身高差不超过设定值，避免高矮悬殊影响视线或交流。",
                 "所有学生 · 同桌身高差不超过 10cm")
                 .AsGraded()
-                .WithCriteria("逐张同桌比较已入座且填写身高的同桌学生身高差；每张同桌的最大身高差不超过“最大身高差”才算达标，未填写身高者跳过；偏差为不达标同桌数占有效同桌数的比例。")
+                .WithCriteria("逐张同桌比较已入座且填写身高的同桌学生身高差；每张同桌的最大身高差不超过“最大身高差”作为原始达标线，未填写身高者跳过；偏差为不达标同桌数占有效同桌数的比例，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.N, "最大身高差", ParamValueType.Int, "10", 0, 50, 1, "cm",
                     "同桌之间允许的最大身高差，填 10 表示相差不超过 10 厘米。")));
 
@@ -621,7 +621,7 @@ namespace ClassSeating.Models
                 "让同桌之间的成绩保持一定差距，便于以强带弱、互补互助。",
                 "所有学生 · 同桌成绩互补 15分")
                 .AsGraded()
-                .WithCriteria("逐张同桌比较已填写成绩的同桌学生成绩差；每张同桌的最大与最小成绩差达到“最小成绩差”才算达标，未填写成绩者跳过；偏差为不达标同桌数占有效同桌数的比例。")
+                .WithCriteria("逐张同桌比较已填写成绩的同桌学生成绩差；每张同桌的最大与最小成绩差达到“最小成绩差”作为原始达标线，未填写成绩者跳过；偏差为不达标同桌数占有效同桌数的比例，最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.N, "最小成绩差", ParamValueType.Int, "15", 0, 100, 1, "分",
                     "同桌之间希望达到的最小成绩差，填 15 表示至少相差 15 分。")));
 
@@ -630,7 +630,7 @@ namespace ClassSeating.Models
                 "按所选座位区域检查小组干部配置。单排、单列、矩形区域、连续排段分别作为一个区域；多排列表逐排判断，多列列表逐列判断。每个区域只统计实际入座且填写小组的学生，干部数达到 N 才满足；未入座或未填写小组者跳过。",
                 "前2排 · 座位区域内小组干部配置 每个实际有成员的小组至少有 1 名班干部")
                 .AsGraded()
-                .WithCriteria("按当前座位把所选范围划分为区域：单排/单列/矩形/连续排段各一个区域，RowList 按每一行、ColumnList 按每一列分别判断。每个区域对实际有成员的小组统计其中干部数，达到 N 才算满足；没有成员的小组不参与，缺小组或未落座学生跳过。")
+                .WithCriteria("按当前座位把所选范围划分为区域：单排/单列/矩形/连续排段各一个区域，RowList 按每一行、ColumnList 按每一列分别判断。每个区域对实际有成员的小组统计其中干部数，达到 N 才原始达标；没有成员的小组不参与，缺小组或未落座学生跳过；最终按“最低满足度”判定是否达标。")
                 .Add(new RuleParamSpec(SeatingRule.ParamKeys.N, "最少干部数", ParamValueType.Int, "1", 1, 5, 1, "名",
                     "每个区域内的每个实际有成员小组至少需要的班干部人数，默认 1。")));
 
@@ -735,19 +735,27 @@ namespace ClassSeating.Models
         public static string GetCriteria(RuleTypeInfo info)
         {
             if (info == null) return "";
-            if (!string.IsNullOrEmpty(info.Criteria)) return info.Criteria;
-            return info.Category switch
+            string text;
+            if (!string.IsNullOrEmpty(info.Criteria)) text = info.Criteria;
+            else
             {
-                CatSeat => "位置类：逐人检查是否落在要求的排、列或座位范围内；所有涉及学生都满足才算满足，不做“部分满足”折算。",
-                CatPair => "关系类：把涉及的学生两两配对检查；勾选“全部满足”时任意一对不合格即未满足，否则至少一对合格才算满足。",
-                CatMulti => "多人关系：对勾选学生两两检查；勾选“全部满足”时所有比较对都要合格，否则至少一对合格才算满足。",
-                CatSort => "排序类：按属性排出理想顺序，逐对比较实际排号；存在逆序仍标记为未满足，同时展示逆序比例与加权满足程度。",
-                CatDeskmate => "同桌搭配：按同桌逐桌判定，比例参数表示希望达标的同桌比例，达到比例即满足。",
-                CatDistribution => "分布类：按排或小组统计分布指标，达到参数要求（覆盖率、平均距离、分层均匀度等）即满足。",
-                CatHistory => "历史对比：与最近若干次快照逐人比较，按“全部/任一”参数判定该学生是否达标；所有涉及学生达标才算满足。",
-                CatComposite => "组合规则：按“全部满足 / 至少一条满足 / 恰好一条满足 / 全部不满足”的结构判定，不按罚分是否接近零判断。",
-                _ => "按规则参数给出的明确条件判定：所有涉及对象都满足才算满足。",
-            };
+                text = info.Category switch
+                {
+                    CatSeat => "位置类：逐人检查是否落在要求的排、列或座位范围内；所有涉及学生都满足才算满足，不做“部分满足”折算。",
+                    CatPair => "关系类：把涉及的学生两两配对检查；勾选“全部满足”时任意一对不合格即未满足，否则至少一对合格才算满足。",
+                    CatMulti => "多人关系：对勾选学生两两检查；勾选“全部满足”时所有比较对都要合格，否则至少一对合格作为原始达标线；最终按“最低满足度”判定是否达标。",
+                    CatSort => "排序类：按属性排出理想顺序，逐对比较实际排号；存在逆序时计入逆序比例与加权满足程度，最终按“最低满足度”判定是否达标。",
+                    CatDeskmate => "同桌搭配：按同桌逐桌判定，比例参数表示希望达标的同桌比例，达到比例作为原始达标线，最终按“最低满足度”判定是否达标。",
+                    CatDistribution => "分布类：按排或小组统计分布指标，达到参数要求（覆盖率、平均距离、分层均匀度等）作为原始达标线，最终按“最低满足度”判定是否达标。",
+                    CatHistory => "历史对比：与最近若干次快照逐人比较，按“全部/任一”参数判定该学生是否达标；所有涉及学生达标才算满足。",
+                    CatComposite => "组合规则：按“全部满足 / 至少一条满足 / 恰好一条满足 / 全部不满足”的结构判定，不按罚分是否接近零判断。",
+                    _ => "按规则参数给出的明确条件判定：所有涉及对象都满足才算满足。",
+                };
+            }
+            // 宽泛规则的达标线统一由“最低满足度”决定；若后续新增宽泛类型漏写说明，这里兜底补齐口径。
+            if (info.Graded && text.IndexOf("最低满足度", StringComparison.Ordinal) < 0)
+                text += " 最终按“最低满足度”判定是否达标。";
+            return text;
         }
 
         /// <summary>

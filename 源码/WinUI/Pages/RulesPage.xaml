@@ -41,6 +41,8 @@
                     <StackPanel Spacing="6">
                         <Grid>
                             <TextBox x:Name="TxtRuleSearch" PlaceholderText="搜索规则名称 / 说明 / 类型…"
+                                     AutomationProperties.Name="搜索规则"
+                                     ToolTipService.ToolTip="按规则名称、说明、类型或判定条件搜索"
                                      TextChanged="RuleSearch_TextChanged" />
                             <Button x:Name="BtnClearRuleSearch" Content="✕" Width="28" Height="28" Padding="0"
                                     FontSize="11" Style="{StaticResource QuietButtonStyle}"
@@ -73,7 +75,10 @@
                             <TextBlock x:Name="LblRuleFilterSummary" Style="{StaticResource QuietTextStyle}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             <Button x:Name="BtnClearRuleFilters" Grid.Column="1" Content="清除筛选"
-                                    Style="{StaticResource QuietButtonStyle}" Click="BtnClearRuleFilters_Click" />
+                                    Style="{StaticResource QuietButtonStyle}"
+                                    AutomationProperties.Name="清除规则筛选"
+                                    ToolTipService.ToolTip="清空搜索词与筛选条件，显示全部规则"
+                                    Click="BtnClearRuleFilters_Click" />
                         </Grid>
                     </StackPanel>
 
@@ -103,15 +108,20 @@
 
                     <!-- 列表操作：图标按钮保持单行，避免 960 宽窗口下按钮被裁切 -->
                     <StackPanel Orientation="Horizontal" Spacing="6">
-                        <Button Content="新增规则" Style="{StaticResource AccentButtonStyle}" Click="BtnNewRule_Click" />
-                        <Button Content="新建规则组" ToolTipService.ToolTip="规则组再组合成规则链"
+                        <Button x:Name="BtnNewRule" Content="新增规则" Style="{StaticResource AccentButtonStyle}"
+                                AutomationProperties.Name="新增规则"
+                                ToolTipService.ToolTip="新建一条规则，填写后点击“保存规则”才会生效"
+                                Click="BtnNewRule_Click" />
+                        <Button Content="新建规则组"
+                                AutomationProperties.Name="新建规则组"
+                                ToolTipService.ToolTip="新建规则组：把多条规则按“且 / 或 / 异或 / 非”组合成规则链"
                                 Click="BtnNewGroup_Click" />
-                        <Button Width="34" Height="32" Padding="0" Click="BtnDuplicateRule_Click"
+                        <Button x:Name="BtnDuplicateRule" Width="34" Height="32" Padding="0" Click="BtnDuplicateRule_Click"
                                 AutomationProperties.Name="复制当前规则"
-                                ToolTipService.ToolTip="复制当前规则">
+                                ToolTipService.ToolTip="复制当前规则（规则组会连同子规则一起复制）">
                             <FontIcon Glyph="&#xE8C8;" FontSize="14" />
                         </Button>
-                        <Button Width="34" Height="32" Padding="0" Style="{StaticResource DangerButtonStyle}"
+                        <Button x:Name="BtnDeleteRule" Width="34" Height="32" Padding="0" Style="{StaticResource DangerButtonStyle}"
                                 Click="BtnDeleteRule_Click"
                                 AutomationProperties.Name="删除当前规则"
                                 ToolTipService.ToolTip="删除当前规则（可撤销）">
@@ -119,11 +129,11 @@
                         </Button>
                         <Button Width="34" Height="32" Padding="0"
                                 AutomationProperties.Name="更多规则操作"
-                                ToolTipService.ToolTip="更多操作">
+                                ToolTipService.ToolTip="更多操作：跨班复制/粘贴规则与应用预设">
                             <Button.Flyout>
                                 <MenuFlyout Opening="MoreRulesMenu_Opening">
-                                    <MenuFlyoutItem Text="复制规则（含子规则）" Click="MenuCopyRules_Click" />
-                                    <MenuFlyoutItem Text="粘贴规则" Click="MenuPasteRules_Click" />
+                                    <MenuFlyoutItem x:Name="MenuCopyRules" Text="复制规则（含子规则）" Click="MenuCopyRules_Click" />
+                                    <MenuFlyoutItem x:Name="MenuPasteRules" Text="粘贴规则" Click="MenuPasteRules_Click" />
                                     <MenuFlyoutSeparator />
                                     <MenuFlyoutSubItem x:Name="MenuPresets" Text="应用预设" />
                                 </MenuFlyout>
@@ -133,16 +143,17 @@
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" Spacing="6">
-                        <Button Width="34" Height="32" Padding="0" Click="BtnMoveUp_Click"
+                        <Button x:Name="BtnMoveUp" Width="34" Height="32" Padding="0" Click="BtnMoveUp_Click"
                                 AutomationProperties.Name="上移规则" ToolTipService.ToolTip="上移">
                             <FontIcon Glyph="&#xE70E;" FontSize="14" />
                         </Button>
-                        <Button Width="34" Height="32" Padding="0" Click="BtnMoveDown_Click"
+                        <Button x:Name="BtnMoveDown" Width="34" Height="32" Padding="0" Click="BtnMoveDown_Click"
                                 AutomationProperties.Name="下移规则" ToolTipService.ToolTip="下移">
                             <FontIcon Glyph="&#xE70D;" FontSize="14" />
                         </Button>
-                        <Button Content="设为独立生效" Click="BtnMakeStandalone_Click"
-                                ToolTipService.ToolTip="把当前子规则移出规则组，单独生效" />
+                        <Button x:Name="BtnMakeStandalone" Content="设为独立生效" Click="BtnMakeStandalone_Click"
+                                AutomationProperties.Name="设为独立生效"
+                                ToolTipService.ToolTip="把当前规则移出所属规则组，单独生效" />
                     </StackPanel>
 
                     <TextBlock x:Name="LblRulesHint" Style="{StaticResource QuietTextStyle}"
@@ -184,9 +195,11 @@
                                         <ColumnDefinition Width="0.6*" />
                                     </Grid.ColumnDefinitions>
                                     <ComboBox x:Name="CboRuleCategory" Header="分类"
-                                              HorizontalAlignment="Stretch" />
+                                              HorizontalAlignment="Stretch"
+                                              ToolTipService.ToolTip="先按分类缩小动作范围；“全部分类”显示所有规范动作" />
                                     <ComboBox x:Name="CboRuleType" Grid.Column="1" Header="动作（正向描述）"
                                               HorizontalAlignment="Stretch"
+                                              ToolTipService.ToolTip="只列出规范动作；正向/禁止由下方“方向”控制，保存时自动规范化"
                                               SelectionChanged="CboRuleType_SelectionChanged" />
                                 </Grid>
                                 <TextBlock x:Name="LblTypeHelp" Style="{StaticResource ParagraphHintStyle}" />
@@ -210,14 +223,17 @@
                                         </Grid.ColumnDefinitions>
                                         <ComboBox x:Name="CboSelector" Header="作用对象"
                                                   HorizontalAlignment="Stretch"
+                                                  ToolTipService.ToolTip="决定这条规则作用于哪些学生；两人关系规则默认手动指定学生"
                                                   SelectionChanged="CboSelector_SelectionChanged" />
                                     </Grid>
                                     <StackPanel x:Name="SelectorValueHost" Spacing="6" />
                                     <StackPanel x:Name="PolarityHost" Orientation="Horizontal" Spacing="14">
                                         <TextBlock Text="方向" Style="{StaticResource CaptionTextStyle}"
                                                    VerticalAlignment="Center" />
-                                        <RadioButton x:Name="RdoPositive" Content="必须满足" GroupName="Polarity" />
-                                        <RadioButton x:Name="RdoNegative" Content="禁止出现" GroupName="Polarity" />
+                                        <RadioButton x:Name="RdoPositive" Content="必须满足" GroupName="Polarity"
+                                                     ToolTipService.ToolTip="条件成立才视为满足" />
+                                        <RadioButton x:Name="RdoNegative" Content="禁止出现" GroupName="Polarity"
+                                                     ToolTipService.ToolTip="条件不得成立才视为满足（正向动作 + 禁止出现）" />
                                         <TextBlock x:Name="LblPolarityHint" Style="{StaticResource QuietTextStyle}"
                                                    VerticalAlignment="Center" />
                                     </StackPanel>
@@ -233,10 +249,14 @@
                                         </Grid.ColumnDefinitions>
                                         <ComboBox x:Name="CboSeatRangeType" Header="座位范围类型"
                                                   HorizontalAlignment="Stretch"
+                                                  ToolTipService.ToolTip="选择座位范围的计算方式，切换后下方格式说明会同步更新"
                                                   SelectionChanged="CboSeatRangeType_SelectionChanged" />
-                                        <TextBox x:Name="TxtSeatRangeValue" Grid.Column="1" Header="范围值" />
+                                        <TextBox x:Name="TxtSeatRangeValue" Grid.Column="1" Header="范围值"
+                                                 ToolTipService.ToolTip="按下方说明填写；保存前会校验格式与教室边界" />
                                         <Button x:Name="BtnPickSeats" Grid.Column="2" Content="从座位图选择…"
-                                                VerticalAlignment="Bottom" Click="BtnPickSeats_Click" />
+                                                VerticalAlignment="Bottom"
+                                                ToolTipService.ToolTip="打开座位图，点选座位/排/列自动生成范围值"
+                                                Click="BtnPickSeats_Click" />
                                     </Grid>
                                     <TextBlock x:Name="LblSeatRangeHint" Style="{StaticResource ParagraphHintStyle}" />
                                 </StackPanel>
@@ -296,8 +316,10 @@
                                               HorizontalAlignment="Stretch"
                                               ToolTipService.ToolTip="优先级越高越先被满足；不再单独设置强度。" />
                                     <ComboBox x:Name="CboUsage" Grid.Column="1" Header="参与方式"
-                                              HorizontalAlignment="Stretch" />
-                                    <TextBox x:Name="TxtName" Grid.Column="2" Header="名称（可选）" />
+                                              HorizontalAlignment="Stretch"
+                                              ToolTipService.ToolTip="独立生效：作为顶层规则参与评价；仅作为子规则：只随所属规则组生效" />
+                                    <TextBox x:Name="TxtName" Grid.Column="2" Header="名称（可选）"
+                                             ToolTipService.ToolTip="留空时自动使用动作名称；仅用于辨识和搜索，不影响判定" />
                                 </Grid>
                                 <StackPanel Orientation="Horizontal" Spacing="10">
                                     <TextBlock x:Name="LblGroupPath" Style="{StaticResource QuietTextStyle}"
@@ -305,7 +327,8 @@
                                     <Button x:Name="BtnGoParent" Content="打开所属规则组" Visibility="Collapsed"
                                             Click="BtnGoParent_Click" />
                                 </StackPanel>
-                                <TextBox x:Name="TxtDescription" Header="说明（可选）" TextWrapping="Wrap" />
+                                <TextBox x:Name="TxtDescription" Header="说明（可选）" TextWrapping="Wrap"
+                                         ToolTipService.ToolTip="仅用于备注和搜索，不参与排座评分" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -313,8 +336,13 @@
 
                 <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
                     <Button x:Name="BtnApply" Content="保存规则" Style="{StaticResource AccentButtonStyle}"
+                            AutomationProperties.Name="保存规则"
+                            ToolTipService.ToolTip="校验参数、作用对象与座位范围后保存；保存后立即参与排座评价"
                             Click="BtnApply_Click" />
-                    <Button x:Name="BtnCancelEdit" Content="取消编辑" Click="BtnCancelEdit_Click" />
+                    <Button x:Name="BtnCancelEdit" Content="取消编辑"
+                            AutomationProperties.Name="取消编辑"
+                            ToolTipService.ToolTip="放弃当前未保存的修改并回到新增规则"
+                            Click="BtnCancelEdit_Click" />
                     <TextBlock Text="保存后立即参与排座评价。" FontSize="11" Opacity="0.6"
                                VerticalAlignment="Center" />
                 </StackPanel>

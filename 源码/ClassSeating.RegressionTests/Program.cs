@@ -179,6 +179,7 @@ internal static class Program
             Test("组合罚分使用根优先级", CompositePenaltyUsesRootPriority),
             Test("组合子规则缺字段统计", CompositeChildMissingFieldStats),
             Test("规则语义签名忽略噪声", SemanticSignatureIgnoresNoise),
+            Test("自定义条件语义签名规范化", CustomConditionSignatureNormalizes),
             Test("非有限规则参数回退", NonFiniteRuleParametersFallBack),
             Test("布局元数据变化使缓存失效", LayoutMetadataInvalidatesCache),
             Test("违规座位覆盖组合与历史规则", OffenderSeatsCoverCompositeAndHistory),
@@ -2345,6 +2346,14 @@ internal static class Program
         string expectedRegexError = "正则表达式无效（Name ~ (）：请检查方括号、圆括号、转义符或量词写法。";
         Assert(regexError == expectedRegexError,
             "无效正则提示应友好且不暴露 .NET 原始异常文本：" + regexError);
+        Assert(!StudentCondition.TryParse("Grade >= 高", out _, out string numericError)
+            && numericError.Contains("有限数字"),
+            "数值属性比较值非数字应被拒绝并给出明确原因：" + numericError);
+        Assert(!StudentCondition.TryParse("成绩 >= NaN", out _, out _)
+            && !StudentCondition.TryParse("身高 > Infinity", out _, out _),
+            "数值属性比较值非有限数应被拒绝");
+        Assert(StudentCondition.TryParse("Grade ~ ^9", out _, out _),
+            "数值属性的正则模式比较应保持允许");
     }
 
     private static void RuleFoldersAndExclusions()
@@ -3177,6 +3186,21 @@ internal static class Program
         RuleTypeInfo repeatLimit = RuleCatalog.Get(RuleType.DeskmateRepeatLimit);
         Assert(repeatLimit.Criteria.Contains("最大重复次数") && !repeatLimit.Criteria.Contains("全部/任一"),
             "同桌重复次数上限的判定口径被错误套用全部/任一口径");
+
+        foreach (RuleTypeInfo info in RuleCatalog.All)
+        {
+            if (info.Graded)
+                Assert(RuleCatalog.GetCriteria(info).Contains("最低满足度"),
+                    "宽泛规则判定口径未说明最低满足度：" + info.Type);
+        }
+        foreach (RuleTypeInfo info in RuleCatalog.ByCategory(null))
+        {
+            Assert(!info.Help.Contains("选“反向”") && !info.Help.Contains("选择“反向”"),
+                "可见规则说明仍使用已废弃的“反向”措辞：" + info.Type);
+            if (!info.Graded)
+                Assert(!RuleCatalog.GetCriteria(info).Contains("最低满足度"),
+                    "精确规则判定口径不应说明最低满足度容差：" + info.Type);
+        }
     }
 
     private static void MandatoryHardFixedRules()
@@ -6451,6 +6475,95 @@ internal static class Program
             "矩形区域全角/行列倒序未规范化进签名");
         Assert(RangeSig(SeatRangeType.OddRows, "任意文本") == RangeSig(SeatRangeType.OddRows, ""),
             "奇偶范围忽略取值但签名仍受文本影响");
+    }
+
+    /// <summary>
+    /// 自定义条件按解析后的属性别名、空白、且/或结构与数值/性别/班干部字面量规范化进语义签名；
+    /// 正则大小写保持敏感，停用或仅作为子规则的规则不触发重复判定。
+    /// </summary>
+    private static void CustomConditionSignatureNormalizes()
+    {
+        SeatingRule Make(string condition, bool enabled = true, RuleUsage usage = RuleUsage.Standalone)
+        {
+            return new SeatingRule(RuleType.Custom, "自定义条件")
+            {
+                StudentSelector = StudentSelectorType.ByCustom,
+                StudentSelectorValue = condition,
+                SeatRange = SeatRangeType.FrontRows,
+                SeatRangeValue = "2",
+                IsEnabled = enabled,
+                Usage = usage
+            };
+        }
+
+        SeatingRule spaced = Make("Grade >= 80 && Group ~ ^第[一二三]组$");
+        SeatingRule compact = Make(" 成绩>=80;组别~^第[一二三]组$ ");
+        Assert(spaced.GetSemanticSignature() == compact.GetSemanticSignature(),
+            "自定义条件的空白/属性别名/且连接符未规范化进语义签名");
+        Assert(Make("Grade >= 80").GetSemanticSignature() == Make("Grade>=80.0").GetSemanticSignature(),
+            "自定义条件数值字面量形式未规范化进语义签名");
+        Assert(Make("Gender = 男").GetSemanticSignature() == Make("性别=Male").GetSemanticSignature(),
+            "自定义条件性别别名未规范化进语义签名");
+        Assert(Make("IsLeader = 是").GetSemanticSignature() == Make("班干部=true").GetSemanticSignature(),
+            "自定义条件班干部布尔别名未规范化进语义签名");
+        Assert(Make("Group ~ ^A$").GetSemanticSignature() != Make("Group ~ ^a$").GetSemanticSignature(),
+            "自定义条件正则取值区分大小写，不应被合并");
+        Assert(Make("IsLeader > 是").GetSemanticSignature() != Make("IsLeader > true").GetSemanticSignature(),
+            "字符串比较操作不应套用布尔字面量别名");
+        Assert(Make("Grade>=80;Grade>=80").GetSemanticSignature() == Make("Grade>=80").GetSemanticSignature(),
+            "自定义条件重复且项应规范化进语义签名");
+        Assert(Make("Grade>=80 || Name=乙").GetSemanticSignature()
+            == Make("Name=乙 || Grade>=80").GetSemanticSignature(),
+            "自定义条件或项顺序不应改变语义签名");
+        Assert(Make("Name ~ (").GetSemanticSignature() == Make(" Name ~ ( ").GetSemanticSignature()
+            && Make("Name ~ (").GetSemanticSignature() != Make("Grade >= 80").GetSemanticSignature(),
+            "无效自定义条件签名应稳定且不与合法条件混淆");
+
+        var room = new Classroom(1, 2);
+        var a = Student("a", "甲");
+        a.Grade = 90;
+        a.Group = "第一组";
+        var b = Student("b", "乙");
+        b.Grade = 70;
+        b.Group = "第二组";
+        List<Student> students = [a, b];
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+
+        List<string> duplicateMessages = new RuleEngine(room, students,
+            [Make("Grade >= 80 && Group ~ ^第[一二三]组$"), Make("成绩>=80;组别~^第[一二三]组$")])
+            .CollectPreflightMessages();
+        Assert(duplicateMessages.Any(message => message.Contains("判定条件完全相同")),
+            "预检未识别语义相同的自定义条件规则：" + string.Join(" | ", duplicateMessages));
+
+        SeatingRule disabled = Make("成绩>=80;组别~^第[一二三]组$", enabled: false);
+        List<string> disabledMessages = new RuleEngine(room, students, [spaced, disabled])
+            .CollectPreflightMessages();
+        Assert(!disabledMessages.Any(message => message.Contains("判定条件完全相同")),
+            "停用规则不应触发重复规则预检：" + string.Join(" | ", disabledMessages));
+
+        SeatingRule child = Make("成绩>=80;组别~^第[一二三]组$", usage: RuleUsage.SubRuleOnly);
+        child.Id = "custom-child";
+        var group = new SeatingRule(RuleType.CompositeAnd, "规则组")
+        {
+            Id = "custom-group",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [child.Id]
+        };
+        List<string> childMessages = new RuleEngine(room, students, [spaced, child, group])
+            .CollectPreflightMessages();
+        Assert(!childMessages.Any(message => message.Contains("判定条件完全相同")),
+            "仅作为子规则的自定义条件不应被当作顶层重复规则：" + string.Join(" | ", childMessages));
+
+        var cls = new ClassGroup { Name = "条件重复" };
+        cls.Classroom = room;
+        cls.Students.AddRange(students);
+        cls.Rules.Add(Make("Grade >= 80 && Group ~ ^第[一二三]组$"));
+        cls.Rules.Add(Make("成绩>=80;组别~^第[一二三]组$"));
+        List<string> diagnosis = SeatingDiagnosis.Build(new SeatingResult { IsSuccess = true }, cls, false);
+        Assert(diagnosis.Any(message => message.Contains("判定条件完全相同")),
+            "诊断未识别语义相同的自定义条件规则：" + string.Join(" | ", diagnosis));
     }
 
     private static void NonFiniteRuleParametersFallBack()

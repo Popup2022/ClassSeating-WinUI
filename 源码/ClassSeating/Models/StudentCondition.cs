@@ -65,6 +65,72 @@ namespace ClassSeating.Models
             return true;
         }
 
+        /// <summary>
+        /// 语义规范化后的条件签名（供语义签名/判重）：属性别名、大小写无关的键名、运算符两侧空白、
+        /// “; / &amp;&amp;”与“||”结构、可交换的且/或顺序、重复项，以及数值/性别/班干部字面量别名均归一；
+        /// 正则取值保持原样（匹配区分大小写），无法解析的条件不调用本方法。
+        /// </summary>
+        public string GetCanonicalSignature()
+        {
+            List<string> groupSignatures = [];
+            foreach (List<Term> group in _orGroups)
+            {
+                List<string> termSignatures = [];
+                HashSet<string> seenTerms = new(StringComparer.Ordinal);
+                foreach (Term term in group)
+                {
+                    string termSignature = CanonicalTermSignature(term);
+                    if (seenTerms.Add(termSignature)) termSignatures.Add(termSignature);
+                }
+                termSignatures.Sort(StringComparer.Ordinal);
+                string groupSignature = string.Join("\u001f", termSignatures);
+                if (!groupSignatures.Contains(groupSignature)) groupSignatures.Add(groupSignature);
+            }
+            groupSignatures.Sort(StringComparer.Ordinal);
+            return string.Join("\u001d", groupSignatures);
+        }
+
+        private static string CanonicalTermSignature(Term term)
+        {
+            string key = term.Key ?? "";
+            string op = term.Operator ?? "";
+            string value = term.Value ?? "";
+            bool regex = op == "~" || op == "!~";
+            if (!regex)
+            {
+                if (key == "grade" || key == "height" || key == "vision")
+                {
+                    if (term.HasNumber)
+                    {
+                        double number = term.NumberValue == 0 ? 0 : term.NumberValue;
+                        value = number.ToString("R", CultureInfo.InvariantCulture);
+                    }
+                }
+                else if (key == "gender" && (op == "=" || op == "!="))
+                {
+                    string canonicalGender = CanonicalGenderValue(value);
+                    if (canonicalGender != null) value = canonicalGender;
+                }
+                else if (key == "isleader" && (op == "=" || op == "!="))
+                {
+                    if (TryParseBool(value, out bool leader)) value = leader ? "true" : "false";
+                }
+            }
+            return key + "\u001e" + op + "\u001e" + value;
+        }
+
+        private static string CanonicalGenderValue(string value)
+        {
+            string v = (value ?? "").Trim();
+            if (v == "男" || v == "男生" || string.Equals(v, "Male", StringComparison.OrdinalIgnoreCase))
+                return "male";
+            if (v == "女" || v == "女生" || string.Equals(v, "Female", StringComparison.OrdinalIgnoreCase))
+                return "female";
+            if (v == "其他" || string.Equals(v, "Other", StringComparison.OrdinalIgnoreCase))
+                return "other";
+            return null;
+        }
+
         private static bool TryParseTerm(string text, out Term term, out string error)
         {
             term = null;
@@ -104,10 +170,17 @@ namespace ClassSeating.Models
                 Operator = op,
                 Value = value
             };
-            if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double num))
+            if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double num)
+                && double.IsFinite(num))
             {
                 t.NumberValue = num;
                 t.HasNumber = true;
+            }
+            bool numericKey = t.Key == "grade" || t.Key == "height" || t.Key == "vision";
+            if (numericKey && op != "~" && op != "!~" && !t.HasNumber)
+            {
+                error = "数值属性“" + key + "”的比较值必须是有限数字：" + value;
+                return false;
             }
             if (op == "~" || op == "!~")
             {

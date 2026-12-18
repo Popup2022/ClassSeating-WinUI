@@ -515,8 +515,12 @@ namespace ClassSeating.WinUI.Pages
         {
             if (!_initialized || _suppress) return;
             _typeSelectionChanged = true;
-            // 切换动作类型后旧规则的座位范围不再适用，避免带入下一条规则。
+            // 切换动作类型后旧规则的座位范围不再适用，类型与取值一起回到安全默认，避免带入下一条规则。
+            bool wasSuppress = _suppress;
+            _suppress = true;
+            CboSeatRangeType.SelectedIndex = (int)SeatRangeType.FrontRows;
             TxtSeatRangeValue.Text = "";
+            _suppress = wasSuppress;
             RebuildForCurrentType(null);
         }
 
@@ -588,7 +592,41 @@ namespace ClassSeating.WinUI.Pages
             finally
             {
                 _suppress = suppress;
+                UpdateRuleActionButtons();
             }
+        }
+
+        /// <summary>
+        /// 根据当前选中的规则更新列表工具栏按钮的可用状态与悬停说明，
+        /// 避免未选中/已到边界/已独立生效时按钮仍可点击却无反应。
+        /// </summary>
+        private void UpdateRuleActionButtons()
+        {
+            SeatingRule rule = GetSelectedRule();
+            ClassGroup group = _state.Class;
+            int index = IndexOfRule(rule);
+            int count = group?.Rules == null ? 0 : group.Rules.Count;
+            bool hasRule = rule != null && group != null;
+            BtnDuplicateRule.IsEnabled = hasRule;
+            BtnDeleteRule.IsEnabled = hasRule;
+            BtnMoveUp.IsEnabled = hasRule && index > 0;
+            BtnMoveDown.IsEnabled = hasRule && index >= 0 && index < count - 1;
+            bool alreadyStandalone = hasRule && UndoChangeGuard.RuleAlreadyStandalone(group, rule);
+            BtnMakeStandalone.IsEnabled = hasRule && !alreadyStandalone;
+
+            ToolTipService.SetToolTip(BtnDuplicateRule,
+                hasRule ? "复制当前规则（规则组会连同子规则一起复制）" : "请先选择一条规则");
+            ToolTipService.SetToolTip(BtnDeleteRule,
+                hasRule ? "删除当前规则（可撤销）" : "请先选择一条规则");
+            ToolTipService.SetToolTip(BtnMoveUp,
+                !hasRule ? "请先选择一条规则"
+                : index <= 0 ? "已在规则列表最上方" : "上移（与上一条规则交换顺序）");
+            ToolTipService.SetToolTip(BtnMoveDown,
+                !hasRule ? "请先选择一条规则"
+                : index >= count - 1 ? "已在规则列表最下方" : "下移（与下一条规则交换顺序）");
+            ToolTipService.SetToolTip(BtnMakeStandalone,
+                !hasRule ? "请先选择一条规则"
+                : alreadyStandalone ? "当前规则已独立生效" : "把当前规则移出所属规则组，单独生效");
         }
 
         /// <summary>按当前座位评估一次，给列表中的规则提供未满足提示。</summary>
@@ -972,14 +1010,23 @@ namespace ClassSeating.WinUI.Pages
             if (_suppress) return;
             ClassGroup group = _state.Class;
             SeatingRule rule = GetSelectedRule();
-            if (rule == null || group == null) return;
-            if (_editing != null && _editing.Id == rule.Id) return;
+            if (rule == null || group == null)
+            {
+                UpdateRuleActionButtons();
+                return;
+            }
+            if (_editing != null && _editing.Id == rule.Id)
+            {
+                UpdateRuleActionButtons();
+                return;
+            }
             if (!await ConfirmDiscardEditorAsync())
             {
                 if (!ReferenceEquals(_state.Class, group)) return;
                 _suppress = true;
                 ListRules.SelectedIndex = _editing == null ? -1 : IndexOfFlat(_editing.Id);
                 _suppress = false;
+                UpdateRuleActionButtons();
                 return;
             }
             if (!ReferenceEquals(_state.Class, group))
@@ -1367,6 +1414,7 @@ namespace ClassSeating.WinUI.Pages
             _suppress = true;
             ListRules.SelectedIndex = index;
             _suppress = false;
+            UpdateRuleActionButtons();
         }
 
         #endregion
@@ -1388,7 +1436,7 @@ namespace ClassSeating.WinUI.Pages
             TxtDescription.Text = "";
             RdoPositive.IsChecked = true;
             CboSelector.SelectedIndex = 0;
-            CboSeatRangeType.SelectedIndex = 0;
+            CboSeatRangeType.SelectedIndex = (int)SeatRangeType.FrontRows;
             TxtSeatRangeValue.Text = "";
             // 重建过程会程序化地修改控件（选中项、默认值等），必须仍在抑制范围内，
             // 否则会把“打开新增表单”误判成用户编辑，随后弹出“放弃修改”。
@@ -1397,6 +1445,7 @@ namespace ClassSeating.WinUI.Pages
 
             UpdateHierarchyInfo();
             ResetEditorDirty();
+            UpdateRuleActionButtons();
         }
 
         /// <summary>新增规则时沿用当前分类，避免每次都跳回默认分类。</summary>
@@ -1455,6 +1504,7 @@ namespace ClassSeating.WinUI.Pages
 
             UpdateHierarchyInfo();
             ResetEditorDirty();
+            UpdateRuleActionButtons();
         }
 
         private void RebuildForCurrentType(SeatingRule seed)
@@ -2859,6 +2909,8 @@ namespace ClassSeating.WinUI.Pages
             if (rules == null || candidate == null || candidate.IsComposite
                 || RuleTree.IsCompositeType(candidate.RuleType) || candidate.TypeUnknown)
                 return null;
+            // 与预检/诊断同一口径：只有启用并独立生效的规则才会重复统计，停用或“仅作为子规则”的草稿不提示重复。
+            if (!candidate.IsEnabled || candidate.Usage == RuleUsage.SubRuleOnly) return null;
             if (IsCustomNoteRule(candidate)) return null;
             string signature = candidate.GetSemanticSignature();
             foreach (SeatingRule existing in rules)
@@ -3483,6 +3535,7 @@ namespace ClassSeating.WinUI.Pages
         private void MoreRulesMenu_Opening(object sender, object e)
         {
             FillPresetMenu(MenuPresets);
+            MenuCopyRules.IsEnabled = GetSelectedRule() != null;
         }
 
         private void FillPresetMenu(MenuFlyoutSubItem menu)
@@ -3858,6 +3911,8 @@ namespace ClassSeating.WinUI.Pages
         private void ShowRuleContextMenu(ListViewItem item, SeatingRule rule, Windows.Foundation.Point position)
         {
             MenuFlyout flyout = new();
+            int ruleIndex = IndexOfRule(rule);
+            int ruleCount = _state.Class?.Rules?.Count ?? 0;
 
             MenuFlyoutItem edit = new() { Text = "编辑此规则" };
             edit.Click += (_, _) => { EditSelected(); };
@@ -3901,11 +3956,15 @@ namespace ClassSeating.WinUI.Pages
             FillPresetMenu(presets);
             flyout.Items.Add(presets);
 
-            MenuFlyoutItem moveUp = new() { Text = "上移" };
+            MenuFlyoutItem moveUp = new() { Text = "上移", IsEnabled = ruleIndex > 0 };
             moveUp.Click += (_, _) => { BtnMoveUp_Click(null, null); };
             flyout.Items.Add(moveUp);
 
-            MenuFlyoutItem moveDown = new() { Text = "下移" };
+            MenuFlyoutItem moveDown = new()
+            {
+                Text = "下移",
+                IsEnabled = ruleIndex >= 0 && ruleIndex < ruleCount - 1
+            };
             moveDown.Click += (_, _) => { BtnMoveDown_Click(null, null); };
             flyout.Items.Add(moveDown);
 

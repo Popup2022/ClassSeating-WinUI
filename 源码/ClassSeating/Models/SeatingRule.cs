@@ -493,7 +493,13 @@ namespace ClassSeating.Models
                         return RuleInput.NormalizeRangeSyntax(raw);
                     }
                 case StudentSelectorType.ByCustom:
-                    return (raw ?? "").Trim();
+                    {
+                        string rawText = (raw ?? "").Trim();
+                        if (rawText.Length == 0) return "";
+                        if (StudentCondition.TryParse(rawText, out StudentCondition condition, out _))
+                            return condition.GetCanonicalSignature();
+                        return rawText;
+                    }
                 case StudentSelectorType.ByArea:
                     {
                         string value = RuleInput.NormalizeRangeSyntax(raw).Replace(" ", "");
