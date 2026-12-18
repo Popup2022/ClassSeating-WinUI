@@ -279,6 +279,7 @@ internal static class Program
             Test("零人班求解清理残留座位引用", ZeroStudentSolveClearsResidualSeatReferences),
             Test("Hard层严格优先不受偏差容差抵消", HardPriorityCannotYieldToSoftTolerance),
             Test("规则无效原因与引擎口径一致", InvalidRuleReasonsMatchEngine),
+            Test("三桌全排列补刀逐层不劣化且遵守硬允许域", PolishTriplePermutationImprovesAndRespectsHardDomain),
             Test("班级库定位状态机保留待定位请求", LibraryFocusPolicyStateMachine),
             Test("学生列表虚拟化行模型投影", StudentRowProjectionBuildsVirtualizedModels),
             Test("快照预览历史排除自身与更新快照", SnapshotPreviewHistoryExcludesSelfAndNewer),
@@ -1557,6 +1558,102 @@ internal static class Program
                 cells.Add(r + ":" + c + "=" + (room.Seats[r, c].Student == null
                     ? "" : room.Seats[r, c].Student.Id));
         return string.Join(";", cells);
+    }
+
+    private static void PolishTriplePermutationImprovesAndRespectsHardDomain()
+    {
+        (string Layout, int BadDesks) Run()
+        {
+            var room = new Classroom(1, 6) { StudentsPerDesk = 2, HasDeskmates = true };
+            room.ResetDeskmateGroupsToDefault(2);
+            int[] grades = [31, 30, 13, 45, 20, 14];
+            List<Student> students = [];
+            for (int i = 0; i < grades.Length; i++)
+            {
+                Student s = Student("p" + i, "学生" + i);
+                s.Grade = grades[i];
+                s.Height = 150 + i * 3;
+                s.Vision = 4.5;
+                students.Add(s);
+            }
+            var gradeRule = new SeatingRule(RuleType.DeskmateGradeBalance, "同桌成绩互补")
+            {
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Low
+            };
+            gradeRule.SetParam(SeatingRule.ParamKeys.N, "18");
+            var hardRule = new SeatingRule(RuleType.MustInSeatRange, "甲限制最左列")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["p0"],
+                SeatRange = SeatRangeType.LeftColumns,
+                SeatRangeValue = "1",
+                Priority = RulePriority.Hard
+            };
+            hardRule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+            var solver = new SeatingSolver(room, students, [gradeRule, hardRule]);
+            MethodInfo init = typeof(SeatingSolver).GetMethod("TryInitializeHardFeasible",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(init != null, "找不到硬允许域初始化入口");
+            object[] initArgs = [null, CancellationToken.None];
+            Assert(init.Invoke(solver, initArgs) is bool ok && ok,
+                "硬允许域初始化失败：" + initArgs[0]);
+            for (int c = 0; c < grades.Length; c++) room.Seats[0, c].Student = students[c];
+
+            var engine = (RuleEngine)GetSolverField(solver, "_ruleEngine");
+            double[] curPenalties = (double[])GetSolverField(solver, "_curPenalties");
+            int[] curViolations = (int[])GetSolverField(solver, "_curViolations");
+            double[] curSums = (double[])GetSolverField(solver, "_curDeviationSums");
+            double[] curWorst = (double[])GetSolverField(solver, "_curWorstDeviations");
+            engine.InvalidateCache();
+            engine.VerifyIncremental = true;
+            engine.FastEvaluateByPriority(curPenalties, curViolations, curSums, curWorst);
+            Assert(curViolations[RuleEngine.PriorityLevelCount - 1] == 1,
+                "构造布局应只有同桌成绩互补未满足，实际=" + curViolations[3]);
+            Assert(curSums[RuleEngine.PriorityLevelCount - 1] > 0.5,
+                "构造布局的低层偏差和应高于 0.5");
+            Array.Copy(curPenalties, (double[])GetSolverField(solver, "_bestPenalties"), RuleEngine.PriorityLevelCount);
+            Array.Copy(curViolations, (int[])GetSolverField(solver, "_bestViolations"), RuleEngine.PriorityLevelCount);
+            Array.Copy(curSums, (double[])GetSolverField(solver, "_bestDeviationSums"), RuleEngine.PriorityLevelCount);
+            Array.Copy(curWorst, (double[])GetSolverField(solver, "_bestWorstDeviations"), RuleEngine.PriorityLevelCount);
+
+            var movable = (List<Seat>)InvokeSolver(solver, "CollectMovableSeats");
+            StudentSeatPair[] best = (StudentSeatPair[])InvokeSolver(solver, "SaveAssignment");
+            object[] polishArgs = [CancellationToken.None, movable, 0, 4000, best];
+            object changed = InvokeSolver(solver, "TryPolishDeskTriplePermutations", polishArgs);
+            Assert(changed is bool improved && improved, "三桌全排列补刀未找到逐层不劣化改进");
+            Assert((int)polishArgs[2] > 0, "三桌全排列补刀未计入评估次数");
+            Assert(engine.LastVerificationError == null,
+                "三桌全排列补刀增量评价校验失败：" + engine.LastVerificationError);
+            Assert(polishArgs[4] is StudentSeatPair[] updatedBest && updatedBest != best,
+                "三桌全排列补刀逐层改善后未刷新最佳布局快照");
+
+            HashSet<string> seen = [];
+            int s0Column = -1;
+            for (int c = 0; c < grades.Length; c++)
+            {
+                Student seated = room.Seats[0, c].Student;
+                Assert(seated != null, "三桌全排列后出现空座：" + c);
+                Assert(seen.Add(seated.Id), "三桌全排列后出现重复学生：" + seated.Id);
+                if (seated.Id == "p0") s0Column = c;
+            }
+            Assert(s0Column >= 0 && s0Column < 1,
+                "三桌全排列越过硬允许域，甲所在列=" + s0Column);
+            int badDesks = 0;
+            for (int desk = 0; desk < 3; desk++)
+            {
+                int left = room.Seats[0, desk * 2].Student.Grade;
+                int right = room.Seats[0, desk * 2 + 1].Student.Grade;
+                if (Math.Abs(left - right) < 18) badDesks++;
+            }
+            Assert(badDesks <= 1, "三桌全排列未减少不达标同桌数：" + badDesks);
+            return (FlattenLayout(room), badDesks);
+        }
+
+        var first = Run();
+        var second = Run();
+        Assert(first.Layout == second.Layout && first.BadDesks == second.BadDesks,
+            "三桌全排列补刀结果不确定：" + first.Layout + " / " + second.Layout);
     }
 
     private static void PreflightFixedClaimDedupe()

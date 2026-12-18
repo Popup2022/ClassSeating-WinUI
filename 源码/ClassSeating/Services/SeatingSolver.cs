@@ -147,6 +147,7 @@ namespace ClassSeating.Services
         private const int LnsLevelRoundAttempts = 8;
         private const int PolishCycleEvaluationCap = 3000;
         private const int PolishChainEvaluationCap = 6000;
+        private const int PolishTripleEvaluationCap = 8000;
 
         public static int ResolveMaxSeconds(int balancedSeconds, SolveStrength strength)
         {
@@ -684,6 +685,11 @@ namespace ClassSeating.Services
                     && _curDeviationSums[RuleEngine.PriorityLevelCount - 1] >= 0.5)
                 {
                     PolishFirstImprovement(token, 20000, ref bestAssignment);
+                    // 三桌整桌重排一旦带来逐层不劣化的改善且 Low 层偏差和仍不低于 0.5，
+                    // 说明仍有协同调整空间；追加一轮有限预算补刀（最多两轮），避免无收益场景空转。
+                    if (_lastPolishTripleImproved
+                        && _curDeviationSums[RuleEngine.PriorityLevelCount - 1] >= 0.5)
+                        PolishFirstImprovement(token, 4096, ref bestAssignment);
                     CaptureCurrentIfBetterExact(ref bestAssignment);
                 }
                 if (finalRepairDeadlineMs != long.MaxValue && sw.ElapsedMilliseconds >= finalRepairDeadlineMs)
@@ -1713,14 +1719,18 @@ namespace ClassSeating.Services
             return false;
         }
 
+        private bool _lastPolishTripleImproved;
+
         /// <summary>
         /// 确定性首次改进补刀：按座位顺序枚举可移动学生与所有有效座位的两两交换，
         /// 仅接受“所有优先级层均不劣化且至少一项严格改善”的移动（不引入容差折扣），
         /// 用于跳出粗粒度同桌指标（成绩互补按不达标同桌比例计偏差）的局部最优平台。
+        /// 两两交换、双桌全排列、三桌链式双交换和三循环均无改进后，再尝试三桌 5–6 座全排列。
         /// </summary>
         private void PolishFirstImprovement(CancellationToken token, int maxEvaluations,
             ref StudentSeatPair[] bestAssignment)
         {
+            _lastPolishTripleImproved = false;
             if (maxEvaluations <= 0) return;
             List<Seat> movable = CollectMovableSeats();
             if (movable.Count < 2) return;
@@ -1809,6 +1819,15 @@ namespace ClassSeating.Services
                         }
                     }
                 }
+                // 两两交换、整桌重排、链式双交换与三循环都无改进时，再尝试三张同桌的 5–6 座全排列，
+                // 覆盖需要三桌同时重新分配学生、单桌/双桌/三循环无法表达且不劣化其它层的协同改善。
+                if (!moved && evaluated < maxEvaluations && movable.Count >= 6)
+                {
+                    int tripleCap = Math.Min(maxEvaluations, evaluated + PolishTripleEvaluationCap);
+                    moved = TryPolishDeskTriplePermutations(token, movable, ref evaluated, tripleCap,
+                        ref bestAssignment);
+                    if (moved) _lastPolishTripleImproved = true;
+                }
                 if (!moved) break;
             }
         }
@@ -1879,6 +1898,39 @@ namespace ClassSeating.Services
                     if (TryPolishPermutations(seats, original, perm, 0, ref evaluated, maxEvaluations,
                             ref bestAssignment))
                         return true;
+                }
+            }
+            return false;
+        }
+
+        private bool TryPolishDeskTriplePermutations(CancellationToken token, List<Seat> movable,
+            ref int evaluated, int maxEvaluations, ref StudentSeatPair[] bestAssignment)
+        {
+            List<List<Seat>> allDesks = CollectPolishDesks(movable);
+            if (allDesks.Count < 3) return false;
+            List<List<Seat>> offenderDesks = CollectLowOffenderDesks(allDesks);
+            List<List<Seat>> desks = [.. offenderDesks];
+            foreach (List<Seat> desk in allDesks)
+                if (!desks.Contains(desk)) desks.Add(desk);
+            int deskCount = desks.Count;
+            for (int i = 0; i < deskCount && evaluated < maxEvaluations; i++)
+            {
+                for (int j = i + 1; j < deskCount && evaluated < maxEvaluations; j++)
+                {
+                    for (int k = j + 1; k < deskCount && evaluated < maxEvaluations; k++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        List<Seat> seats = [.. desks[i], .. desks[j], .. desks[k]];
+                        int count = seats.Count;
+                        if (count < 5 || count > 6) continue;
+                        Student[] original = new Student[count];
+                        for (int s = 0; s < count; s++) original[s] = seats[s].Student;
+                        int[] perm = new int[count];
+                        for (int s = 0; s < count; s++) perm[s] = s;
+                        if (TryPolishPermutations(seats, original, perm, 0, ref evaluated, maxEvaluations,
+                                ref bestAssignment))
+                            return true;
+                    }
                 }
             }
             return false;
@@ -1962,11 +2014,6 @@ namespace ClassSeating.Services
                     if (perm[s] != s) { identity = false; break; }
                 }
                 if (identity) return false;
-                if (_hardAllowedSeats.Count > 0)
-                {
-                    for (int s = 0; s < count; s++)
-                        if (!IsSeatAllowed(original[perm[s]], seats[s])) return false;
-                }
                 for (int s = 0; s < count; s++) seats[s].Student = original[perm[s]];
                 _ruleEngine.NotifySeatChange(seats.ToArray());
                 _ruleEngine.FastEvaluateByPriority(_newPenalties, _newViolations,
@@ -1985,9 +2032,13 @@ namespace ClassSeating.Services
             for (int i = position; i < count; i++)
             {
                 (perm[position], perm[i]) = (perm[i], perm[position]);
-                if (TryPolishPermutations(seats, original, perm, position + 1, ref evaluated,
-                        maxEvaluations, ref bestAssignment))
-                    return true;
+                // 硬允许域在分配每个座位时就提前剪枝：只跳过硬域不合法的分支，合法排列的评估顺序不变。
+                if (_hardAllowedSeats.Count == 0 || IsSeatAllowed(original[perm[position]], seats[position]))
+                {
+                    if (TryPolishPermutations(seats, original, perm, position + 1, ref evaluated,
+                            maxEvaluations, ref bestAssignment))
+                        return true;
+                }
                 (perm[position], perm[i]) = (perm[i], perm[position]);
             }
             return false;
