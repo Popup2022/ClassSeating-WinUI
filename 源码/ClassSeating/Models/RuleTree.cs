@@ -127,6 +127,94 @@ namespace ClassSeating.Models
         }
 
         /// <summary>
+        /// 规则在“按层级”列表中的同级规则（用于上移/下移）：
+        /// 子规则按所属规则组 ChildRuleIds 的顺序；顶层规则按规则列表原始顺序，
+        /// 并且只包含与当前规则处于同一规则架范围（含失效规则架归入根目录）的顶层规则。
+        /// 规则架排序只改变显示顺序，不改变这里的同级顺序。
+        /// </summary>
+        public static List<SeatingRule> GetSiblings(List<SeatingRule> rules, IReadOnlyList<RuleFolder> folders,
+            SeatingRule rule)
+        {
+            List<SeatingRule> siblings = [];
+            if (rules == null || rule == null) return siblings;
+            List<SeatingRule> parents = GetParentGroups(rules, rule.Id);
+            if (parents.Count > 0)
+            {
+                SeatingRule parent = parents[0];
+                if (parent.ChildRuleIds == null) return siblings;
+                HashSet<string> seen = new(StringComparer.Ordinal);
+                foreach (string id in parent.ChildRuleIds)
+                {
+                    if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
+                    SeatingRule child = Find(rules, id);
+                    if (child != null) siblings.Add(child);
+                }
+                return siblings;
+            }
+
+            HashSet<string> childIds = [];
+            foreach (SeatingRule candidate in rules)
+            {
+                if (candidate == null || !(candidate.IsComposite || IsCompositeType(candidate.RuleType))
+                    || candidate.ChildRuleIds == null) continue;
+                foreach (string id in candidate.ChildRuleIds)
+                    if (!string.IsNullOrEmpty(id)) childIds.Add(id);
+            }
+            string folderId = ResolveFolderId(folders, rule.FolderId);
+            foreach (SeatingRule candidate in rules)
+            {
+                if (candidate == null || childIds.Contains(candidate.Id)) continue;
+                if (!string.Equals(ResolveFolderId(folders, candidate.FolderId), folderId, StringComparison.Ordinal))
+                    continue;
+                siblings.Add(candidate);
+            }
+            return siblings;
+        }
+
+        private static string ResolveFolderId(IReadOnlyList<RuleFolder> folders, string folderId)
+        {
+            if (string.IsNullOrEmpty(folderId) || folders == null) return "";
+            for (int i = 0; i < folders.Count; i++)
+            {
+                RuleFolder folder = folders[i];
+                if (folder != null && folder.Id == folderId) return folderId;
+            }
+            return "";
+        }
+
+        /// <summary>
+        /// 在“按层级”视图的同级范围内上移/下移一条规则（offset = -1 / +1）：
+        /// 子规则交换所属规则组 ChildRuleIds 中的位置，顶层规则交换规则列表中对应两条规则的原始位置。
+        /// </summary>
+        public static bool MoveSibling(List<SeatingRule> rules, IReadOnlyList<RuleFolder> folders,
+            SeatingRule rule, int offset)
+        {
+            if (rules == null || rule == null || (offset != -1 && offset != 1)) return false;
+            List<SeatingRule> siblings = GetSiblings(rules, folders, rule);
+            int index = siblings.IndexOf(rule);
+            int targetIndex = index + offset;
+            if (index < 0 || targetIndex < 0 || targetIndex >= siblings.Count) return false;
+            SeatingRule target = siblings[targetIndex];
+            List<SeatingRule> parents = GetParentGroups(rules, rule.Id);
+            if (parents.Count > 0)
+            {
+                SeatingRule parent = parents[0];
+                if (parent.ChildRuleIds == null) return false;
+                int from = parent.ChildRuleIds.IndexOf(rule.Id);
+                int to = parent.ChildRuleIds.IndexOf(target.Id);
+                if (from < 0 || to < 0) return false;
+                (parent.ChildRuleIds[from], parent.ChildRuleIds[to]) =
+                    (parent.ChildRuleIds[to], parent.ChildRuleIds[from]);
+                return true;
+            }
+            int ruleIndex = rules.IndexOf(rule);
+            int targetRuleIndex = rules.IndexOf(target);
+            if (ruleIndex < 0 || targetRuleIndex < 0) return false;
+            (rules[ruleIndex], rules[targetRuleIndex]) = (rules[targetRuleIndex], rules[ruleIndex]);
+            return true;
+        }
+
+        /// <summary>
         /// 层级深度：0 = 顶层规则
         /// </summary>
         public static int GetDepth(List<SeatingRule> rules, string ruleId)

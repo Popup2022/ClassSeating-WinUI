@@ -312,7 +312,11 @@ internal static class Program
             Test("可行解估算位图路径与逐项采样一致", SolutionSpaceSamplingBitmapMatchesScan),
             Test("大规模排序违规定位与逐项统计一致", LargeSortIssueFastPathMatchesPairCount),
             Test("大规模硬域分组限时求解完成且落座合规", LargeHardRangeSolveCompletesAndRespectsDomains),
-            Test("大规模显式名单求解使用索引查找", LargeExplicitListSolveUsesIndexedLookup)
+            Test("大规模显式名单求解使用索引查找", LargeExplicitListSolveUsesIndexedLookup),
+            Test("规则同级上移下移按规则架与子规则顺序", RuleSiblingMoveMatchesHierarchy),
+            Test("固定座位冲突预检诊断指明学生规则与坐标", FixedConflictMessagesNameStudentsRulesAndSeats),
+            Test("规则组结构诊断与预检无效原因一致", CompositeStructureDiagnosisMatchesPreflight),
+            Test("重复规则提示列出全部重复条目", DuplicateRuleMessagesListAllEntries)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -14546,6 +14550,287 @@ internal static class Program
         Assert(room.Seats[0, 0].Student == null, "显式禁止首座规则未生效");
         Assert(sw.ElapsedMilliseconds < 5000,
             "599 人显式名单硬规则求解耗时异常：" + sw.ElapsedMilliseconds + "ms");
+    }
+
+    private static void RuleSiblingMoveMatchesHierarchy()
+    {
+        SeatingRule Make(string id, string name, string folderId = "")
+        {
+            return new SeatingRule(RuleType.MustBeFrontRow, name)
+            {
+                Id = id,
+                FolderId = folderId,
+                StudentSelector = StudentSelectorType.All
+            };
+        }
+        SeatingRule rootA = Make("rootA", "根A");
+        SeatingRule folder1 = Make("folder1", "架1规则1", "f1");
+        SeatingRule folder2 = Make("folder2", "架1规则2", "f1");
+        SeatingRule rootB = Make("rootB", "根B");
+        SeatingRule child1 = Make("c1", "子1");
+        SeatingRule child2 = Make("c2", "子2");
+        SeatingRule child3 = Make("c3", "子3");
+        var parent = new SeatingRule(RuleType.CompositeAnd, "组合")
+        {
+            Id = "parent",
+            IsComposite = true,
+            ChildRuleIds = ["c1", "c2", "c3"]
+        };
+        List<RuleFolder> folders = [new RuleFolder { Id = "f1", Name = "架1", ParentId = "" }];
+        List<SeatingRule> rules = [rootA, folder1, folder2, rootB, parent, child1, child2, child3];
+
+        Assert(RuleTree.GetSiblings(rules, folders, rootA).SequenceEqual(new[] { rootA, rootB, parent }),
+            "根目录同级规则不应包含规则架内规则");
+        Assert(RuleTree.GetSiblings(rules, folders, folder1).SequenceEqual(new[] { folder1, folder2 }),
+            "同一规则架内的同级规则顺序错误");
+        Assert(RuleTree.GetSiblings(rules, folders, child1).SequenceEqual(new[] { child1, child2, child3 }),
+            "子规则同级顺序未按所属规则组 ChildRuleIds 排列");
+
+        Assert(RuleTree.MoveSibling(rules, folders, rootA, 1),
+            "根目录规则下移应交换同级根规则");
+        Assert(rules[0] == rootB && rules[3] == rootA && rules[1] == folder1 && rules[2] == folder2,
+            "根目录规则跨规则架移动时交换了错误的原始位置");
+        Assert(RuleTree.GetSiblings(rules, folders, folder1).SequenceEqual(new[] { folder1, folder2 }),
+            "根目录规则交换不应改变规则架内规则顺序");
+        Assert(!RuleTree.MoveSibling(rules, folders, rootB, -1)
+            && !RuleTree.MoveSibling(rules, folders, parent, 1),
+            "同级边界仍允许越界移动");
+
+        Assert(RuleTree.MoveSibling(rules, folders, folder1, 1)
+            && rules[1] == folder2 && rules[2] == folder1,
+            "规则架内规则下移未交换同级规则");
+        Assert(RuleTree.GetSiblings(rules, folders, rootA).SequenceEqual(new[] { rootB, rootA, parent }),
+            "规则架内规则交换不应改变根目录规则顺序");
+        Assert(!RuleTree.MoveSibling(rules, folders, folder2, -1),
+            "规则架内首条规则仍可上移");
+
+        Assert(RuleTree.MoveSibling(rules, folders, child1, 1)
+            && parent.ChildRuleIds.SequenceEqual(new[] { "c2", "c1", "c3" }),
+            "子规则下移未交换所属规则组 ChildRuleIds 顺序");
+        Assert(rules[5] == child1 && rules[6] == child2 && rules[7] == child3,
+            "子规则移动不应改动规则列表原始顺序");
+        Assert(!RuleTree.MoveSibling(rules, folders, child2, -1)
+            && !RuleTree.MoveSibling(rules, folders, child3, 1),
+            "子规则同级边界仍允许越界移动");
+
+        parent.ChildRuleIds = ["c2", "ghost", "c1", "c3"];
+        Assert(RuleTree.GetSiblings(rules, folders, child2).SequenceEqual(new[] { child2, child1, child3 }),
+            "子规则同级列表应忽略已缺失的子规则引用");
+        Assert(RuleTree.MoveSibling(rules, folders, child2, 1)
+            && parent.ChildRuleIds.SequenceEqual(new[] { "c1", "ghost", "c2", "c3" }),
+            "子规则交换时未保留缺失引用位置");
+    }
+
+    private static void FixedConflictMessagesNameStudentsRulesAndSeats()
+    {
+        var room = new Classroom(3, 3);
+        var a = Student("a", "甲");
+        var b = Student("b", "乙");
+        List<Student> students = [a, b];
+        SeatingRule Fixed(string id, string name, string studentId, int row, int col,
+            RulePriority priority = RulePriority.Hard)
+        {
+            return new SeatingRule(RuleType.FixedPosition, name)
+            {
+                Id = id,
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [studentId],
+                TargetRow = row,
+                TargetColumn = col,
+                Priority = priority
+            };
+        }
+
+        SeatingRule fixedA = Fixed("fix-a", "固定甲", "a", 0, 0);
+        SeatingRule fixedB = Fixed("fix-b", "固定乙", "b", 0, 0);
+        var cls = new ClassGroup { Classroom = room, Students = [.. students], Rules = [fixedA, fixedB] };
+        string diagText = string.Join(" | ", SeatingDiagnosis.Build(
+            new SeatingResult { IsSuccess = false }, cls, false));
+        Assert(diagText.Contains("确定无法同时满足") && diagText.Contains("第 1 排第 1 列")
+            && diagText.Contains("甲") && diagText.Contains("乙")
+            && diagText.Contains("固定甲") && diagText.Contains("固定乙"),
+            "固定座位座位冲突诊断未指明学生/规则/座位：" + diagText);
+        string preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [fixedA, fixedB]).CollectPreflightMessages());
+        Assert(preflightText.Contains("第1排第1列") && !preflightText.Contains("第0排")
+            && preflightText.Contains("甲") && preflightText.Contains("乙")
+            && preflightText.Contains("固定甲") && preflightText.Contains("固定乙"),
+            "固定座位座位冲突预检坐标错误或缺少学生/规则名：" + preflightText);
+
+        SeatingRule fixedA2 = Fixed("fix-a2", "固定甲二", "a", 1, 2);
+        cls.Rules = [fixedA, fixedA2];
+        diagText = string.Join(" | ", SeatingDiagnosis.Build(
+            new SeatingResult { IsSuccess = false }, cls, false));
+        Assert(diagText.Contains("同一名学生“甲”") && diagText.Contains("第 1 排第 1 列")
+            && diagText.Contains("第 2 排第 3 列") && diagText.Contains("固定甲")
+            && diagText.Contains("固定甲二"),
+            "同一学生多处固定的诊断缺少学生/座位/规则信息：" + diagText);
+        preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [fixedA, fixedA2]).CollectPreflightMessages());
+        Assert(preflightText.Contains("同一名学生“甲”") && preflightText.Contains("第1排第1列")
+            && preflightText.Contains("第2排第3列") && preflightText.Contains("固定甲")
+            && preflightText.Contains("固定甲二"),
+            "同一学生多处固定的预检缺少学生/座位/规则信息：" + preflightText);
+
+        SeatingRule softA = Fixed("soft-a", "软固定甲", "a", 2, 2, RulePriority.Low);
+        SeatingRule softB = Fixed("soft-b", "软固定乙", "b", 2, 2, RulePriority.Low);
+        cls.Rules = [softA, softB];
+        diagText = string.Join(" | ", SeatingDiagnosis.Build(new SeatingResult(), cls, false));
+        Assert(diagText.Contains("偏好冲突") && diagText.Contains("第 3 排第 3 列")
+            && diagText.Contains("软固定甲") && diagText.Contains("软固定乙"),
+            "软固定座位共用座位诊断缺少规则/座位信息：" + diagText);
+        preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [softA, softB]).CollectPreflightMessages());
+        Assert(preflightText.Contains("第3排第3列") && preflightText.Contains("软固定甲")
+            && preflightText.Contains("软固定乙"),
+            "软固定座位预检缺少规则/座位信息：" + preflightText);
+    }
+
+    private static void CompositeStructureDiagnosisMatchesPreflight()
+    {
+        var room = new Classroom(2, 2);
+        var a = Student("a", "甲");
+        List<Student> students = [a];
+        SeatingRule Leaf(string id, string name, bool enabled = true)
+        {
+            return new SeatingRule(RuleType.MustBeFrontRow, name)
+            {
+                Id = id,
+                IsEnabled = enabled,
+                StudentSelector = StudentSelectorType.All
+            };
+        }
+        List<string> Diagnose(params SeatingRule[] rules)
+        {
+            var cls = new ClassGroup { Classroom = room, Students = [.. students], Rules = [.. rules] };
+            return SeatingDiagnosis.Build(new SeatingResult { IsSuccess = false }, cls, false);
+        }
+
+        var empty = new SeatingRule(RuleType.CompositeAnd, "空组")
+        {
+            Id = "empty", IsComposite = true, ChildRuleIds = [], Priority = RulePriority.Hard
+        };
+        Assert(new RuleEngine(room, students, [empty]).DescribeInvalidRule(empty) != null,
+            "空规则组未被 DescribeInvalidRule 识别为无效");
+        string diagText = string.Join(" | ", Diagnose(empty));
+        string preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [empty]).CollectPreflightMessages());
+        Assert(diagText.Contains("规则组“空组”还没有子规则") && diagText.Contains("将按未满足处理"),
+            "空规则组诊断与 DescribeInvalidRule 口径不一致：" + diagText);
+        Assert(preflightText.Contains("没有任何子规则"),
+            "空规则组预检提示缺失：" + preflightText);
+
+        SeatingRule good = Leaf("good", "正常子规则");
+        var duplicate = new SeatingRule(RuleType.CompositeAnd, "重复组")
+        {
+            Id = "dup-group", IsComposite = true, ChildRuleIds = ["good", "good"], Priority = RulePriority.Hard
+        };
+        Assert(new RuleEngine(room, students, [good, duplicate]).DescribeInvalidRule(duplicate) != null,
+            "重复子规则组未被 DescribeInvalidRule 识别为无效");
+        diagText = string.Join(" | ", Diagnose(good, duplicate));
+        preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [good, duplicate]).CollectPreflightMessages());
+        Assert(diagText.Contains("规则组“重复组”") && diagText.Contains("重复的子规则“good”")
+            && diagText.Contains("将按未满足处理"),
+            "重复子规则组诊断与预检/DescribeInvalidRule 口径不一致：" + diagText);
+        Assert(preflightText.Contains("重复或自引用"), "重复子规则组预检未提示：" + preflightText);
+
+        var selfRef = new SeatingRule(RuleType.CompositeAnd, "自引用组")
+        {
+            Id = "self-group", IsComposite = true, ChildRuleIds = ["self-group"], Priority = RulePriority.Hard
+        };
+        diagText = string.Join(" | ", Diagnose(selfRef));
+        preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [selfRef]).CollectPreflightMessages());
+        Assert(new RuleEngine(room, students, [selfRef]).DescribeInvalidRule(selfRef) != null
+            && diagText.Contains("自引用子规则") && preflightText.Contains("重复或自引用"),
+            "自引用规则组诊断/预检口径不一致：" + diagText + " | " + preflightText);
+
+        var missing = new SeatingRule(RuleType.CompositeAnd, "缺失组")
+        {
+            Id = "missing-group", IsComposite = true, ChildRuleIds = ["ghost"], Priority = RulePriority.Hard
+        };
+        Assert(new RuleEngine(room, students, [missing]).DescribeInvalidRule(missing) != null,
+            "缺失子规则组未被 DescribeInvalidRule 识别为无效");
+        diagText = string.Join(" | ", Diagnose(missing));
+        preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [missing]).CollectPreflightMessages());
+        Assert(diagText.Contains("不存在的子规则（ghost）") && diagText.Contains("缺失组"),
+            "缺失子规则组诊断缺少具体子规则 ID：" + diagText);
+        Assert(preflightText.Contains("不存在的子规则（ghost）"),
+            "缺失子规则组预检缺少具体子规则 ID：" + preflightText);
+
+        var unknownChild = new SeatingRule(RuleType.Custom, "未知子规则") { Id = "unknown-child", TypeUnknown = true };
+        var unknownGroup = new SeatingRule(RuleType.CompositeAnd, "未知子组")
+        {
+            Id = "unknown-group", IsComposite = true, ChildRuleIds = ["unknown-child"], Priority = RulePriority.Hard
+        };
+        Assert(new RuleEngine(room, students, [unknownChild, unknownGroup]).DescribeInvalidRule(unknownGroup) != null,
+            "未知类型子规则组未被 DescribeInvalidRule 识别为无效");
+        diagText = string.Join(" | ", Diagnose(unknownChild, unknownGroup));
+        preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [unknownChild, unknownGroup]).CollectPreflightMessages());
+        Assert(diagText.Contains("无法识别类型的子规则") && diagText.Contains("未知子组"),
+            "未知类型子规则组诊断缺失：" + diagText);
+        Assert(preflightText.Contains("无法识别类型的子规则"),
+            "未知类型子规则组预检缺失：" + preflightText);
+
+        var flagged = new SeatingRule(RuleType.CompositeAnd, "加载损坏组")
+        {
+            Id = "flagged-group", IsComposite = true, ChildRuleIds = ["good"],
+            HasInvalidCompositeReferences = true, Priority = RulePriority.Hard
+        };
+        Assert(new RuleEngine(room, students, [good, flagged]).DescribeInvalidRule(flagged) != null,
+            "带损坏标记的规则组未被 DescribeInvalidRule 识别为无效");
+        diagText = string.Join(" | ", Diagnose(good, flagged));
+        preflightText = string.Join(" | ",
+            new RuleEngine(room, students, [good, flagged]).CollectPreflightMessages());
+        Assert(diagText.Contains("无效或缺失的子规则引用") && diagText.Contains("加载损坏组"),
+            "带损坏标记规则组的诊断缺失：" + diagText);
+        Assert(preflightText.Contains("清理过无效子规则"), "带损坏标记规则组的预检缺失：" + preflightText);
+
+        SeatingRule disabledChild = Leaf("disabled-child", "停用子规则", enabled: false);
+        var validGroup = new SeatingRule(RuleType.CompositeAnd, "有效组")
+        {
+            Id = "valid-group", IsComposite = true, ChildRuleIds = ["disabled-child"], Priority = RulePriority.Hard
+        };
+        var validEngine = new RuleEngine(room, students, [disabledChild, validGroup]);
+        Assert(validEngine.DescribeInvalidRule(validGroup) == null,
+            "子规则全部停用的有效规则组不应被 DescribeInvalidRule 标为无效");
+        diagText = string.Join(" | ", Diagnose(disabledChild, validGroup));
+        preflightText = string.Join(" | ", validEngine.CollectPreflightMessages());
+        Assert(!diagText.Contains("规则组“有效组”"),
+            "子规则全部停用的有效规则组被诊断误报：" + diagText);
+        Assert(!preflightText.Contains("没有子规则") && !preflightText.Contains("有效组"),
+            "子规则全部停用的有效规则组被预检误报：" + preflightText);
+    }
+
+    private static void DuplicateRuleMessagesListAllEntries()
+    {
+        var room = new Classroom(2, 2);
+        List<Student> students = [Student("a", "甲")];
+        SeatingRule Dup(int index)
+        {
+            return new SeatingRule(RuleType.MustBeFrontRow, "重复规则" + index)
+            {
+                Id = "dup" + index,
+                StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Hard
+            };
+        }
+        List<SeatingRule> rules = [Dup(1), Dup(2), Dup(3)];
+        var cls = new ClassGroup { Classroom = room, Students = [.. students], Rules = rules };
+        string diagText = string.Join(" | ", SeatingDiagnosis.Build(new SeatingResult(), cls, false));
+        Assert(diagText.Contains("共 3 条") && diagText.Contains("重复规则1")
+            && diagText.Contains("重复规则2") && diagText.Contains("重复规则3")
+            && diagText.Contains("判定条件完全相同"),
+            "诊断重复规则提示未列出全部条目：" + diagText);
+        string preflightText = string.Join(" | ",
+            new RuleEngine(room, students, rules).CollectPreflightMessages());
+        Assert(preflightText.Contains("共 3 条") && preflightText.Contains("重复规则1")
+            && preflightText.Contains("重复规则2") && preflightText.Contains("重复规则3")
+            && preflightText.Contains("判定条件完全相同"),
+            "预检重复规则提示未列出全部条目：" + preflightText);
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,

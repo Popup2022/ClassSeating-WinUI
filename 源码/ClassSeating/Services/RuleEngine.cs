@@ -2790,6 +2790,10 @@ namespace ClassSeating.Services
             Dictionary<string, HashSet<string>> studentSeats = [];
             Dictionary<string, HashSet<string>> movableSeatClaims = [];
             Dictionary<string, HashSet<string>> movableStudentSeats = [];
+            Dictionary<string, List<SeatingRule>> hardSeatRulesByKey = [];
+            Dictionary<string, List<SeatingRule>> hardStudentRulesById = [];
+            Dictionary<string, List<SeatingRule>> movableSeatRulesByKey = [];
+            Dictionary<string, List<SeatingRule>> movableStudentRulesById = [];
             HashSet<string> mandatoryHardIds = [];
             foreach (SeatingRule rule in CollectMandatoryHardRules()) mandatoryHardIds.Add(rule.Id);
 
@@ -2930,6 +2934,9 @@ namespace ClassSeating.Services
                 bool mandatory = mandatoryHardIds.Contains(rule.Id);
                 Dictionary<string, HashSet<string>> claims = mandatory ? seatClaims : movableSeatClaims;
                 Dictionary<string, HashSet<string>> studentClaims = mandatory ? studentSeats : movableStudentSeats;
+                Dictionary<string, List<SeatingRule>> claimRules = mandatory ? hardSeatRulesByKey : movableSeatRulesByKey;
+                Dictionary<string, List<SeatingRule>> studentClaimRules = mandatory
+                    ? hardStudentRulesById : movableStudentRulesById;
                 string seatKey = row + ":" + col;
                 if (!claims.TryGetValue(seatKey, out HashSet<string> claimed))
                 {
@@ -2940,35 +2947,50 @@ namespace ClassSeating.Services
                 {
                     if (string.IsNullOrEmpty(id)) continue;
                     claimed.Add(id);
+                    AddPreflightRuleReference(claimRules, seatKey, rule);
                     if (!studentClaims.TryGetValue(id, out HashSet<string> seatsForStudent))
                     {
                         seatsForStudent = new HashSet<string>(StringComparer.Ordinal);
                         studentClaims[id] = seatsForStudent;
                     }
                     seatsForStudent.Add(seatKey);
+                    AddPreflightRuleReference(studentClaimRules, id, rule);
                 }
             }
 
             foreach (KeyValuePair<string, HashSet<string>> kv in seatClaims)
             {
-                if (kv.Value.Count > 1)
-                    messages.Add("硬约束同一个座位被多名学生固定（第" + kv.Key.Replace(":", "排第") + "列），无法同时满足。");
+                if (kv.Value.Count <= 1) continue;
+                List<string> studentNames = [];
+                foreach (string id in kv.Value) studentNames.Add(FindStudentDisplayName(id));
+                messages.Add("硬约束同一个座位被多名学生固定（" + DescribeSeatKey(kv.Key) + "）："
+                    + NameExamples(studentNames) + "（规则："
+                    + DescribePreflightRules(hardSeatRulesByKey, kv.Key) + "），无法同时满足。");
             }
             foreach (KeyValuePair<string, HashSet<string>> kv in studentSeats)
             {
-                if (kv.Value.Count > 1)
-                    messages.Add("同一名学生被多条硬性固定位置规则同时固定，无法同时满足，请只保留一条。");
+                if (kv.Value.Count <= 1) continue;
+                messages.Add("同一名学生“" + FindStudentDisplayName(kv.Key)
+                    + "”被多条硬性固定位置规则同时固定到 " + DescribeSeatKeys(kv.Value)
+                    + "（规则：" + DescribePreflightRules(hardStudentRulesById, kv.Key)
+                    + "），无法同时满足，请只保留一条。");
             }
             foreach (KeyValuePair<string, HashSet<string>> kv in movableSeatClaims)
             {
-                if (kv.Value.Count > 1)
-                    messages.Add("软约束或非必经分支的多个固定位置规则共用第" + kv.Key.Replace(":", "排第")
-                        + "列；学生仍可移动，不会锁定可行域，仅影响评分。");
+                if (kv.Value.Count <= 1) continue;
+                List<string> studentNames = [];
+                foreach (string id in kv.Value) studentNames.Add(FindStudentDisplayName(id));
+                messages.Add("软约束或非必经分支的多个固定位置规则共用" + DescribeSeatKey(kv.Key) + "："
+                    + NameExamples(studentNames) + "（规则："
+                    + DescribePreflightRules(movableSeatRulesByKey, kv.Key) + "）；学生仍可移动，不会锁定可行域，仅影响评分。");
             }
             foreach (KeyValuePair<string, HashSet<string>> kv in movableStudentSeats)
             {
-                if (kv.Value.Count > 1)
-                    messages.Add("同一名学生存在多条软约束或非必经分支的固定位置规则；学生仍可移动，仅影响评分。");
+                if (kv.Value.Count <= 1) continue;
+                messages.Add("同一名学生“" + FindStudentDisplayName(kv.Key)
+                    + "”存在多条软约束或非必经分支的固定位置规则，分别固定到 " + DescribeSeatKeys(kv.Value)
+                    + "（规则：" + DescribePreflightRules(movableStudentRulesById, kv.Key)
+                    + "）；学生仍可移动，仅影响评分。");
             }
 
             foreach (SeatingRule rule in _rules)
@@ -3067,8 +3089,19 @@ namespace ClassSeating.Services
             foreach (List<SeatingRule> group in duplicateGroups.Values)
             {
                 if (group.Count < 2) continue;
-                messages.Add("规则“" + SafeSentence(group[0]) + "”与“" + SafeSentence(group[1])
-                    + "”的判定条件完全相同，会同时满足或同时未满足；已保留全部规则，请确认是否需要重复统计。");
+                if (group.Count == 2)
+                {
+                    messages.Add("规则“" + RuleTree.DisplayName(group[0]) + "”与“"
+                        + RuleTree.DisplayName(group[1])
+                        + "”的判定条件完全相同，会同时满足或同时未满足；已保留全部规则，请确认是否需要重复统计。");
+                    continue;
+                }
+                List<string> names = [];
+                int shown = Math.Min(group.Count, 5);
+                for (int i = 0; i < shown; i++) names.Add("“" + RuleTree.DisplayName(group[i]) + "”");
+                string joined = string.Join("、", names) + (group.Count > shown ? " 等" : "");
+                messages.Add("规则" + joined + "（共 " + group.Count
+                    + " 条）的判定条件完全相同，会同时满足或同时未满足；已保留全部规则，请确认是否需要重复统计。");
             }
 
             // 同桌性别搭配：仅在规则覆盖全体学生且没有未知性别时，按当前座位结构估算不可行提示。
@@ -3136,6 +3169,68 @@ namespace ClassSeating.Services
                 }
             }
             return messages;
+        }
+
+        private static void AddPreflightRuleReference(Dictionary<string, List<SeatingRule>> map,
+            string key, SeatingRule rule)
+        {
+            if (!map.TryGetValue(key, out List<SeatingRule> rules))
+            {
+                rules = [];
+                map[key] = rules;
+            }
+            if (!rules.Contains(rule)) rules.Add(rule);
+        }
+
+        private string FindStudentDisplayName(string studentId)
+        {
+            if (!string.IsNullOrEmpty(studentId) && _students != null)
+            {
+                foreach (Student student in _students)
+                {
+                    if (student == null || student.Id != studentId) continue;
+                    return string.IsNullOrWhiteSpace(student.Name) ? studentId : student.Name;
+                }
+            }
+            return string.IsNullOrEmpty(studentId) ? "未知学生" : studentId;
+        }
+
+        private static string DescribeSeatKey(string key)
+        {
+            string[] parts = (key ?? "").Split(':');
+            if (parts.Length == 2 && int.TryParse(parts[0], out int row)
+                && int.TryParse(parts[1], out int col))
+                return SeatText(row, col);
+            return key ?? "";
+        }
+
+        private static string DescribeSeatKeys(IEnumerable<string> keys)
+        {
+            List<(int Row, int Col)> seats = [];
+            foreach (string key in keys)
+            {
+                string[] parts = (key ?? "").Split(':');
+                if (parts.Length != 2 || !int.TryParse(parts[0], out int row)
+                    || !int.TryParse(parts[1], out int col)) continue;
+                seats.Add((row, col));
+            }
+            seats.Sort((a, b) => a.Row != b.Row ? a.Row.CompareTo(b.Row) : a.Col.CompareTo(b.Col));
+            List<string> texts = [];
+            foreach ((int row, int col) in seats) texts.Add(SeatText(row, col));
+            return string.Join("、", texts);
+        }
+
+        private static string DescribePreflightRules(Dictionary<string, List<SeatingRule>> map, string key)
+        {
+            if (!map.TryGetValue(key, out List<SeatingRule> rules) || rules.Count == 0) return "未命名规则";
+            List<string> names = [];
+            foreach (SeatingRule rule in rules)
+            {
+                string name = RuleTree.DisplayName(rule);
+                if (string.IsNullOrWhiteSpace(name)) name = "未命名规则";
+                if (!names.Contains(name)) names.Add(name);
+            }
+            return NameExamples(names);
         }
 
         /// <summary>

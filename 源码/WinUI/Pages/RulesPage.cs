@@ -517,13 +517,17 @@ namespace ClassSeating.WinUI.Pages
         {
             if (!_initialized || _suppress) return;
             _typeSelectionChanged = true;
+            // 在“且/或/异或/非”规则组之间切换时保留已勾选的子规则和规则链顺序；
+            // 切到普通规则或从普通规则切到规则组时才清空子规则选择。
+            bool wasComposite = SecComposite.Visibility == Visibility.Visible;
+            List<string> keptChildIds = wasComposite ? ReadChildIds() : null;
             // 切换动作类型后旧规则的座位范围不再适用，类型与取值一起回到安全默认，避免带入下一条规则。
             bool wasSuppress = _suppress;
             _suppress = true;
             CboSeatRangeType.SelectedIndex = (int)SeatRangeType.FrontRows;
             TxtSeatRangeValue.Text = "";
             _suppress = wasSuppress;
-            RebuildForCurrentType(null);
+            RebuildForCurrentType(null, keptChildIds);
         }
 
         #endregion
@@ -602,12 +606,19 @@ namespace ClassSeating.WinUI.Pages
         /// 根据当前选中的规则更新列表工具栏按钮的可用状态与悬停说明，
         /// 避免未选中/已到边界/已独立生效时按钮仍可点击却无反应。
         /// </summary>
+        private List<SeatingRule> GetRuleSiblings(SeatingRule rule)
+        {
+            if (rule == null || _state.Class == null) return [];
+            return RuleTree.GetSiblings(_state.Class.Rules, _state.Class.RuleFolders, rule);
+        }
+
         private void UpdateRuleActionButtons()
         {
             SeatingRule rule = GetSelectedRule();
             ClassGroup group = _state.Class;
-            int index = IndexOfRule(rule);
-            int count = group?.Rules == null ? 0 : group.Rules.Count;
+            List<SeatingRule> siblings = GetRuleSiblings(rule);
+            int index = siblings.IndexOf(rule);
+            int count = siblings.Count;
             bool hasRule = rule != null && group != null;
             bool sortedView = CboSortRules.SelectedIndex != 0;
             BtnDuplicateRule.IsEnabled = hasRule;
@@ -626,11 +637,11 @@ namespace ClassSeating.WinUI.Pages
             ToolTipService.SetToolTip(BtnMoveUp,
                 !hasRule ? "请先选择一条规则"
                 : sortedView ? "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再上移"
-                : index <= 0 ? "已在规则列表最上方" : "上移（与上一条规则交换顺序）");
+                : index <= 0 ? "已在同级规则最上方" : "上移（与同级上一条规则交换顺序）");
             ToolTipService.SetToolTip(BtnMoveDown,
                 !hasRule ? "请先选择一条规则"
                 : sortedView ? "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再下移"
-                : index >= count - 1 ? "已在规则列表最下方" : "下移（与下一条规则交换顺序）");
+                : index < 0 || index >= count - 1 ? "已在同级规则最下方" : "下移（与同级下一条规则交换顺序）");
             ToolTipService.SetToolTip(BtnMakeStandalone,
                 !hasRule ? "请先选择一条规则"
                 : alreadyStandalone ? "当前规则已独立生效" : "把当前规则移出所属规则组，单独生效");
@@ -1279,6 +1290,7 @@ namespace ClassSeating.WinUI.Pages
             StringBuilder meta = new();
             meta.Append(RulePriorityText(rule.Priority)).Append(" · ");
             meta.Append(rule.Usage == RuleUsage.SubRuleOnly ? "仅子规则" : "独立");
+            if (!rule.IsEnabled) meta.Append(" · 已停用（不参与评分）");
             if (!string.IsNullOrEmpty(category)) meta.Append(" · ").Append(category);
             if (RuleTree.IsCompositeRule(rule))
                 meta.Append(" · ").Append(rule.ChildRuleIds == null ? 0 : rule.ChildRuleIds.Count).Append(" 条子规则");
@@ -1607,7 +1619,7 @@ namespace ClassSeating.WinUI.Pages
             UpdateRuleActionButtons();
         }
 
-        private void RebuildForCurrentType(SeatingRule seed)
+        private void RebuildForCurrentType(SeatingRule seed, List<string> preservedChildIds = null)
         {
             RuleTypeInfo info = CurrentTypeInfo();
             if (info == null) return;
@@ -1654,7 +1666,7 @@ namespace ClassSeating.WinUI.Pages
 
             // 子规则
             SecComposite.Visibility = composite ? Visibility.Visible : Visibility.Collapsed;
-            if (composite) RebuildChildList(seed?.ChildRuleIds);
+            if (composite) RebuildChildList(seed != null ? seed.ChildRuleIds : preservedChildIds);
 
             if (hasStudents)
             {
@@ -2446,6 +2458,8 @@ namespace ClassSeating.WinUI.Pages
                     IsChecked = seedIds != null && seedIds.Contains(rule.Id),
                     Tag = rule
                 };
+                if (!rule.IsEnabled)
+                    ToolTipService.SetToolTip(check, "该规则已停用，勾选为子规则后不会参与评分；启用后才会生效");
                 check.Checked += ChildCheck_Changed;
                 check.Unchecked += ChildCheck_Changed;
                 ListChildren.Items.Add(check);
@@ -2490,6 +2504,7 @@ namespace ClassSeating.WinUI.Pages
 
             StringBuilder meta = new();
             meta.Append(RulePriorityText(rule.Priority));
+            if (!rule.IsEnabled) meta.Append(" · 已停用（不参与评分）");
             List<SeatingRule> parents = RuleTree.GetParentGroups(_state.Class.Rules, rule.Id);
             if (parents.Count > 0)
                 meta.Append(" · 已被 ").Append(RuleTree.DisplayName(parents[0]))
@@ -2512,13 +2527,27 @@ namespace ClassSeating.WinUI.Pages
 
         private List<string> ReadChildIds()
         {
-            List<string> ids = [];
+            List<string> selected = [];
             foreach (CheckBox check in _childChecks)
             {
                 SeatingRule rule = check.Tag as SeatingRule;
-                if (rule != null && check.IsChecked == true) ids.Add(rule.Id);
+                if (rule != null && check.IsChecked == true) selected.Add(rule.Id);
             }
-            return ids;
+            // 已保存的规则组按 ChildRuleIds 顺序展示规则链/子规则顺序，保存时保持该顺序，
+            // 这样在列表中对子规则上移/下移后不会被勾选列表的原始顺序覆盖；新增勾选的子规则追加在后。
+            if (_editing?.ChildRuleIds == null || _editing.ChildRuleIds.Count == 0) return selected;
+            List<string> ordered = [];
+            HashSet<string> pending = new(selected, StringComparer.Ordinal);
+            foreach (string id in _editing.ChildRuleIds)
+            {
+                if (string.IsNullOrEmpty(id) || !pending.Remove(id)) continue;
+                ordered.Add(id);
+            }
+            foreach (string id in selected)
+            {
+                if (pending.Remove(id)) ordered.Add(id);
+            }
+            return ordered;
         }
 
         /// <summary>
@@ -2561,7 +2590,7 @@ namespace ClassSeating.WinUI.Pages
                 sb.AppendLine(indent + connector + "（检测到循环引用，已忽略）");
                 return;
             }
-            sb.AppendLine(indent + connector + SafeSentence(rule));
+            sb.AppendLine(indent + connector + SafeSentence(rule) + (rule.IsEnabled ? "" : "（已停用，不参与评分）"));
             if (RuleTree.IsCompositeRule(rule) && rule.ChildRuleIds != null)
             {
                 string nextIndent = indent + (last ? "   " : "│  ");
@@ -3901,11 +3930,12 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             SeatingRule rule = GetSelectedRule();
-            int index = IndexOfRule(rule);
-            if (index <= 0) return;
-            List<SeatingRule> rules = _state.Class.Rules;
+            if (rule == null || _state.Class == null) return;
+            List<SeatingRule> siblings = GetRuleSiblings(rule);
+            int index = siblings.IndexOf(rule);
+            if (!InteractionPolicy.CanMoveRuleUp(index, false)) return;
             if (!_state.PushUndo("上移规则")) return;
-            (rules[index], rules[index - 1]) = (rules[index - 1], rules[index]);
+            if (!RuleTree.MoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, -1)) return;
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
             RefreshRules();
@@ -3920,11 +3950,12 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             SeatingRule rule = GetSelectedRule();
-            int index = IndexOfRule(rule);
-            if (index < 0 || index >= _state.Class.Rules.Count - 1) return;
-            List<SeatingRule> rules = _state.Class.Rules;
+            if (rule == null || _state.Class == null) return;
+            List<SeatingRule> siblings = GetRuleSiblings(rule);
+            int index = siblings.IndexOf(rule);
+            if (!InteractionPolicy.CanMoveRuleDown(index, siblings.Count, false)) return;
             if (!_state.PushUndo("下移规则")) return;
-            (rules[index], rules[index + 1]) = (rules[index + 1], rules[index]);
+            if (!RuleTree.MoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, 1)) return;
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
             RefreshRules();
@@ -4030,8 +4061,9 @@ namespace ClassSeating.WinUI.Pages
         private void ShowRuleContextMenu(ListViewItem item, SeatingRule rule, Windows.Foundation.Point position)
         {
             MenuFlyout flyout = new();
-            int ruleIndex = IndexOfRule(rule);
-            int ruleCount = _state.Class?.Rules?.Count ?? 0;
+            List<SeatingRule> siblings = GetRuleSiblings(rule);
+            int ruleIndex = siblings.IndexOf(rule);
+            int ruleCount = siblings.Count;
 
             MenuFlyoutItem edit = new() { Text = "编辑此规则" };
             edit.Click += (_, _) => { EditSelected(); };

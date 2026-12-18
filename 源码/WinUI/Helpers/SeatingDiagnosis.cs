@@ -19,6 +19,7 @@ namespace ClassSeating.WinUI.Helpers
             HashSet<SeatingRule> activeRules = CollectActiveRules(rules);
             HashSet<SeatingRule> mandatoryHardRules = CollectMandatoryHardRules(rules);
             CheckRuleInputs(rules, cls, room, activeRules, messages);
+            CheckCompositeStructure(rules, activeRules, messages);
             CheckFixedSeatConflicts(rules, cls, room, activeRules, mandatoryHardRules, messages);
             CheckRangeCapacity(rules, cls, room, activeRules, mandatoryHardRules, messages);
             CheckFixedSeatAgainstRequirements(rules, cls, room, activeRules, mandatoryHardRules, messages);
@@ -180,6 +181,61 @@ namespace ClassSeating.WinUI.Helpers
             }
         }
 
+        /// <summary>
+        /// 规则组结构诊断：与 RuleEngine.DescribeInvalidRule / 求解预检口径一致，
+        /// 检查失效引用、空子规则列表、重复/自引用/缺失/类型未知子规则；不把“子规则全部停用”误报为无效。
+        /// </summary>
+        private static void CheckCompositeStructure(List<SeatingRule> rules,
+            HashSet<SeatingRule> activeRules, List<string> messages)
+        {
+            Dictionary<string, SeatingRule> map = BuildRuleMap(rules);
+            foreach (SeatingRule rule in rules)
+            {
+                if (rule == null || !activeRules.Contains(rule) || !IsComposite(rule)) continue;
+                string name = SafeName(rule);
+                if (rule.HasInvalidCompositeReferences)
+                {
+                    messages.Add("规则组“" + name + "”包含无效或缺失的子规则引用，将按未满足处理，请重新勾选子规则。");
+                    continue;
+                }
+                if (rule.ChildRuleIds == null || rule.ChildRuleIds.Count == 0)
+                {
+                    messages.Add("规则组“" + name + "”还没有子规则，将按未满足处理，请至少勾选一条子规则。");
+                    continue;
+                }
+                List<string> issues = [];
+                HashSet<string> seen = new(StringComparer.Ordinal);
+                foreach (string childId in rule.ChildRuleIds)
+                {
+                    if (string.IsNullOrWhiteSpace(childId))
+                    {
+                        if (!issues.Contains("包含空子规则 ID")) issues.Add("包含空子规则 ID");
+                    }
+                    else if (childId == rule.Id)
+                    {
+                        if (!issues.Contains("包含自引用子规则")) issues.Add("包含自引用子规则");
+                    }
+                    else if (!seen.Add(childId))
+                    {
+                        issues.Add("包含重复的子规则“" + childId + "”");
+                    }
+                    else if (!map.TryGetValue(childId, out SeatingRule child))
+                    {
+                        issues.Add("引用了不存在的子规则（" + childId + "）");
+                    }
+                    else if (child.TypeUnknown)
+                    {
+                        issues.Add("包含无法识别类型的子规则“" + SafeName(child) + "”");
+                    }
+                }
+                if (issues.Count > 0)
+                {
+                    messages.Add("规则组“" + name + "”" + string.Join("；", issues)
+                        + "，将按未满足处理，请重新勾选子规则。");
+                }
+            }
+        }
+
         private static void CheckFixedSeatConflicts(List<SeatingRule> rules, ClassGroup cls,
             Classroom room, HashSet<SeatingRule> activeRules,
             HashSet<SeatingRule> mandatoryHardRules, List<string> messages)
@@ -188,6 +244,8 @@ namespace ClassSeating.WinUI.Helpers
             Dictionary<string, HashSet<string>> hardSeatClaims = [];
             Dictionary<string, HashSet<string>> studentClaims = [];
             Dictionary<string, HashSet<string>> hardStudentClaims = [];
+            Dictionary<string, List<SeatingRule>> seatRules = [];
+            Dictionary<string, List<SeatingRule>> studentRules = [];
             foreach (SeatingRule rule in rules)
             {
                 if (rule == null || !activeRules.Contains(rule)) continue;
@@ -213,25 +271,89 @@ namespace ClassSeating.WinUI.Helpers
                 {
                     AddClaim(seatClaims, hardSeatClaims, key, id, mandatoryHard);
                     AddClaim(studentClaims, hardStudentClaims, id, key, mandatoryHard);
+                    AddRuleReference(seatRules, key, rule);
+                    AddRuleReference(studentRules, id, rule);
                 }
             }
             foreach (KeyValuePair<string, HashSet<string>> kv in seatClaims)
             {
                 if (kv.Value.Count <= 1) continue;
                 string[] parts = kv.Key.Split(':');
+                int row = int.Parse(parts[0]);
+                int col = int.Parse(parts[1]);
                 bool certain = hardSeatClaims.TryGetValue(kv.Key, out HashSet<string> hard)
                     && hard.Count > 1;
+                List<string> studentNames = [];
+                foreach (string id in kv.Value) studentNames.Add(FindStudentName(cls, id));
+                List<SeatingRule> claimedBy = seatRules.TryGetValue(kv.Key, out List<SeatingRule> seatRuleList)
+                    ? seatRuleList : [];
                 AddConstraintConflict(messages, certain, "多个固定位置规则占用同一座位（第 "
-                    + (int.Parse(parts[0]) + 1) + " 排第 " + (int.Parse(parts[1]) + 1)
-                    + " 列），涉及 " + kv.Value.Count + " 名学生");
+                    + (row + 1) + " 排第 " + (col + 1) + " 列），涉及 " + kv.Value.Count + " 名学生："
+                    + JoinLimited(studentNames, 5) + "（规则：" + JoinRuleNames(claimedBy) + "）");
             }
             foreach (KeyValuePair<string, HashSet<string>> kv in studentClaims)
             {
                 if (kv.Value.Count <= 1) continue;
                 bool certain = hardStudentClaims.TryGetValue(kv.Key, out HashSet<string> hard)
                     && hard.Count > 1;
-                AddConstraintConflict(messages, certain, "同一名学生被多条固定位置规则同时固定");
+                List<string> seatTexts = DescribeSeatKeys(kv.Value);
+                List<SeatingRule> claimedBy = studentRules.TryGetValue(kv.Key, out List<SeatingRule> studentRuleList)
+                    ? studentRuleList : [];
+                AddConstraintConflict(messages, certain, "同一名学生“" + FindStudentName(cls, kv.Key)
+                    + "”被多条固定位置规则分别固定到 " + string.Join("、", seatTexts)
+                    + "（规则：" + JoinRuleNames(claimedBy) + "）");
             }
+        }
+
+        private static void AddRuleReference(Dictionary<string, List<SeatingRule>> map, string key,
+            SeatingRule rule)
+        {
+            if (!map.TryGetValue(key, out List<SeatingRule> rules))
+            {
+                rules = [];
+                map[key] = rules;
+            }
+            if (!rules.Contains(rule)) rules.Add(rule);
+        }
+
+        private static List<string> DescribeSeatKeys(IEnumerable<string> keys)
+        {
+            List<(int Row, int Col)> seats = [];
+            foreach (string key in keys)
+            {
+                string[] parts = key.Split(':');
+                if (parts.Length != 2 || !int.TryParse(parts[0], out int row)
+                    || !int.TryParse(parts[1], out int col)) continue;
+                seats.Add((row, col));
+            }
+            seats.Sort((a, b) => a.Row != b.Row ? a.Row.CompareTo(b.Row) : a.Col.CompareTo(b.Col));
+            List<string> texts = [];
+            foreach ((int row, int col) in seats)
+                texts.Add("第 " + (row + 1) + " 排第 " + (col + 1) + " 列");
+            return texts;
+        }
+
+        private static string JoinLimited(List<string> values, int limit)
+        {
+            if (values == null || values.Count == 0) return "未知";
+            int shown = Math.Min(values.Count, Math.Max(1, limit));
+            string text = string.Join("、", values.GetRange(0, shown));
+            if (values.Count > shown) text += " 等";
+            return text;
+        }
+
+        private static string JoinRuleNames(List<SeatingRule> rules)
+        {
+            List<string> names = [];
+            if (rules != null)
+            {
+                foreach (SeatingRule rule in rules)
+                {
+                    string name = SafeName(rule);
+                    if (!names.Contains(name)) names.Add(name);
+                }
+            }
+            return JoinLimited(names, 5);
         }
 
         private static void AddClaim(Dictionary<string, HashSet<string>> claims,
@@ -786,8 +908,18 @@ namespace ClassSeating.WinUI.Helpers
             foreach (List<SeatingRule> list in groups.Values)
             {
                 if (list.Count < 2) continue;
-                messages.Add("规则“" + SafeName(list[0]) + "”与“" + SafeName(list[1])
-                    + "”的判定条件完全相同，会同时满足或同时未满足；建议保留一条，避免重复统计。");
+                if (list.Count == 2)
+                {
+                    messages.Add("规则“" + SafeName(list[0]) + "”与“" + SafeName(list[1])
+                        + "”的判定条件完全相同，会同时满足或同时未满足；建议保留一条，避免重复统计。");
+                    continue;
+                }
+                List<string> names = [];
+                int shown = Math.Min(list.Count, 5);
+                for (int i = 0; i < shown; i++) names.Add("“" + SafeName(list[i]) + "”");
+                string joined = string.Join("、", names) + (list.Count > shown ? " 等" : "");
+                messages.Add("规则" + joined + "（共 " + list.Count
+                    + " 条）的判定条件完全相同，会同时满足或同时未满足；建议只保留一条，避免重复统计。");
             }
         }
 
