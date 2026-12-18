@@ -41,12 +41,17 @@ namespace ClassSeating.Services
         private Dictionary<SeatingRule, List<SeatingSnapshot>> _solveRelevantSnapshots;
         private Dictionary<(SeatRangeType Range, string Value), bool[]> _solveRangeMasks;
         private List<List<int>> _solveDeskGroups;
+        private List<int>[] _solveDeskGroupByColumn;
+        private readonly Dictionary<SeatingSnapshot, Dictionary<string, long>> _historySeatKeyCache = new();
+        private readonly Dictionary<SeatingSnapshot, Dictionary<string, string[]>> _historyDeskmateCache = new();
         private readonly List<Student> _sortEligibleStudents = [];
         private readonly List<Seat> _sortEligibleSeats = [];
         private readonly List<bool> _sortEligibleChanged = [];
         private readonly List<Student> _sortChangedEligible = [];
         private readonly List<Seat> _pairSeatsBuffer = [];
         private readonly HashSet<string> _pairSeatIdsSeen = new(StringComparer.Ordinal);
+        private int[] _groupHistogramRows = [];
+        private int[] _groupHistogramCols = [];
 
         // 两两判定时的学生上限，控制计算量；界面在“所有学生”两两规则处同步提示该上限。
         private const int MaxPairSubject = 30;
@@ -76,6 +81,8 @@ namespace ClassSeating.Services
             _historyNewestFirst = [.. _historySnapshots
                 .Where(snapshot => snapshot != null)
                 .OrderByDescending(snapshot => snapshot.CreateTime)];
+            _historySeatKeyCache.Clear();
+            _historyDeskmateCache.Clear();
             _evaluationCache.InvalidateResults();
         }
 
@@ -110,6 +117,14 @@ namespace ClassSeating.Services
             _solveRelevantSnapshots = new Dictionary<SeatingRule, List<SeatingSnapshot>>();
             _solveRangeMasks = new Dictionary<(SeatRangeType Range, string Value), bool[]>();
             _solveDeskGroups = BuildDeskGroups();
+            int columns = _classroom?.Columns ?? 0;
+            _solveDeskGroupByColumn = new List<int>[Math.Max(0, columns)];
+            foreach (List<int> group in _solveDeskGroups)
+            {
+                if (group == null) continue;
+                foreach (int column in group)
+                    if (column >= 0 && column < columns) _solveDeskGroupByColumn[column] = group;
+            }
         }
 
         internal void EndSolveSelectionCache()
@@ -119,6 +134,9 @@ namespace ClassSeating.Services
             _solveRelevantSnapshots = null;
             _solveRangeMasks = null;
             _solveDeskGroups = null;
+            _solveDeskGroupByColumn = null;
+            _historySeatKeyCache.Clear();
+            _historyDeskmateCache.Clear();
         }
 
         private void RebuildCache()
@@ -1522,9 +1540,11 @@ namespace ClassSeating.Services
                 return;
             }
             double minGap = GetSortMinGap(rule, byVision);
-            if (placed.Count > 512)
+            if (placed.Count > 512 || (!issue.IncludeDetail && placed.Count > 60))
             {
                 // 大规模班级：按排聚合 + 排序计数，避免 O(N²) 逆序对与 O(座位²) 线性去重。
+                // 求解器热路径只收集违规座位集合，超过 60 人即走等价快速路径；
+                // 60 人及以下保持原逐对轨迹，基准与确定性诊断结果不变。
                 DescribeSortIssueLarge(placed, seats, byVision, reverse, minGap, issue);
                 return;
             }
@@ -1790,22 +1810,24 @@ namespace ClassSeating.Services
 
             int groups = 0, bad = 0;
             string example = null;
+            int rows = _classroom.Rows;
+            int columns = _classroom.Columns;
+            EnsureGroupHistogramBuffers(rows, columns);
             foreach (KeyValuePair<string, List<Seat>> kv in byGroup)
             {
-                if (kv.Value.Count < 2) continue;
+                int count = kv.Value.Count;
+                if (count < 2) continue;
                 groups++;
-                double distSum = 0;
-                int pairs = 0;
-                for (int i = 0; i < kv.Value.Count; i++)
+                Array.Clear(_groupHistogramRows, 0, rows);
+                Array.Clear(_groupHistogramCols, 0, columns);
+                foreach (Seat seat in kv.Value)
                 {
-                    for (int j = i + 1; j < kv.Value.Count; j++)
-                    {
-                        distSum += Math.Abs(kv.Value[i].Row - kv.Value[j].Row)
-                                 + Math.Abs(kv.Value[i].Column - kv.Value[j].Column);
-                        pairs++;
-                    }
+                    _groupHistogramRows[seat.Row]++;
+                    _groupHistogramCols[seat.Column]++;
                 }
-                double avg = pairs == 0 ? 0 : distSum / pairs;
+                long pairs = (long)count * (count - 1) / 2;
+                long distance = ComputeGroupManhattanDistance(rows, columns);
+                double avg = pairs == 0 ? 0 : (double)distance / pairs;
                 bool ok = disperse ? avg >= target : avg <= target;
                 if (ok) continue;
                 bad++;
@@ -2400,6 +2422,19 @@ namespace ClassSeating.Services
                         cornerOption = rule.GetChoiceParam(SeatingRule.ParamKeys.Corners, "四角");
                 }
 
+                Dictionary<string, long>[] seatKeyMaps = null;
+                Dictionary<string, string[]>[] deskmateMaps = null;
+                if (mode == HistoryMode.Seat)
+                {
+                    seatKeyMaps = new Dictionary<string, long>[snapshots.Count];
+                    for (int i = 0; i < snapshots.Count; i++) seatKeyMaps[i] = GetHistorySeatKeys(snapshots[i]);
+                }
+                else if (mode == HistoryMode.Deskmate)
+                {
+                    deskmateMaps = new Dictionary<string, string[]>[snapshots.Count];
+                    for (int i = 0; i < snapshots.Count; i++) deskmateMaps[i] = GetHistoryDeskmates(snapshots[i]);
+                }
+
                 foreach (Student student in matched)
                 {
                     Seat current = GetStudentSeatCached(student);
@@ -2409,12 +2444,30 @@ namespace ClassSeating.Services
                         continue;
                     }
                     considered++;
+                    long currentSeatKey = PackSeatKey(current.Row, current.Column);
                     bool allSame = true, anySame = false, allDifferent = true, anyDifferent = false;
-                    foreach (SeatingSnapshot snapshot in snapshots)
+                    for (int snapshotIndex = 0; snapshotIndex < snapshots.Count; snapshotIndex++)
                     {
-                        StudentSeatPair previous = snapshot.GetStudentSeat(student.Id);
-                        bool same = IsSameHistoryState(rule, mode, snapshot, student, current, previous,
-                            currentLayout, snapshotLayouts?[snapshot], edgeOption, cornerOption);
+                        SeatingSnapshot snapshot = snapshots[snapshotIndex];
+                        bool same;
+                        if (mode == HistoryMode.Seat)
+                        {
+                            Dictionary<string, long> seatKeys = seatKeyMaps[snapshotIndex];
+                            same = seatKeys != null && seatKeys.TryGetValue(student.Id, out long previousSeatKey)
+                                && previousSeatKey == currentSeatKey;
+                        }
+                        else if (mode == HistoryMode.Deskmate)
+                        {
+                            Dictionary<string, string[]> deskmates = deskmateMaps[snapshotIndex];
+                            same = deskmates != null && deskmates.TryGetValue(student.Id, out string[] previousMates)
+                                && SameDeskmateAsSnapshotFast(student.Id, current, previousMates);
+                        }
+                        else
+                        {
+                            StudentSeatPair previous = snapshot.GetStudentSeat(student.Id);
+                            same = IsSameHistoryState(rule, mode, snapshot, student, current, previous,
+                                currentLayout, snapshotLayouts?[snapshot], edgeOption, cornerOption);
+                        }
                         if (same) anySame = true; else allSame = false;
                         if (!same) anyDifferent = true; else allDifferent = false;
                     }
@@ -4849,6 +4902,127 @@ namespace ClassSeating.Services
         /// <summary>
         /// 当前同桌是否与快照中的同桌是同一人（“同排”不等于“同桌”）
         /// </summary>
+        private static long PackSeatKey(int row, int column)
+        {
+            return ((long)row << 32) | (uint)column;
+        }
+
+        private List<int> GetCurrentDeskGroup(int column)
+        {
+            if (_classroom == null) return [];
+            if (_solveDeskGroupByColumn != null && column >= 0 && column < _solveDeskGroupByColumn.Length)
+                return _solveDeskGroupByColumn[column] ?? [];
+            return FindDeskmateGroup(column, _classroom.DeskmateGroups);
+        }
+
+        /// <summary>
+        /// 历史快照逐学生座位键（row/column 打包；快照中停用或不存在的座位记为 -1）。
+        /// 历史快照内容在一次求解内固定，首次使用时预计算，避免每次历史评价重复索引与停用判定。
+        /// </summary>
+        private Dictionary<string, long> GetHistorySeatKeys(SeatingSnapshot snapshot)
+        {
+            if (snapshot == null) return null;
+            if (_historySeatKeyCache.TryGetValue(snapshot, out Dictionary<string, long> cached)) return cached;
+            Dictionary<string, long> map = new(StringComparer.Ordinal);
+            int fallbackColumns = _classroom?.Columns ?? snapshot.Columns;
+            if (snapshot.Assignments != null)
+            {
+                foreach (StudentSeatPair pair in snapshot.Assignments)
+                {
+                    if (pair == null || pair.StudentId == null || map.ContainsKey(pair.StudentId)) continue;
+                    map[pair.StudentId] = snapshot.IsSeatInactive(pair.Row, pair.Column, fallbackColumns)
+                        ? -1
+                        : PackSeatKey(pair.Row, pair.Column);
+                }
+            }
+            _historySeatKeyCache[snapshot] = map;
+            return map;
+        }
+
+        /// <summary>
+        /// 历史快照中每名学生的同桌学生 Id 集合；与 SameDeskmateAsSnapshot 使用同一口径，
+        /// 首次使用预计算，避免每次评价逐学生对快照座位做重复索引与分组查找。
+        /// </summary>
+        private Dictionary<string, string[]> GetHistoryDeskmates(SeatingSnapshot snapshot)
+        {
+            if (snapshot == null) return null;
+            if (_historyDeskmateCache.TryGetValue(snapshot, out Dictionary<string, string[]> cached)) return cached;
+            Dictionary<string, string[]> map = new(StringComparer.Ordinal);
+            if (_classroom == null)
+            {
+                _historyDeskmateCache[snapshot] = map;
+                return map;
+            }
+            bool hasRecordedLayout = snapshot.Rows > 0 && snapshot.Columns > 0;
+            bool snapshotHasDeskmates = hasRecordedLayout ? snapshot.HasDeskmates : _classroom.HasDeskmates;
+            if (!snapshotHasDeskmates || !_classroom.HasDeskmates)
+            {
+                _historyDeskmateCache[snapshot] = map;
+                return map;
+            }
+            List<List<int>> groups = snapshot.DeskmateGroups ?? _classroom.DeskmateGroups;
+            int snapshotColumns = snapshot.Columns > 0 ? snapshot.Columns : _classroom.Columns;
+            Dictionary<string, StudentSeatPair> firstPairs = new(StringComparer.Ordinal);
+            if (snapshot.Assignments != null)
+            {
+                foreach (StudentSeatPair pair in snapshot.Assignments)
+                {
+                    if (pair == null || string.IsNullOrEmpty(pair.StudentId) || firstPairs.ContainsKey(pair.StudentId))
+                        continue;
+                    firstPairs[pair.StudentId] = pair;
+                }
+            }
+            foreach (KeyValuePair<string, StudentSeatPair> entry in firstPairs)
+            {
+                StudentSeatPair prev = entry.Value;
+                if (snapshot.IsSeatInactive(prev.Row, prev.Column, _classroom.Columns))
+                {
+                    map[entry.Key] = [];
+                    continue;
+                }
+                List<int> prevGroup = FindDeskmateGroup(prev.Column, groups);
+                if (prevGroup.Count < 2)
+                {
+                    map[entry.Key] = [];
+                    continue;
+                }
+                List<string> mates = [];
+                foreach (int prevCol in prevGroup)
+                {
+                    if (prevCol == prev.Column || prevCol < 0 || prevCol >= snapshotColumns) continue;
+                    if (snapshot.IsSeatInactive(prev.Row, prevCol, _classroom.Columns)) continue;
+                    StudentSeatPair matePair = snapshot.FindStudentSeatAt(prev.Row, prevCol);
+                    if (matePair != null && !string.IsNullOrEmpty(matePair.StudentId)
+                        && matePair.StudentId != prev.StudentId)
+                        mates.Add(matePair.StudentId);
+                }
+                map[entry.Key] = mates.Count == 0 ? [] : mates.ToArray();
+            }
+            _historyDeskmateCache[snapshot] = map;
+            return map;
+        }
+
+        private bool SameDeskmateAsSnapshotFast(string studentId, Seat currentSeat, string[] previousMates)
+        {
+            if (_classroom == null || !_classroom.HasDeskmates || currentSeat == null || !currentSeat.IsActive
+                || currentSeat.Row < 0 || currentSeat.Row >= _classroom.Rows)
+                return false;
+            if (previousMates == null || previousMates.Length == 0) return false;
+            List<int> currentGroup = GetCurrentDeskGroup(currentSeat.Column);
+            if (currentGroup.Count < 2) return false;
+            foreach (int col in currentGroup)
+            {
+                if (col == currentSeat.Column || col < 0 || col >= _classroom.Columns) continue;
+                Seat mate = _classroom.Seats[currentSeat.Row, col];
+                if (mate == null || !mate.IsActive || mate.Student == null) continue;
+                string mateId = mate.Student.Id;
+                if (string.IsNullOrEmpty(mateId) || mateId == studentId) continue;
+                foreach (string previousId in previousMates)
+                    if (previousId == mateId) return true;
+            }
+            return false;
+        }
+
         private bool SameDeskmateAsSnapshot(SeatingSnapshot snap, Student student, Seat currentSeat)
         {
             if (snap == null || student == null || _classroom == null || currentSeat == null) return false;
@@ -5080,6 +5254,19 @@ namespace ClassSeating.Services
                     cornerOption = rule.GetChoiceParam(SeatingRule.ParamKeys.Corners, "四角");
             }
 
+            Dictionary<string, long>[] seatKeyMaps = null;
+            Dictionary<string, string[]>[] deskmateMaps = null;
+            if (mode == HistoryMode.Seat)
+            {
+                seatKeyMaps = new Dictionary<string, long>[snapshots.Count];
+                for (int i = 0; i < snapshots.Count; i++) seatKeyMaps[i] = GetHistorySeatKeys(snapshots[i]);
+            }
+            else if (mode == HistoryMode.Deskmate)
+            {
+                deskmateMaps = new Dictionary<string, string[]>[snapshots.Count];
+                for (int i = 0; i < snapshots.Count; i++) deskmateMaps[i] = GetHistoryDeskmates(snapshots[i]);
+            }
+
             int badCount = 0;
             int considered = 0;
             foreach (Student s in matched)
@@ -5091,16 +5278,34 @@ namespace ClassSeating.Services
                     continue;
                 }
                 considered++;
+                long currentSeatKey = PackSeatKey(seat.Row, seat.Column);
 
                 bool allSame = true;
                 bool anySame = false;
                 bool allDifferent = true;
                 bool anyDifferent = false;
-                foreach (SeatingSnapshot snap in snapshots)
+                for (int snapshotIndex = 0; snapshotIndex < snapshots.Count; snapshotIndex++)
                 {
-                    StudentSeatPair prev = snap.GetStudentSeat(s.Id);
-                    bool same = IsSameHistoryState(rule, mode, snap, s, seat, prev,
-                        currentLayout, snapshotLayouts?[snap], edgeOption, cornerOption);
+                    SeatingSnapshot snap = snapshots[snapshotIndex];
+                    bool same;
+                    if (mode == HistoryMode.Seat)
+                    {
+                        Dictionary<string, long> seatKeys = seatKeyMaps[snapshotIndex];
+                        same = seatKeys != null && seatKeys.TryGetValue(s.Id, out long previousSeatKey)
+                            && previousSeatKey == currentSeatKey;
+                    }
+                    else if (mode == HistoryMode.Deskmate)
+                    {
+                        Dictionary<string, string[]> deskmates = deskmateMaps[snapshotIndex];
+                        same = deskmates != null && deskmates.TryGetValue(s.Id, out string[] previousMates)
+                            && SameDeskmateAsSnapshotFast(s.Id, seat, previousMates);
+                    }
+                    else
+                    {
+                        StudentSeatPair prev = snap.GetStudentSeat(s.Id);
+                        same = IsSameHistoryState(rule, mode, snap, s, seat, prev,
+                            currentLayout, snapshotLayouts?[snap], edgeOption, cornerOption);
+                    }
 
                     if (same) anySame = true;
                     else allSame = false;
@@ -5482,6 +5687,44 @@ namespace ClassSeating.Services
             return false;
         }
 
+        private void EnsureGroupHistogramBuffers(int rows, int columns)
+        {
+            if (_groupHistogramRows.Length < rows)
+                _groupHistogramRows = new int[rows];
+            if (_groupHistogramCols.Length < columns)
+                _groupHistogramCols = new int[columns];
+        }
+
+        /// <summary>
+        /// 根据当前行/列直方图计算同组所有两两曼哈顿距离之和（结果与逐对枚举完全一致）。
+        /// </summary>
+        private long ComputeGroupManhattanDistance(int rows, int columns)
+        {
+            long rowDistance = 0;
+            long prefixCount = 0;
+            long prefixSum = 0;
+            for (int r = 0; r < rows; r++)
+            {
+                int count = _groupHistogramRows[r];
+                if (count == 0) continue;
+                rowDistance += count * (r * prefixCount - prefixSum);
+                prefixCount += count;
+                prefixSum += (long)r * count;
+            }
+            long colDistance = 0;
+            prefixCount = 0;
+            prefixSum = 0;
+            for (int c = 0; c < columns; c++)
+            {
+                int count = _groupHistogramCols[c];
+                if (count == 0) continue;
+                colDistance += count * (c * prefixCount - prefixSum);
+                prefixCount += count;
+                prefixSum += (long)c * count;
+            }
+            return rowDistance + colDistance;
+        }
+
         private bool EvalGroupConcentrate(SeatingRule rule, out double deviation)
         {
             deviation = 0;
@@ -5502,21 +5745,26 @@ namespace ClassSeating.Services
 
             int badGroups = 0;
             int groups = 0;
+            int rows = _classroom.Rows;
+            int columns = _classroom.Columns;
+            EnsureGroupHistogramBuffers(rows, columns);
             foreach (KeyValuePair<string, List<Seat>> kv in byGroup)
             {
-                if (kv.Value.Count < 2) continue;
-                double distSum = 0;
-                int pairs = 0;
-                for (int i = 0; i < kv.Value.Count; i++)
+                int count = kv.Value.Count;
+                if (count < 2) continue;
+                // 成对曼哈顿距离可在 O(同组人数 + 行数 + 列数) 内求出：
+                // 先统计行/列直方图，再按前缀人数与前缀坐标和累加绝对差；
+                // 结果为整数且与逐对求和完全一致，避免大班同组规则每次评价 O(k²)。
+                Array.Clear(_groupHistogramRows, 0, rows);
+                Array.Clear(_groupHistogramCols, 0, columns);
+                foreach (Seat seat in kv.Value)
                 {
-                    for (int j = i + 1; j < kv.Value.Count; j++)
-                    {
-                        distSum += Math.Abs(kv.Value[i].Row - kv.Value[j].Row)
-                                 + Math.Abs(kv.Value[i].Column - kv.Value[j].Column);
-                        pairs++;
-                    }
+                    _groupHistogramRows[seat.Row]++;
+                    _groupHistogramCols[seat.Column]++;
                 }
-                double avg = pairs == 0 ? 0 : distSum / pairs;
+                long pairs = (long)count * (count - 1) / 2;
+                long distance = ComputeGroupManhattanDistance(rows, columns);
+                double avg = pairs == 0 ? 0 : (double)distance / pairs;
                 groups++;
                 if (avg > target) badGroups++;
             }

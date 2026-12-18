@@ -23,6 +23,8 @@ internal static class Program
             return SeatingBenchmark.RunCli(args);
         if (args.Length > 0 && string.Equals(args[0], "--diagnose-quality", StringComparison.OrdinalIgnoreCase))
             return SeatingQualityDiagnostics.Run();
+        if (args.Length > 0 && string.Equals(args[0], "--diagnose-large-class", StringComparison.OrdinalIgnoreCase))
+            return SeatingLargeClassDiagnostics.Run(args.Length > 1 ? args[1] : null);
         if (args.Length > 0 && string.Equals(args[0], "--benchmark-60x60", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunFull60Cli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-sort-60x60", StringComparison.OrdinalIgnoreCase))
@@ -347,7 +349,10 @@ internal static class Program
             Test("端到端主链路导入固定规则求解统计导出保存重载", EndToEndChainRoundTripAndExports),
             Test("班级信息编辑同步结果历史且保留最近结果", ClassInfoEditSyncsResultHistory),
             Test("悬空规则架引用载入清理并警告", DanglingRuleFolderReferenceNormalized),
-            Test("最近打开数量上限修改后立即生效", RecentFileLimitAppliedImmediately)
+            Test("最近打开数量上限修改后立即生效", RecentFileLimitAppliedImmediately),
+            Test("大班同组相邻评价与逐组暴力距离一致", LargeGroupConcentrateHistogramMatchesBruteForce),
+            Test("大班排序违规定位中规模快速路径与逐对一致", LargeSortIssueFastPathMidScaleMatchesPairCount),
+            Test("大班历史座位与同桌预计算缓存评价一致", LargeHistoryCacheMatchesBruteForce)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -17169,6 +17174,394 @@ internal static class Program
         List<string> one = settings.GetRecentFiles();
         Assert(one.Count == 1 && one[0].EndsWith("newest.seat"),
             "上限为 1 时添加最近文件未正确裁剪");
+    }
+
+    private static void LargeGroupConcentrateHistogramMatchesBruteForce()
+    {
+        const int rows = 20, columns = 20, count = 360;
+        var room = new Classroom(rows, columns);
+        int[] groupSizes = [100, 80, 60, 59, 50, 10, 1];
+        List<int>[] groupSeats = new List<int>[groupSizes.Length];
+        groupSeats[0] = Enumerable.Range(0, 100).ToList();
+        groupSeats[1] = Enumerable.Range(100, 80).ToList();
+        groupSeats[2] = Enumerable.Range(180, 60).ToList();
+        groupSeats[4] = Enumerable.Range(240, 50).ToList();
+        groupSeats[5] = [299, 300, 319, 320, 339, 340, 359, 360, 379, 399];
+        HashSet<int> taken = [];
+        foreach (int groupIndex in new[] { 0, 1, 2, 4, 5 })
+            foreach (int seatIndex in groupSeats[groupIndex])
+                Assert(taken.Add(seatIndex), "同组相邻测试构造出现重复座位：" + seatIndex);
+        List<int> leftover = [];
+        for (int seatIndex = 0; seatIndex < rows * columns; seatIndex++)
+            if (!taken.Contains(seatIndex)) leftover.Add(seatIndex);
+        groupSeats[3] = [];
+        for (int k = 0; k < groupSizes[3]; k++)
+        {
+            int pick = k * (leftover.Count - 1) / (groupSizes[3] - 1);
+            int seatIndex = leftover[pick];
+            Assert(taken.Add(seatIndex), "同组相邻分散组构造出现重复座位：" + seatIndex);
+            groupSeats[3].Add(seatIndex);
+        }
+        int extraSeat = leftover.First(i => !taken.Contains(i));
+        taken.Add(extraSeat);
+        groupSeats[6] = [extraSeat];
+
+        List<Student> students = [];
+        Dictionary<Student, (int Row, int Column)> positionByStudent = [];
+        int number = 0;
+        for (int g = 0; g < groupSizes.Length; g++)
+        {
+            Assert(groupSeats[g].Count == groupSizes[g], "同组相邻测试分组座位数量不一致：" + g);
+            foreach (int seatIndex in groupSeats[g])
+            {
+                Student student = Student("lg" + number, "大班学生" + number);
+                student.Group = "第" + (g + 1) + "组";
+                students.Add(student);
+                int row = seatIndex / columns, column = seatIndex % columns;
+                room.Seats[row, column].Student = student;
+                positionByStudent[student] = (row, column);
+                number++;
+            }
+        }
+        Assert(students.Count == count, "同组相邻测试学生数量错误");
+
+        Dictionary<string, List<Student>> byGroup = [];
+        foreach (Student student in students)
+        {
+            if (!byGroup.TryGetValue(student.Group, out List<Student> list))
+                byGroup[student.Group] = list = [];
+            list.Add(student);
+        }
+        Dictionary<string, double> avgByGroup = [];
+        foreach (KeyValuePair<string, List<Student>> entry in byGroup)
+        {
+            if (entry.Value.Count < 2) continue;
+            long distance = 0;
+            for (int i = 0; i < entry.Value.Count; i++)
+            {
+                var a = positionByStudent[entry.Value[i]];
+                for (int j = i + 1; j < entry.Value.Count; j++)
+                {
+                    var b = positionByStudent[entry.Value[j]];
+                    distance += Math.Abs(a.Row - b.Row) + Math.Abs(a.Column - b.Column);
+                }
+            }
+            long pairs = (long)entry.Value.Count * (entry.Value.Count - 1) / 2;
+            avgByGroup[entry.Key] = (double)distance / pairs;
+        }
+        int target = 0;
+        for (int t = 1; t <= 80; t++)
+        {
+            int badNow = avgByGroup.Values.Count(v => v > t);
+            if (badNow > 0 && badNow < avgByGroup.Count)
+            {
+                target = t;
+                break;
+            }
+        }
+        Assert(target > 0 && avgByGroup.Count >= 5, "同组相邻测试应能构造出部分达标与部分未达标小组");
+
+        HashSet<string> badGroups = [.. avgByGroup.Where(kv => kv.Value > target).Select(kv => kv.Key)];
+        int expectedBadGroups = badGroups.Count;
+        double expectedDeviation = (double)expectedBadGroups / avgByGroup.Count;
+        HashSet<int> expectedSeats = [];
+        foreach (Student student in students)
+        {
+            if (!badGroups.Contains(student.Group)) continue;
+            var pos = positionByStudent[student];
+            expectedSeats.Add(pos.Row * 1000 + pos.Column);
+        }
+
+        var rule = new SeatingRule(RuleType.GroupConcentrate, "大班同组相邻")
+        {
+            Id = "large-group-concentrate",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+        rule.SetParam(SeatingRule.ParamKeys.Distance,
+            target.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var engine = new RuleEngine(room, students, [rule]);
+        RuleAnalysis analysis = engine.AnalyzeRule(rule);
+        Assert(!analysis.IsSatisfied && engine.EvaluateRule(rule) == false, "部分小组未达标时同组相邻不应判满足");
+        Assert(Math.Abs(analysis.Deviation - expectedDeviation) <= 1e-9,
+            "同组相邻偏差比例与逐对暴力不一致：" + analysis.Deviation + " vs " + expectedDeviation);
+        Assert(analysis.Explanation.Contains(expectedBadGroups + "/" + avgByGroup.Count + " 个小组未达到"),
+            "同组相邻说明中的未达标组数与逐对暴力不一致：" + analysis.Explanation);
+        HashSet<int> actualSeats = [.. analysis.Seats.Select(seat => seat.Row * 1000 + seat.Column)];
+        Assert(actualSeats.SetEquals(expectedSeats),
+            "同组相邻违规座位与未达标小组成员不一致：" + actualSeats.Count + " vs " + expectedSeats.Count);
+    }
+
+    private static void LargeSortIssueFastPathMidScaleMatchesPairCount()
+    {
+        const int rows = 15, columns = 14, count = 180;
+        var room = new Classroom(rows, columns);
+        List<Student> students = [];
+        for (int i = 0; i < count; i++)
+        {
+            Student student = Student("ms" + i, "中规模学生" + i);
+            student.Height = 145 + ((i * 29 + i * i * 3) % 45);
+            students.Add(student);
+        }
+        var rule = new SeatingRule(RuleType.HeightSort, "中规模身高排序")
+        {
+            Id = "large-sort-mid",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        rule.ApplyCatalogDefaults();
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+        Seat[] seatByStudent = new Seat[count];
+        for (int i = 0; i < count; i++)
+        {
+            int index = (i * 53 + 7) % (rows * columns);
+            Seat seat = room.Seats[index / columns, index % columns];
+            Assert(seat.Student == null, "中规模排序测试构造出现重复座位");
+            seat.Student = students[i];
+            seatByStudent[i] = seat;
+        }
+        int expectedComparable = 0, expectedBad = 0;
+        HashSet<int> expectedSeats = [];
+        double minGap = Math.Max(0, rule.GetParamDouble(SeatingRule.ParamKeys.MinGap, 3.0));
+        for (int i = 0; i < count; i++)
+        {
+            for (int j = i + 1; j < count; j++)
+            {
+                double gap = students[i].Height - students[j].Height;
+                if (Math.Abs(gap) <= minGap + 1e-9) continue;
+                expectedComparable++;
+                bool iFirst = gap < 0;
+                Seat ahead = iFirst ? seatByStudent[i] : seatByStudent[j];
+                Seat behind = iFirst ? seatByStudent[j] : seatByStudent[i];
+                if (behind.Row >= ahead.Row) continue;
+                expectedBad++;
+                expectedSeats.Add(ahead.Row * 1000 + ahead.Column);
+                expectedSeats.Add(behind.Row * 1000 + behind.Column);
+            }
+        }
+        Assert(expectedComparable > 0 && expectedBad > 0, "中规模排序测试布局应包含可比对与逆序对");
+        var engine = new RuleEngine(room, students, [rule]);
+        RuleAnalysis analysis = engine.AnalyzeRule(rule);
+        Assert(!analysis.IsSatisfied && !engine.EvaluateRule(rule), "中规模排序违规应判未满足");
+        Assert(analysis.EvaluatedCount == expectedComparable && analysis.IssueCount == expectedBad,
+            "中规模排序违规统计与逐对口径不一致：" + analysis.IssueCount + "/" + analysis.EvaluatedCount
+            + "，期望 " + expectedBad + "/" + expectedComparable);
+        HashSet<int> actualSeats = [.. analysis.Seats.Select(seat => seat.Row * 1000 + seat.Column)];
+        Assert(actualSeats.SetEquals(expectedSeats),
+            "中规模排序明细违规座位与逐对口径不一致：" + actualSeats.Count + " vs " + expectedSeats.Count);
+        HashSet<int> fastSeats = engine.CollectOffenderSeatKeys(rule.Id);
+        Assert(fastSeats.SetEquals(expectedSeats),
+            "中规模排序求解快速路径违规座位与逐对口径不一致：" + fastSeats.Count + " vs " + expectedSeats.Count);
+    }
+
+    private static void LargeHistoryCacheMatchesBruteForce()
+    {
+        const int rows = 10, columns = 12, count = 120;
+        var room = new Classroom(rows, columns) { StudentsPerDesk = 2, HasDeskmates = true };
+        room.ResetDeskmateGroupsToDefault(2);
+        List<Student> students = [];
+        for (int i = 0; i < count; i++)
+        {
+            Student student = Student("lh" + i, "历史学生" + i);
+            student.Height = 150 + i % 30;
+            students.Add(student);
+            room.Seats[i / columns, i % columns].Student = student;
+        }
+        SeatingSnapshot BuildSnapshot(string name, DateTime time, Func<int, int> seatIndex)
+        {
+            var snapshot = new SeatingSnapshot
+            {
+                Name = name,
+                CreateTime = time,
+                Rows = rows,
+                Columns = columns,
+                HasDeskmates = true,
+                StudentsPerDesk = 2,
+                InactiveSeats = [],
+                DeskmateGroups = room.DeskmateGroups.Select(g => new List<int>(g)).ToList()
+            };
+            for (int i = 0; i < count; i++)
+            {
+                int index = seatIndex(i);
+                snapshot.Assignments.Add(new StudentSeatPair
+                {
+                    StudentId = students[i].Id,
+                    Row = index / columns,
+                    Column = index % columns
+                });
+            }
+            return snapshot;
+        }
+        SeatingSnapshot snap1 = BuildSnapshot("历史同桌不变换座", new DateTime(2026, 2, 1),
+            i => (i / columns) * columns + ((i % columns) ^ 1));
+        SeatingSnapshot snap2 = BuildSnapshot("历史部分保持原座", new DateTime(2026, 2, 2),
+            i => i < 40 ? i : 40 + ((i - 40 + 1) % 80));
+        List<SeatingSnapshot> history = [snap1, snap2];
+
+        var snap1StudentSeat = new Dictionary<string, (int Row, int Col)>();
+        var snap2StudentSeat = new Dictionary<string, (int Row, int Col)>();
+        var snap1SeatStudent = new Dictionary<(int Row, int Col), string>();
+        var snap2SeatStudent = new Dictionary<(int Row, int Col), string>();
+        foreach (StudentSeatPair pair in snap1.Assignments)
+        {
+            snap1StudentSeat[pair.StudentId] = (pair.Row, pair.Column);
+            snap1SeatStudent[(pair.Row, pair.Column)] = pair.StudentId;
+        }
+        foreach (StudentSeatPair pair in snap2.Assignments)
+        {
+            snap2StudentSeat[pair.StudentId] = (pair.Row, pair.Column);
+            snap2SeatStudent[(pair.Row, pair.Column)] = pair.StudentId;
+        }
+        List<int> DeskGroupColumns(int column)
+        {
+            foreach (List<int> group in room.DeskmateGroups)
+                if (group != null && group.Contains(column)) return group;
+            return [];
+        }
+        Dictionary<string, HashSet<string>> currentMates = [];
+        foreach (Student student in students)
+        {
+            Seat seat = room.GetStudentSeat(student);
+            HashSet<string> mates = [];
+            foreach (int col in DeskGroupColumns(seat.Column))
+            {
+                if (col == seat.Column || col < 0 || col >= columns) continue;
+                Seat mateSeat = room.Seats[seat.Row, col];
+                if (mateSeat.IsActive && mateSeat.Student != null && mateSeat.Student.Id != student.Id)
+                    mates.Add(mateSeat.Student.Id);
+            }
+            currentMates[student.Id] = mates;
+        }
+        bool SameDeskInSnapshot(Dictionary<string, (int Row, int Col)> studentSeat,
+            Dictionary<(int Row, int Col), string> seatStudent, SeatingSnapshot snapshot, Student student)
+        {
+            if (!studentSeat.TryGetValue(student.Id, out var prev)) return false;
+            if (snapshot.IsSeatInactive(prev.Row, prev.Col, columns)) return false;
+            foreach (int col in DeskGroupColumns(prev.Col))
+            {
+                if (col == prev.Col || col < 0 || col >= columns) continue;
+                if (snapshot.IsSeatInactive(prev.Row, col, columns)) continue;
+                if (!seatStudent.TryGetValue((prev.Row, col), out string mateId)) continue;
+                if (mateId != student.Id && currentMates[student.Id].Contains(mateId)) return true;
+            }
+            return false;
+        }
+        bool[] snap1SameSeat = new bool[count], snap2SameSeat = new bool[count];
+        bool[] snap1SameDesk = new bool[count], snap2SameDesk = new bool[count];
+        for (int i = 0; i < count; i++)
+        {
+            Student student = students[i];
+            Seat current = room.GetStudentSeat(student);
+            var currentKey = (Row: current.Row, Col: current.Column);
+            snap1SameSeat[i] = snap1StudentSeat.TryGetValue(student.Id, out var p1)
+                && !snap1.IsSeatInactive(p1.Row, p1.Col, columns) && p1 == currentKey;
+            snap2SameSeat[i] = snap2StudentSeat.TryGetValue(student.Id, out var p2)
+                && !snap2.IsSeatInactive(p2.Row, p2.Col, columns) && p2 == currentKey;
+            snap1SameDesk[i] = SameDeskInSnapshot(snap1StudentSeat, snap1SeatStudent, snap1, student);
+            snap2SameDesk[i] = SameDeskInSnapshot(snap2StudentSeat, snap2SeatStudent, snap2, student);
+        }
+
+        var seatAny = new SeatingRule(RuleType.NotSameSeatAsPrev, "座位任一不同")
+        {
+            Id = "hist-seat-any",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low,
+            HistoryCompareCount = 2,
+            HistoryCompareAll = false
+        };
+        var seatAll = new SeatingRule(RuleType.NotSameSeatAsPrev, "座位全部不同")
+        {
+            Id = "hist-seat-all",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low,
+            HistoryCompareCount = 2,
+            HistoryCompareAll = true
+        };
+        var deskAny = new SeatingRule(RuleType.NotSameDeskmateAsPrev, "同桌任一不同")
+        {
+            Id = "hist-desk-any",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low,
+            HistoryCompareCount = 2,
+            HistoryCompareAll = false
+        };
+        var deskAll = new SeatingRule(RuleType.NotSameDeskmateAsPrev, "同桌全部不同")
+        {
+            Id = "hist-desk-all",
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Low,
+            HistoryCompareCount = 2,
+            HistoryCompareAll = true
+        };
+        List<SeatingRule> rules = [seatAny, seatAll, deskAny, deskAll];
+        foreach (SeatingRule rule in rules)
+        {
+            rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "100");
+            rule.SetParam(SeatingRule.ParamKeys.Count, "2");
+        }
+        var cases = new (SeatingRule Rule, bool IsDesk, bool CompareAll)[]
+        {
+            (seatAny, false, false),
+            (seatAll, false, true),
+            (deskAny, true, false),
+            (deskAll, true, true)
+        };
+        bool sawPartial = false;
+        var expectedByRule = new Dictionary<string, (int Bad, HashSet<int> Seats)>();
+        foreach (var testCase in cases)
+        {
+            int expectedBad = 0;
+            HashSet<int> expectedSeatKeys = [];
+            for (int i = 0; i < count; i++)
+            {
+                bool same1 = testCase.IsDesk ? snap1SameDesk[i] : snap1SameSeat[i];
+                bool same2 = testCase.IsDesk ? snap2SameDesk[i] : snap2SameSeat[i];
+                bool satisfied = testCase.CompareAll ? !(same1 || same2) : !(same1 && same2);
+                if (satisfied) continue;
+                expectedBad++;
+                expectedSeatKeys.Add((i / columns) * 1000 + (i % columns));
+            }
+            if (expectedBad > 0 && expectedBad < count) sawPartial = true;
+            expectedByRule[testCase.Rule.Id] = (expectedBad, expectedSeatKeys);
+        }
+        Assert(sawPartial, "历史缓存测试应覆盖部分未达标情形");
+
+        var engine = new RuleEngine(room, students, rules);
+        engine.SetHistorySnapshots(history);
+        void VerifyEngine(RuleEngine target, string phase)
+        {
+            foreach (var testCase in cases)
+            {
+                var expected = expectedByRule[testCase.Rule.Id];
+                double expectedDeviation = (double)expected.Bad / count;
+                RuleAnalysis analysis = target.AnalyzeRule(testCase.Rule);
+                Assert(analysis.IsSatisfied == (expected.Bad == 0),
+                    phase + "历史规则满足判定与暴力不一致：" + testCase.Rule.Name);
+                Assert(Math.Abs(analysis.Deviation - expectedDeviation) <= 1e-9,
+                    phase + "历史规则偏差与暴力不一致：" + testCase.Rule.Name + " "
+                    + analysis.Deviation + " vs " + expectedDeviation);
+                Assert(target.EvaluateRule(testCase.Rule) == (expected.Bad == 0),
+                    phase + "历史规则 EvaluateRule 与暴力不一致：" + testCase.Rule.Name);
+                HashSet<int> actualSeats = [.. analysis.Seats.Select(seat => seat.Row * 1000 + seat.Column)];
+                Assert(actualSeats.SetEquals(expected.Seats),
+                    phase + "历史规则违规座位与暴力不一致：" + testCase.Rule.Name);
+            }
+        }
+        VerifyEngine(engine, "普通路径");
+        var solveEngine = new RuleEngine(room, students, rules);
+        solveEngine.SetHistorySnapshots(history);
+        solveEngine.BeginSolveSelectionCache();
+        try
+        {
+            VerifyEngine(solveEngine, "求解缓存路径");
+        }
+        finally
+        {
+            solveEngine.EndSolveSelectionCache();
+        }
+        VerifyEngine(solveEngine, "求解缓存清理后");
+        VerifyEngine(engine, "普通路径复验");
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,
