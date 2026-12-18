@@ -342,7 +342,8 @@ internal static class Program
             Test("组合规则仅类型未同步标志时描述校验与统计一致", TypeOnlyCompositeConsumersConsistent),
             Test("规则组嵌套深度上限在预检诊断与编辑校验一致", CompositeDepthLimitConsistent),
             Test("多级嵌套硬且固定座位与成对硬约束预检生效", NestedHardAndFixedSeatAndPairPreflight),
-            Test("嵌套规则组仅根优先级参与计分", NestedCompositeUsesOnlyRootPriority)
+            Test("嵌套规则组仅根优先级参与计分", NestedCompositeUsesOnlyRootPriority),
+            Test("全局交互提示与快捷键帮助文案一致", GlobalUiTextAndShortcutHelpConsistent)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -16676,6 +16677,41 @@ internal static class Program
             "多级嵌套规则组根罚分被内层/叶子的 Hard 优先级污染：" + penalty);
         Assert(hardTotal == 0 && softTotal == 1,
             "多级嵌套规则组未按最外层根优先级分区：" + hardTotal + "/" + softTotal);
+    }
+
+    private static void GlobalUiTextAndShortcutHelpConsistent()
+    {
+        string help = WorkflowText.AboutHelpText();
+        foreach (string key in new[] { "Ctrl+N", "Ctrl+O", "Ctrl+S", "Ctrl+Shift+S", "Ctrl+R", "Ctrl+P",
+            "Ctrl+Z", "Ctrl+Y", "F5", "Esc", "Ctrl+T", "Ctrl+W", "Ctrl+Tab", "Ctrl+Shift+Tab",
+            "Ctrl+1…7", "Ctrl+F", "F2", "Delete", "Ctrl+A", "Enter" })
+            Assert(help.Contains(key), "帮助快捷键列表缺少：" + key);
+        Assert(help.Contains("Ctrl+F 聚焦当前页搜索框（学生 / 规则 / 座位图快照 / 设置 / 班级库）"),
+            "帮助中的 Ctrl+F 范围未与有搜索框的页面一致：" + help);
+        Assert(help.Contains("Ctrl+A 全选当前列表") && help.Contains("快照列表：Enter 恢复")
+            && help.Contains("Shift+F10"),
+            "帮助未列出学生全选或快照/座位图键盘操作");
+        Assert(help.Contains("子规则只随规则组生效") && help.Contains("优先级是唯一的强度控制"),
+            "帮助中的规则说明缺失或漂移");
+
+        Assert(WorkflowText.NoClassStatus == "请先新建或打开一个班级"
+            && WorkflowText.CopyFailedStatus == "复制失败：无法访问剪贴板",
+            "无班级/剪贴板失败提示常量不一致");
+        Assert(WorkflowText.SnapshotHint.Contains("Enter") && WorkflowText.SnapshotHint.Contains("Ctrl+Z"),
+            "快照提示与列表快捷键不一致：" + WorkflowText.SnapshotHint);
+        Assert(WorkflowText.SnapshotEmptyHint(true).Contains("筛选条件")
+            && WorkflowText.SnapshotEmptyHint(true).Contains("清空搜索")
+            && WorkflowText.SnapshotEmptyHint(false).Contains("保存当前布局"),
+            "快照空状态提示未区分无快照与筛选无结果");
+        Assert(WorkflowText.SettingsEmptyHint().Contains("全部")
+            && WorkflowText.SettingsEmptyHint().Contains("关键字"),
+            "设置搜索空状态未提示调整关键字或分类");
+
+        Assert(InteractionPolicy.CanUndoRedo(true, false, false)
+            && !InteractionPolicy.CanUndoRedo(false, false, false)
+            && !InteractionPolicy.CanUndoRedo(true, true, false)
+            && !InteractionPolicy.CanUndoRedo(true, false, true),
+            "撤销/重做可用性判断与忙碌/排座状态不一致");
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,

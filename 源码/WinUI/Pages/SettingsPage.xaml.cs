@@ -104,8 +104,16 @@ namespace ClassSeating.WinUI.Pages
 
         private void Search_TextChanged(object sender, TextChangedEventArgs e)
         {
+            BtnClearSearch.Visibility = string.IsNullOrEmpty(TxtSearch.Text)
+                ? Visibility.Collapsed : Visibility.Visible;
             if (_loading) return;
             Rebuild();
+        }
+
+        private void BtnClearSearch_Click(object sender, RoutedEventArgs e)
+        {
+            TxtSearch.Text = "";
+            TxtSearch.Focus(FocusState.Programmatic);
         }
 
         private void Category_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -159,7 +167,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 TextBlock empty = new()
                 {
-                    Text = "没有匹配的设置，换个关键字试试。",
+                    Text = WorkflowText.SettingsEmptyHint(),
                     Style = QuietStyle()
                 };
                 SettingsHost.Children.Add(empty);

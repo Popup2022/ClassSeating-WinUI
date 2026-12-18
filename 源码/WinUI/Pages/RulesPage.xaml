@@ -348,7 +348,8 @@
                             AutomationProperties.Name="取消编辑"
                             ToolTipService.ToolTip="放弃当前未保存的修改并回到新增规则"
                             Click="BtnCancelEdit_Click" />
-                    <TextBlock Text="保存后立即参与排座评价。" FontSize="11" Opacity="0.6"
+                    <TextBlock Text="保存后立即参与排座评价。" FontSize="11"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                VerticalAlignment="Center" />
                 </StackPanel>
             </Grid>

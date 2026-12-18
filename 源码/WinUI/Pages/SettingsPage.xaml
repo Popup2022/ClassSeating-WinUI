@@ -20,10 +20,18 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
             <TextBlock Text="设置" Style="{StaticResource PageTitleStyle}" />
-            <TextBox x:Name="TxtSearch" Grid.Row="1" PlaceholderText="搜索设置…"
-                     AutomationProperties.Name="搜索设置"
-                     ToolTipService.ToolTip="按关键字搜索全部设置（Ctrl+F 聚焦搜索框）"
-                     TextChanged="Search_TextChanged" />
+            <Grid Grid.Row="1">
+                <TextBox x:Name="TxtSearch" PlaceholderText="搜索设置…"
+                         AutomationProperties.Name="搜索设置"
+                         ToolTipService.ToolTip="按关键字搜索全部设置（Ctrl+F 聚焦搜索框）"
+                         TextChanged="Search_TextChanged" />
+                <Button x:Name="BtnClearSearch" Content="✕" Width="28" Height="28" Padding="0"
+                        FontSize="11" Style="{StaticResource QuietButtonStyle}"
+                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0"
+                        Visibility="Collapsed" ToolTipService.ToolTip="清空搜索"
+                        AutomationProperties.Name="清空搜索"
+                        Click="BtnClearSearch_Click" />
+            </Grid>
             <ListView x:Name="ListCategories" Grid.Row="2" SelectionMode="Single"
                       AutomationProperties.Name="设置分类"
                       ToolTipService.ToolTip="选择设置分类以筛选右侧设置项"

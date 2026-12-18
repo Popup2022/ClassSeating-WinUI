@@ -1166,7 +1166,7 @@ namespace ClassSeating.WinUI
         {
             if (_state.Class == null)
             {
-                _state.RaiseStatus("请先新建或打开一个班级");
+                _state.RaiseStatus(WorkflowText.NoClassStatus);
                 return;
             }
             if (_state.IsArranging)
@@ -1259,7 +1259,7 @@ namespace ClassSeating.WinUI
         {
             if (_state == null || _state.Class == null || _state.Class.Classroom == null)
             {
-                _state?.RaiseStatus("请先新建或打开一个班级");
+                _state?.RaiseStatus(WorkflowText.NoClassStatus);
                 return;
             }
             MenuFlyout flyout = new();
@@ -1345,20 +1345,7 @@ namespace ClassSeating.WinUI
                 CrashLog.Note("AboutVersionRead", ex.ToString());
             }
 
-            string help =
-                "常用快捷键：\n" +
-                "· Ctrl+N 新建班级　Ctrl+O 打开　Ctrl+S 保存　Ctrl+Shift+S 另存为\n" +
-                "· Ctrl+R 最近打开　Ctrl+P 打印　Ctrl+Z 撤销　Ctrl+Y 重做\n" +
-                "· F5 自动排座　Esc 取消排座 / 退出演示并关闭顶部提示\n" +
-                "· Ctrl+T 新建标签页　Ctrl+W 关闭标签页　Ctrl+Tab / Ctrl+Shift+Tab 切换标签页\n" +
-                "· Ctrl+1…7 切换页面（座位图 / 学生 / 布局 / 规则 / 统计 / 设置 / 班级库）\n" +
-                "· Ctrl+F 聚焦当前页搜索框；学生页 F2 编辑选中学生、Delete 删除选中学生\n\n" +
-                "规则说明：\n" +
-                "· 在“排座规则”页先选分类，再选择规范动作；\n" +
-                "· 方向可选“必须满足”或“禁止出现”，用同一个规范动作精确控制；\n" +
-                "· 优先级是唯一的强度控制，越高的规则会被越优先满足；\n" +
-                "· 多条规则可以组合成规则组（支持多级嵌套的规则链），子规则只随规则组生效；\n" +
-                "· 在座位图上右键座位可以安排学生、固定位置或停用座位。";
+            string help = WorkflowText.AboutHelpText();
 
             StackPanel content = new() { Spacing = 14, MaxWidth = 480 };
             content.Children.Add(BuildAuthorHeader(version));
@@ -1452,7 +1439,7 @@ namespace ClassSeating.WinUI
         {
             if (_state.Class == null)
             {
-                _state.RaiseStatus("请先新建或打开一个班级");
+                _state.RaiseStatus(WorkflowText.NoClassStatus);
                 return false;
             }
             try
@@ -1621,7 +1608,7 @@ namespace ClassSeating.WinUI
             }
             if (_state == null || _state.Class == null)
             {
-                _state?.RaiseStatus("请先新建或打开一个班级");
+                _state?.RaiseStatus(WorkflowText.NoClassStatus);
                 return;
             }
             if (_state.Class.Students.Count == 0)
@@ -1647,6 +1634,7 @@ namespace ClassSeating.WinUI
             }
             _isBusy = true;
             BtnArrange.IsEnabled = false;
+            UpdateStatus();
             BusyRing.IsActive = true;
             ArrangeProgress.IsIndeterminate = true;
             ArrangeProgress.Visibility = Visibility.Visible;
@@ -3343,7 +3331,7 @@ namespace ClassSeating.WinUI
             if (Helpers.ClipboardHelper.SetText(text))
                 _state.RaiseStatus("已复制到剪贴板");
             else
-                _state.RaiseStatus("复制失败：无法访问剪贴板");
+                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
 
         private void RevealInExplorer(string path)
@@ -3432,7 +3420,7 @@ namespace ClassSeating.WinUI
             if (_state.LastAutoSaveError != null)
             {
                 AutoSaveText.Text = "自动保存失败";
-                AutoSaveText.Foreground = new SolidColorBrush(Color.FromArgb(255, 196, 43, 28));
+                AutoSaveText.Foreground = Visuals.CriticalTextBrush(RootGrid);
                 ToolTipService.SetToolTip(AutoSaveText,
                     "自动保存失败：" + _state.LastAutoSaveError + "\n保存位置：" + _state.AutoSavePath);
             }
@@ -3489,16 +3477,20 @@ namespace ClassSeating.WinUI
                 capacity = usage.Capacity;
                 StatusSeatText.Text = "座位：" + seated + "/" + capacity;
             }
-            BtnUndo.IsEnabled = _state.CanUndo && !_isBusy;
-            BtnRedo.IsEnabled = _state.CanRedo && !_isBusy;
+            BtnUndo.IsEnabled = InteractionPolicy.CanUndoRedo(_state.CanUndo, _isBusy, _state.IsArranging);
+            BtnRedo.IsEnabled = InteractionPolicy.CanUndoRedo(_state.CanRedo, _isBusy, _state.IsArranging);
             string undoName = _state.NextUndoName;
             string redoName = _state.NextRedoName;
-            ToolTipService.SetToolTip(BtnUndo, _state.CanUndo && !string.IsNullOrEmpty(undoName)
-                ? "撤销：" + undoName + " (Ctrl+Z)"
-                : "撤销 (Ctrl+Z)");
-            ToolTipService.SetToolTip(BtnRedo, _state.CanRedo && !string.IsNullOrEmpty(redoName)
-                ? "重做：" + redoName + " (Ctrl+Y)"
-                : "重做 (Ctrl+Y)");
+            ToolTipService.SetToolTip(BtnUndo, _state.IsArranging
+                ? "正在自动排座，请稍候再撤销 (Ctrl+Z)"
+                : (_state.CanUndo && !string.IsNullOrEmpty(undoName)
+                    ? "撤销：" + undoName + " (Ctrl+Z)"
+                    : "撤销 (Ctrl+Z)"));
+            ToolTipService.SetToolTip(BtnRedo, _state.IsArranging
+                ? "正在自动排座，请稍候再重做 (Ctrl+Y)"
+                : (_state.CanRedo && !string.IsNullOrEmpty(redoName)
+                    ? "重做：" + redoName + " (Ctrl+Y)"
+                    : "重做 (Ctrl+Y)"));
             string dirty = _state.IsDirty ? " *" : "";
             Title = "班级排座系统" + dirty;
             DirtyDot.Visibility = _state.IsDirty ? Visibility.Visible : Visibility.Collapsed;

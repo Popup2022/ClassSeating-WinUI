@@ -66,5 +66,11 @@ namespace ClassSeating.WinUI.Helpers
         {
             return !isArranging && !isPreviewing && !isPresentationMode;
         }
+
+        /// <summary>撤销/重做按钮可用性：有对应历史且不在排座/其他忙碌操作中。</summary>
+        public static bool CanUndoRedo(bool hasHistory, bool isBusy, bool isArranging)
+        {
+            return hasHistory && !isBusy && !isArranging;
+        }
     }
 }

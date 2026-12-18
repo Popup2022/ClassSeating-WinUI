@@ -798,7 +798,7 @@ namespace ClassSeating.WinUI.Pages
                     }
 
                     Border bd = new Border();
-                    bd.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 0, 120, 212));
+                    bd.Background = Visuals.Brush(this, p => p.DeskmateBackdrop);
                     bd.CornerRadius = new CornerRadius(8);
                     bd.Margin = new Thickness(2);
                     bd.IsHitTestVisible = false;

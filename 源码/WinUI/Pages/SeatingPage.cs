@@ -509,9 +509,7 @@ namespace ClassSeating.WinUI.Pages
             BtnClearSnapshots.IsEnabled = hasSnapshots && canEditSnapshots;
             SnapshotEmptyState.Visibility = ListSnapshots.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             SnapshotEmptyTitle.Text = hasSnapshots ? "没有匹配的快照" : "还没有快照";
-            SnapshotEmptyHint.Text = hasSnapshots
-                ? "试试其他关键词，或点击搜索框右侧的 ✕ 清空搜索。"
-                : "点击“保存当前布局”记录这一刻的座次。";
+            SnapshotEmptyHint.Text = WorkflowText.SnapshotEmptyHint(hasSnapshots);
 
             if (hasSelection && allowPreview && index != _state.Class.CurrentSnapshotIndex)
             {
@@ -705,7 +703,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (_state.Class == null)
             {
-                _state.RaiseStatus("请先打开班级");
+                _state.RaiseStatus(WorkflowText.NoClassStatus);
                 return;
             }
             // 按钮随外壳一起隐藏后提示窗不会自动收起，进入全屏前主动关闭。
@@ -1625,7 +1623,7 @@ namespace ClassSeating.WinUI.Pages
             if (ClipboardHelper.SetText(text))
                 _state.RaiseStatus("已复制到剪贴板");
             else
-                _state.RaiseStatus("复制失败：无法访问剪贴板");
+                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
 
         private void BtnSaveSnapshot_Click(object sender, RoutedEventArgs e)

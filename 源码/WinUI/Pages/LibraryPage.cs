@@ -33,7 +33,9 @@ namespace ClassSeating.WinUI.Pages
         private string _refreshSearch;
         private DispatcherQueueTimer _searchDebounceTimer;
 
-        private AutoSuggestBox _searchBox;
+        private TextBox _searchBox;
+        private Button _btnClearSearch;
+        private bool _suppressSearchEvent;
         private ComboBox _filterBox;
         private Button _btnRefresh;
         private Button _btnOpen;
@@ -64,6 +66,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (_searchBox == null) return;
             _searchBox.Focus(FocusState.Programmatic);
+            _searchBox.SelectAll();
         }
 
         /// <summary>在班级库中定位并选中指定文件（供标签页右键“在班级库中定位”使用）。</summary>
@@ -73,7 +76,10 @@ namespace ClassSeating.WinUI.Pages
             // 页面刚创建时后台扫描可能还没完成：记录待定位路径，扫描结束后再应用。
             _pendingFocusPath = path;
             _filterBox.SelectedIndex = 0;
+            _suppressSearchEvent = true;
             _searchBox.Text = Path.GetFileNameWithoutExtension(path);
+            _suppressSearchEvent = false;
+            UpdateClearSearchButton();
             ApplyPendingFocus(false);
         }
 
@@ -189,12 +195,32 @@ namespace ClassSeating.WinUI.Pages
             searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
             searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            _searchBox = new AutoSuggestBox
+            Grid searchBoxHost = new();
+            _searchBox = new TextBox
             {
-                PlaceholderText = "搜索文件名 / 班级名 / 年级…",
-                QueryIcon = new SymbolIcon(Symbol.Find)
+                PlaceholderText = "搜索文件名 / 班级名 / 年级…"
             };
-            searchRow.Children.Add(_searchBox);
+            AutomationProperties.SetName(_searchBox, "搜索班级文件");
+            ToolTipService.SetToolTip(_searchBox, "按文件名、班级名或年级搜索（Ctrl+F 聚焦）");
+            searchBoxHost.Children.Add(_searchBox);
+            _btnClearSearch = new Button
+            {
+                Content = "✕",
+                Width = 28,
+                Height = 28,
+                Padding = new Thickness(0),
+                FontSize = 11,
+                Style = StyleOf("QuietButtonStyle"),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 3, 0),
+                Visibility = Visibility.Collapsed
+            };
+            ToolTipService.SetToolTip(_btnClearSearch, "清空搜索");
+            AutomationProperties.SetName(_btnClearSearch, "清空搜索");
+            _btnClearSearch.Click += BtnClearSearch_Click;
+            searchBoxHost.Children.Add(_btnClearSearch);
+            searchRow.Children.Add(searchBoxHost);
 
             _filterBox = new ComboBox();
             foreach (string label in new[] { "全部来源", "仅收藏", "最近打开", "扫描目录" })
@@ -465,14 +491,27 @@ namespace ClassSeating.WinUI.Pages
             RefreshData();
         }
 
-        private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+        private void UpdateClearSearchButton()
         {
-            if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
-            {
-                ApplyFilter(SelectedItem?.Path);
-                _lblHint.Text = "正在刷新…";
-                ScheduleSearchRefresh();
-            }
+            if (_btnClearSearch == null) return;
+            _btnClearSearch.Visibility = string.IsNullOrEmpty(_searchBox.Text)
+                ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            UpdateClearSearchButton();
+            if (_suppressSearchEvent) return;
+            ApplyFilter(SelectedItem?.Path);
+            _lblHint.Text = "正在刷新…";
+            ScheduleSearchRefresh();
+        }
+
+        private void BtnClearSearch_Click(object sender, RoutedEventArgs e)
+        {
+            if (_searchBox == null) return;
+            _searchBox.Text = "";
+            _searchBox.Focus(FocusState.Programmatic);
         }
 
         private void ScheduleSearchRefresh()
@@ -858,7 +897,7 @@ namespace ClassSeating.WinUI.Pages
                 }
                 else
                 {
-                    _state.RaiseStatus("复制路径失败：无法写入剪贴板，请稍后重试");
+                    _state.RaiseStatus(WorkflowText.CopyFailedStatus);
                 }
             };
             flyout.Items.Add(copy);

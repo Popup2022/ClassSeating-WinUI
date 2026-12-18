@@ -29,6 +29,7 @@ namespace ClassSeating.WinUI.Helpers
         public Color LeaderBadge;
         public Color LeaderBadgeText;
         public Color VisionAlert;
+        public Color CautionText;
         public Color DeskmateBackdrop;
         public Color ChartCanvas;
         public Color SnapshotChipBg;
@@ -78,6 +79,7 @@ namespace ClassSeating.WinUI.Helpers
             LeaderBadge = LeaderColor,
             LeaderBadgeText = TextColor,
             VisionAlert = WarningColor,
+            CautionText = Color.FromArgb(255, 138, 75, 0),
             DeskmateBackdrop = Color.FromArgb(36, 0, 120, 212),
             ChartCanvas = Colors.White,
             SnapshotChipBg = Color.FromArgb(255, 223, 246, 221),
@@ -110,6 +112,7 @@ namespace ClassSeating.WinUI.Helpers
             LeaderBadge = Color.FromArgb(255, 255, 185, 0),
             LeaderBadgeText = Color.FromArgb(255, 32, 32, 32),
             VisionAlert = Color.FromArgb(255, 255, 107, 107),
+            CautionText = Color.FromArgb(255, 255, 210, 122),
             DeskmateBackdrop = Color.FromArgb(48, 96, 205, 255),
             ChartCanvas = Color.FromArgb(255, 30, 30, 30),
             SnapshotChipBg = Color.FromArgb(255, 30, 58, 34),
@@ -197,6 +200,7 @@ namespace ClassSeating.WinUI.Helpers
                 LeaderBadge = accent,
                 LeaderBadgeText = accentText,
                 VisionAlert = fg,
+                CautionText = fg,
                 DeskmateBackdrop = accent,
                 ChartCanvas = bg,
                 SnapshotChipBg = accent,
@@ -247,6 +251,17 @@ namespace ClassSeating.WinUI.Helpers
         public static SolidColorBrush Brush(FrameworkElement element, Func<SeatPalette, Color> pick)
         {
             return Brush(pick(Palette(element)));
+        }
+
+        /// <summary>随当前主题变化的错误/警告文字画刷，避免在深色主题下使用固定深色低对比度文字。</summary>
+        public static SolidColorBrush CriticalTextBrush(FrameworkElement element)
+        {
+            return Brush(element, p => p.VisionAlert);
+        }
+
+        public static SolidColorBrush CautionTextBrush(FrameworkElement element)
+        {
+            return Brush(element, p => p.CautionText);
         }
 
         public static SolidColorBrush SeatBackground(Student s, bool showGender, SeatPalette palette)

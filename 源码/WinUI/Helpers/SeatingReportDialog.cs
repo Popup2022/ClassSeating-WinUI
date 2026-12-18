@@ -26,6 +26,9 @@ namespace ClassSeating.WinUI.Helpers
             List<string> diagnosis = SeatingDiagnosis.Build(result, cls, timedOut);
             List<RuleViolation> violations = SeatingReportHtml.OrderedViolations(result);
             ContentDialog owner = null;
+            FrameworkElement themeRoot = root == null ? null : root.Content as FrameworkElement;
+            SolidColorBrush warningBrush = Visuals.CautionTextBrush(themeRoot);
+            SolidColorBrush cardBorderBrush = Visuals.Brush(themeRoot, p => p.SeatBorder);
 
             StackPanel panel = new()
             {
@@ -75,7 +78,7 @@ namespace ClassSeating.WinUI.Helpers
             {
                 panel.Children.Add(MakeSectionTitle("诊断"));
                 foreach (string item in diagnosis)
-                    panel.Children.Add(MakeBullet(item, true));
+                    panel.Children.Add(MakeBullet(item, true, warningBrush));
             }
 
             panel.Children.Add(MakeSectionTitle("未满足的规则（" + violations.Count + "）"));
@@ -92,7 +95,7 @@ namespace ClassSeating.WinUI.Helpers
                     {
                         CornerRadius = new CornerRadius(6),
                         BorderThickness = new Thickness(1),
-                        BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 210, 210, 210)),
+                        BorderBrush = cardBorderBrush,
                         Padding = new Thickness(10, 8, 10, 8)
                     };
                     StackPanel stack = new()
@@ -344,10 +347,10 @@ namespace ClassSeating.WinUI.Helpers
             return block;
         }
 
-        private static TextBlock MakeBullet(string text, bool warning)
+        private static TextBlock MakeBullet(string text, bool warning, Brush warningBrush = null)
         {
             TextBlock block = MakeText("· " + text, 12, false);
-            if (warning) block.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 176, 89, 0));
+            if (warning && warningBrush != null) block.Foreground = warningBrush;
             return block;
         }
 

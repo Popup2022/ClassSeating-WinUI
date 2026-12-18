@@ -3718,6 +3718,13 @@ namespace ClassSeating.WinUI.Pages
         {
             FillPresetMenu(MenuPresets);
             MenuCopyRules.IsEnabled = GetSelectedRule() != null;
+            MenuPasteRules.IsEnabled = _state.Class != null && !_pasteBusy;
+            ToolTipService.SetToolTip(MenuCopyRules, GetSelectedRule() != null
+                ? "复制当前规则（含子规则）到剪贴板，供其他班级粘贴"
+                : "请先选择一条规则");
+            ToolTipService.SetToolTip(MenuPasteRules, _state.Class == null
+                ? WorkflowText.NoClassStatus
+                : (_pasteBusy ? "正在粘贴规则，请稍候" : "从剪贴板粘贴规则到当前班级"));
         }
 
         private void FillPresetMenu(MenuFlyoutSubItem menu)
@@ -3749,7 +3756,7 @@ namespace ClassSeating.WinUI.Pages
             if (ClipboardHelper.SetText(json))
                 _state.RaiseStatus("已复制 " + collect.Count + " 条规则，可在其他班级的规则页“粘贴规则”");
             else
-                _state.RaiseStatus("复制失败：无法访问剪贴板");
+                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
 
         private void CollectSubtree(SeatingRule rule, List<SeatingRule> list)
@@ -3766,7 +3773,16 @@ namespace ClassSeating.WinUI.Pages
 
         private async void MenuPasteRules_Click(object sender, RoutedEventArgs e)
         {
-            if (_state.Class == null || _pasteBusy) return;
+            if (_state.Class == null)
+            {
+                _state.RaiseStatus(WorkflowText.NoClassStatus);
+                return;
+            }
+            if (_pasteBusy)
+            {
+                _state.RaiseStatus("正在粘贴规则，请稍候");
+                return;
+            }
             _pasteBusy = true;
             try
             {
@@ -3940,7 +3956,7 @@ namespace ClassSeating.WinUI.Pages
                 SeatingRule rule = GetSelectedRule();
                 if (rule == null || group == null) return;
                 bool ok = await DialogHelper.ConfirmAsync(DialogRoot, "删除规则",
-                    "确定删除规则“" + RuleTree.DisplayName(rule) + "”吗？", "删除", true);
+                    "确定删除规则“" + RuleTree.DisplayName(rule) + "”吗？此操作可撤销。", "删除", true);
                 if (!ok) return;
                 if (!EnsureCurrentClass(group, "删除规则")) return;
                 // 等待确认期间可能撤销/重做，原引用不再是当前规则列表中的对象。
@@ -4149,7 +4165,11 @@ namespace ClassSeating.WinUI.Pages
             copyTree.Click += (_, _) => { MenuCopyRules_Click(null, null); };
             flyout.Items.Add(copyTree);
 
-            MenuFlyoutItem paste = new() { Text = "粘贴规则" };
+            MenuFlyoutItem paste = new()
+            {
+                Text = "粘贴规则",
+                IsEnabled = _state.Class != null && !_pasteBusy
+            };
             paste.Click += (_, _) => { MenuPasteRules_Click(null, null); };
             flyout.Items.Add(paste);
 

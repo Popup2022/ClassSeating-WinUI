@@ -106,7 +106,7 @@ namespace ClassSeating.WinUI.Pages
             if (ClipboardHelper.SetText(text))
                 _state.RaiseStatus("已复制：" + text);
             else
-                _state.RaiseStatus("复制失败：无法访问剪贴板");
+                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
 
         public void OnPageDeactivated()
@@ -225,7 +225,7 @@ namespace ClassSeating.WinUI.Pages
             if (ClipboardHelper.SetText(_report.ToString()))
                 _state.RaiseStatus("已复制统计结果到剪贴板");
             else
-                _state.RaiseStatus("复制失败：无法访问剪贴板");
+                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
 
         #region 统计主体
@@ -469,7 +469,7 @@ namespace ClassSeating.WinUI.Pages
             if (ClipboardHelper.SetText(sb.ToString()))
                 _state.RaiseStatus("已复制 " + _state.ResultHistory.Count + " 条排座结果历史");
             else
-                _state.RaiseStatus("复制失败：无法访问剪贴板");
+                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
 
         #endregion
@@ -1274,7 +1274,7 @@ namespace ClassSeating.WinUI.Pages
             if (ClipboardHelper.SetText(sb.ToString()))
                 _state.RaiseStatus("已复制跨快照指标数据");
             else
-                _state.RaiseStatus("复制失败：无法访问剪贴板");
+                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
 
         #endregion

@@ -33,12 +33,12 @@ namespace ClassSeating.WinUI.Helpers
             Style sectionStyle = Application.Current.Resources["SubsectionTitleStyle"] as Style;
 
             TextBox name = new() { Text = draft.Name ?? "", MaxLength = 20 };
-            name.Header = BuildRequiredHeader("姓名");
+            name.Header = BuildRequiredHeader("姓名", palette);
             TextBox number = new() { Text = draft.StudentNumber ?? "", MaxLength = 20 };
-            number.Header = BuildOptionalHeader("学号");
+            number.Header = BuildOptionalHeader("学号", palette);
 
             ComboBox gender = new() { MinWidth = 160 };
-            gender.Header = BuildOptionalHeader("性别");
+            gender.Header = BuildOptionalHeader("性别", palette);
             gender.Items.Add("未填写");
             gender.Items.Add("男");
             gender.Items.Add("女");
@@ -60,7 +60,7 @@ namespace ClassSeating.WinUI.Helpers
                 // 未填写时留空（NaN），不要预填身高。
                 Value = draft.HasHeight ? draft.Height : double.NaN
             };
-            height.Header = BuildOptionalHeader("身高（厘米）");
+            height.Header = BuildOptionalHeader("身高（厘米）", palette);
 
             TextBox vision = new()
             {
@@ -68,7 +68,7 @@ namespace ClassSeating.WinUI.Helpers
                 Text = draft.HasVision ? VisionHelper.Format(draft.Vision) : "",
                 PlaceholderText = "可不填"
             };
-            vision.Header = BuildOptionalHeader("视力（标准对数视力，如 5.0 / 4.9）");
+            vision.Header = BuildOptionalHeader("视力（标准对数视力，如 5.0 / 4.9）", palette);
             TextBlock visionHint = new()
             {
                 Text = "可填 3.0–5.3（或 0.1–2.0 小数记录）。数值越大视力越好：5.0 正常，4.9 轻度，4.6 中度，4.3 以下重度。",
@@ -78,7 +78,7 @@ namespace ClassSeating.WinUI.Helpers
             };
 
             TextBox group = new() { Text = draft.Group ?? "", MaxLength = 20 };
-            group.Header = BuildOptionalHeader("小组");
+            group.Header = BuildOptionalHeader("小组", palette);
 
             ToggleSwitch leader = new()
             {
@@ -86,7 +86,7 @@ namespace ClassSeating.WinUI.Helpers
                 OffContent = "否",
                 IsOn = draft.IsLeader
             };
-            leader.Header = BuildOptionalHeader("班干部");
+            leader.Header = BuildOptionalHeader("班干部", palette);
 
             NumberBox grade = new()
             {
@@ -97,7 +97,7 @@ namespace ClassSeating.WinUI.Helpers
                 // 未填写时留空（NaN），不要预填成绩。
                 Value = draft.HasGrade ? draft.Grade : double.NaN
             };
-            grade.Header = BuildOptionalHeader("成绩（0-100）");
+            grade.Header = BuildOptionalHeader("成绩（0-100）", palette);
 
             TextBox notes = new()
             {
@@ -106,7 +106,7 @@ namespace ClassSeating.WinUI.Helpers
                 TextWrapping = TextWrapping.Wrap,
                 Height = 70
             };
-            notes.Header = BuildOptionalHeader("备注");
+            notes.Header = BuildOptionalHeader("备注", palette);
 
             TextBlock error = new()
             {
@@ -324,21 +324,21 @@ namespace ClassSeating.WinUI.Helpers
             return VisionHelper.TryParse(text, out value);
         }
 
-        /// <summary>构建带红色 * 的必填字段 Header。</summary>
-        private static object BuildRequiredHeader(string label)
+        /// <summary>构建带主题感知红 * 的必填字段 Header。</summary>
+        private static object BuildRequiredHeader(string label, SeatPalette palette)
         {
             StackPanel sp = new() { Orientation = Orientation.Horizontal, Spacing = 2 };
             sp.Children.Add(new TextBlock { Text = label });
             sp.Children.Add(new TextBlock
             {
                 Text = "*",
-                Foreground = new SolidColorBrush(Microsoft.UI.Colors.Red)
+                Foreground = Visuals.Brush(palette.VisionAlert)
             });
             return sp;
         }
 
-        /// <summary>构建带灰色"选填"提示的非必填字段 Header。</summary>
-        private static object BuildOptionalHeader(string label)
+        /// <summary>构建带主题感知次要文字“选填”提示的非必填字段 Header。</summary>
+        private static object BuildOptionalHeader(string label, SeatPalette palette)
         {
             StackPanel sp = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
             sp.Children.Add(new TextBlock { Text = label });
@@ -346,8 +346,7 @@ namespace ClassSeating.WinUI.Helpers
             {
                 Text = "（选填）",
                 FontSize = 11,
-                Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray),
-                Opacity = 0.8
+                Foreground = Visuals.Brush(palette.SeatSubText)
             });
             return sp;
         }

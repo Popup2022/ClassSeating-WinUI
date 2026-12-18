@@ -954,8 +954,8 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             string message = selected.Count == 1
-                ? "确定删除学生“" + selected[0].Name + "”吗？该学生会同时从座位、规则和快照中移除。"
-                : "确定删除选中的 " + selected.Count + " 名学生吗？他们会同时从座位、规则和快照中移除。";
+                ? "确定删除学生“" + selected[0].Name + "”吗？该学生会同时从座位、规则和快照中移除，此操作可撤销。"
+                : "确定删除选中的 " + selected.Count + " 名学生吗？他们会同时从座位、规则和快照中移除，此操作可撤销。";
             bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "删除学生", message, "删除", true);
             if (!ok)
             {
@@ -1064,7 +1064,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (_state.Class == null || _state.Class.Classroom == null)
             {
-                _state.RaiseStatus("请先打开一个班级");
+                _state.RaiseStatus(WorkflowText.NoClassStatus);
                 return;
             }
             string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
@@ -2107,7 +2107,7 @@ namespace ClassSeating.WinUI.Pages
             if (ClipboardHelper.SetText(text))
                 _state.RaiseStatus("已复制" + what);
             else
-                _state.RaiseStatus("复制失败：无法访问剪贴板");
+                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
 
         private void CopySelectedForTransfer()

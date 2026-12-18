@@ -8,6 +8,8 @@ namespace ClassSeating.WinUI.Helpers
         public const string SeatingNoClassTitle = "还没有打开的班级";
         public const string SeatingNoClassHint = "请使用顶部“新建”或“打开”开始一个班级。";
         public const string RulesNoClassHint = "请先新建或打开一个班级，再配置排座规则。";
+        public const string NoClassStatus = "请先新建或打开一个班级";
+        public const string CopyFailedStatus = "复制失败：无法访问剪贴板";
         public const string SeatingChartHint = "提示：左键点选座位，再点另一个座位即可交换，也可直接拖动到目标座位；右键座位可安排学生、编辑或停用座位；方向键可在座位间移动。";
         public const string SeatingPreviewHint = "正在预览快照：座位图仅供查看，点击“恢复此快照”后才会应用到当前座位。";
         public const string SeatingArrangingHint = "正在自动排座：座位图暂时只读，请稍候完成后再交换或修改座位。";
@@ -121,6 +123,42 @@ namespace ClassSeating.WinUI.Helpers
         /// 排座完成对话框在无未满足规则时的说明：没有独立生效规则时不要误报“所有规则均已满足”。
         /// 存在未满足规则时返回空串，由调用方继续输出违规明细。
         /// </summary>
+        public static string SnapshotEmptyHint(bool hasSnapshots)
+        {
+            return hasSnapshots
+                ? "试试调整关键词或筛选条件，或点击搜索框右侧的 ✕ 清空搜索。"
+                : "点击“保存当前布局”记录这一刻的座次。";
+        }
+
+        public static string SettingsEmptyHint()
+        {
+            return "没有匹配的设置，换个关键字或选择“全部”分类试试。";
+        }
+
+        /// <summary>
+        /// 帮助与关于对话框中的快捷键/规则说明：集中维护，避免帮助列表与全局快捷键、
+        /// 学生/快照列表快捷键及搜索框实际范围脱节。
+        /// </summary>
+        public static string AboutHelpText()
+        {
+            return "常用快捷键：\n" +
+                "· Ctrl+N 新建班级　Ctrl+O 打开　Ctrl+S 保存　Ctrl+Shift+S 另存为\n" +
+                "· Ctrl+R 最近打开　Ctrl+P 打印　Ctrl+Z 撤销　Ctrl+Y 重做　F5 自动排座\n" +
+                "· Esc 取消排座 / 退出演示 / 关闭顶部提示\n" +
+                "· Ctrl+T 新建标签页　Ctrl+W 关闭标签页　Ctrl+Tab / Ctrl+Shift+Tab 切换标签页\n" +
+                "· Ctrl+1…7 切换页面（座位图 / 学生 / 布局 / 规则 / 统计 / 设置 / 班级库）\n" +
+                "· Ctrl+F 聚焦当前页搜索框（学生 / 规则 / 座位图快照 / 设置 / 班级库）\n" +
+                "· 学生页：F2 编辑选中学生、Delete 删除选中学生、Ctrl+A 全选当前列表\n" +
+                "· 快照列表：Enter 恢复、F2 重命名、Delete 删除；座位图支持方向键移动与右键 / Shift+F10 菜单\n" +
+                "\n" +
+                "规则说明：\n" +
+                "· 在“排座规则”页先选分类，再选择规范动作；\n" +
+                "· 方向可选“必须满足”或“禁止出现”，用同一个规范动作精确控制；\n" +
+                "· 优先级是唯一的强度控制，越高的规则会被越优先满足；\n" +
+                "· 多条规则可以组合成规则组（支持多级嵌套的规则链），子规则只随规则组生效；\n" +
+                "· 在座位图上右键座位可以安排学生、固定位置或停用座位。";
+        }
+
         public static string ArrangeCompletionMessage(int violationCount, int hardTotal, int softTotal)
         {
             if (violationCount > 0) return "";

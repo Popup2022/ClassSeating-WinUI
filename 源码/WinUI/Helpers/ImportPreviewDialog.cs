@@ -18,6 +18,10 @@ namespace ClassSeating.WinUI.Helpers
             if (rows == null || rows.Count == 0) return null;
 
             Style quietStyle = Application.Current.Resources["QuietTextStyle"] as Style;
+            FrameworkElement themeRoot = root == null ? null : root.Content as FrameworkElement;
+            SolidColorBrush errorBrush = Visuals.CriticalTextBrush(themeRoot);
+            SolidColorBrush warningBrush = Visuals.CautionTextBrush(themeRoot);
+            SolidColorBrush borderBrush = Visuals.Brush(themeRoot, p => p.SeatBorder);
             ComboBox strategy = new()
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch
@@ -54,6 +58,7 @@ namespace ClassSeating.WinUI.Helpers
                 SelectionMode = ListViewSelectionMode.None,
                 Height = 300,
                 BorderThickness = new Thickness(1),
+                BorderBrush = borderBrush,
                 CornerRadius = new CornerRadius(6)
             };
 
@@ -101,12 +106,12 @@ namespace ClassSeating.WinUI.Helpers
                     ToolTipService.SetToolTip(line, row.TooltipText);
                     if (row.HasError)
                     {
-                        line.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 160, 30, 30));
+                        line.Foreground = errorBrush;
                         line.FontWeight = FontWeights.SemiBold;
                     }
                     else if (row.HasWarning)
                     {
-                        line.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 176, 89, 0));
+                        line.Foreground = warningBrush;
                     }
                     list.Items.Add(line);
                 }
