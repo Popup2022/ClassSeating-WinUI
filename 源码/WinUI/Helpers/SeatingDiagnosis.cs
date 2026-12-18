@@ -9,6 +9,20 @@ namespace ClassSeating.WinUI.Helpers
     /// </summary>
     public static class SeatingDiagnosis
     {
+        /// <summary>
+        /// 单次诊断内的只读缓存：同一规则的学生集合、有效座位满足性、启用座位与学生映射
+        /// 在各类冲突检查间复用，避免规则多/班级大时反复扫描全班并重复匹配自定义条件。
+        /// </summary>
+        private sealed class DiagnosisCache
+        {
+            public readonly Dictionary<SeatingRule, HashSet<string>> RuleStudentIds = new();
+            public readonly Dictionary<SeatingRule, HashSet<string>> FixedStudentIds = new();
+            public readonly Dictionary<SeatingRule, HashSet<string>> MatchedPairIds = new();
+            public readonly Dictionary<SeatingRule, Dictionary<Seat, bool>> SeatSatisfaction = new();
+            public List<Seat> ActiveSeats;
+            public Dictionary<string, Seat> SeatByStudentId;
+        }
+
         public static List<string> Build(SeatingResult result, ClassGroup cls, bool timedOut)
         {
             List<string> messages = [];
@@ -18,14 +32,15 @@ namespace ClassSeating.WinUI.Helpers
 
             HashSet<SeatingRule> activeRules = CollectActiveRules(rules);
             HashSet<SeatingRule> mandatoryHardRules = CollectMandatoryHardRules(rules);
+            DiagnosisCache cache = new();
             CheckRuleInputs(rules, cls, room, activeRules, messages);
             CheckCompositeStructure(rules, activeRules, messages);
-            CheckFixedSeatConflicts(rules, cls, room, activeRules, mandatoryHardRules, messages);
-            CheckRangeCapacity(rules, cls, room, activeRules, mandatoryHardRules, messages);
-            CheckFixedSeatAgainstRequirements(rules, cls, room, activeRules, mandatoryHardRules, messages);
-            CheckHardCapacityConflicts(rules, cls, room, activeRules, mandatoryHardRules, messages);
-            CheckOppositePairRules(rules, cls, room, activeRules, messages);
-            CheckDistanceBounds(rules, cls, activeRules, messages);
+            CheckFixedSeatConflicts(rules, cls, room, activeRules, mandatoryHardRules, cache, messages);
+            CheckRangeCapacity(rules, cls, room, activeRules, mandatoryHardRules, cache, messages);
+            CheckFixedSeatAgainstRequirements(rules, cls, room, activeRules, mandatoryHardRules, cache, messages);
+            CheckHardCapacityConflicts(rules, cls, room, activeRules, mandatoryHardRules, cache, messages);
+            CheckOppositePairRules(rules, cls, room, activeRules, cache, messages);
+            CheckDistanceBounds(rules, cls, activeRules, cache, messages);
             CheckMissingStudents(rules, cls, activeRules, messages);
             CheckDuplicateRules(rules, messages);
             CheckRangeVersusSort(rules, mandatoryHardRules, result, messages);
@@ -249,7 +264,7 @@ namespace ClassSeating.WinUI.Helpers
 
         private static void CheckFixedSeatConflicts(List<SeatingRule> rules, ClassGroup cls,
             Classroom room, HashSet<SeatingRule> activeRules,
-            HashSet<SeatingRule> mandatoryHardRules, List<string> messages)
+            HashSet<SeatingRule> mandatoryHardRules, DiagnosisCache cache, List<string> messages)
         {
             Dictionary<string, HashSet<string>> seatClaims = [];
             Dictionary<string, HashSet<string>> hardSeatClaims = [];
@@ -283,7 +298,7 @@ namespace ClassSeating.WinUI.Helpers
                     continue;
                 }
                 string key = row + ":" + col;
-                foreach (string id in CollectFixedStudentIds(rule, cls))
+                foreach (string id in GetFixedStudentIds(rule, cls, cache))
                 {
                     AddClaim(seatClaims, hardSeatClaims, key, id, mandatoryHard);
                     AddClaim(studentClaims, hardStudentClaims, id, key, mandatoryHard);
@@ -443,19 +458,40 @@ namespace ClassSeating.WinUI.Helpers
             return row >= 0 && row < room.Rows && col >= 0 && col < room.Columns;
         }
 
-        private static HashSet<string> CollectFixedStudentIds(SeatingRule rule, ClassGroup cls)
+        private static HashSet<string> GetExistingStudentIds(ClassGroup cls)
         {
             HashSet<string> existing = [];
             foreach (Student student in cls.Students)
                 if (student != null) existing.Add(student.Id);
+            return existing;
+        }
+
+        private static HashSet<string> GetFixedStudentIds(SeatingRule rule, ClassGroup cls,
+            DiagnosisCache cache)
+        {
+            if (cache.FixedStudentIds.TryGetValue(rule, out HashSet<string> cached)) return cached;
+            HashSet<string> existing = GetExistingStudentIds(cls);
             HashSet<string> ids = [];
-            if (rule.StudentIds == null) return ids;
-            foreach (string id in rule.StudentIds)
-                if (!string.IsNullOrEmpty(id) && existing.Contains(id)) ids.Add(id);
+            if (rule.StudentIds != null)
+            {
+                foreach (string id in rule.StudentIds)
+                    if (!string.IsNullOrEmpty(id) && existing.Contains(id)) ids.Add(id);
+            }
+            cache.FixedStudentIds[rule] = ids;
             return ids;
         }
 
-        private static HashSet<string> CollectRuleStudentIds(SeatingRule rule, ClassGroup cls)
+        private static HashSet<string> GetRuleStudentIds(SeatingRule rule, ClassGroup cls,
+            DiagnosisCache cache)
+        {
+            if (cache.RuleStudentIds.TryGetValue(rule, out HashSet<string> cached)) return cached;
+            HashSet<string> ids = CollectRuleStudentIds(rule, cls, cache);
+            cache.RuleStudentIds[rule] = ids;
+            return ids;
+        }
+
+        private static HashSet<string> CollectRuleStudentIds(SeatingRule rule, ClassGroup cls,
+            DiagnosisCache cache)
         {
             // 按所在区域选择器的对象随当前座位动态变化，无法静态展开为全班名单做“确定冲突”证明；
             // 运行期由 RuleEngine 按实际启用座位评价，求解器也不会把动态区域规则写入静态 Hard 允许域。
@@ -472,7 +508,7 @@ namespace ClassSeating.WinUI.Helpers
                 || pairExplicitIds
                 || rule.StudentSelector == StudentSelectorType.Individual
                 || (type == RuleType.NotFixedPosition && rule.StudentSelector == StudentSelectorType.All)))
-                return CollectFixedStudentIds(rule, cls);
+                return GetFixedStudentIds(rule, cls, cache);
 
             HashSet<string> ids = [];
             foreach (Student student in cls.Students)
@@ -480,8 +516,9 @@ namespace ClassSeating.WinUI.Helpers
             return ids;
         }
 
-        private static List<Seat> GetActiveSeats(Classroom room)
+        private static List<Seat> GetActiveSeats(Classroom room, DiagnosisCache cache)
         {
+            if (cache.ActiveSeats != null) return cache.ActiveSeats;
             List<Seat> seats = [];
             for (int row = 0; row < room.Rows; row++)
             {
@@ -491,28 +528,43 @@ namespace ClassSeating.WinUI.Helpers
                     if (seat != null && seat.IsActive) seats.Add(seat);
                 }
             }
+            cache.ActiveSeats = seats;
             return seats;
         }
 
-        private static int CountAllowedSeats(SeatingRule rule, Classroom room)
+        private static bool SeatSatisfiesRuleCached(SeatingRule rule, Seat seat, Classroom room,
+            DiagnosisCache cache)
+        {
+            if (!cache.SeatSatisfaction.TryGetValue(rule, out Dictionary<Seat, bool> map))
+            {
+                map = [];
+                cache.SeatSatisfaction[rule] = map;
+            }
+            if (map.TryGetValue(seat, out bool result)) return result;
+            result = SeatSatisfiesRule(rule, seat, room);
+            map[seat] = result;
+            return result;
+        }
+
+        private static int CountAllowedSeats(SeatingRule rule, Classroom room, DiagnosisCache cache)
         {
             int count = 0;
-            foreach (Seat seat in GetActiveSeats(room))
-                if (SeatSatisfiesRule(rule, seat, room)) count++;
+            foreach (Seat seat in GetActiveSeats(room, cache))
+                if (SeatSatisfiesRuleCached(rule, seat, room, cache)) count++;
             return count;
         }
 
         private static void CheckRangeCapacity(List<SeatingRule> rules, ClassGroup cls,
             Classroom room, HashSet<SeatingRule> activeRules,
-            HashSet<SeatingRule> mandatoryHardRules, List<string> messages)
+            HashSet<SeatingRule> mandatoryHardRules, DiagnosisCache cache, List<string> messages)
         {
             foreach (SeatingRule rule in rules)
             {
                 if (rule == null || !activeRules.Contains(rule) || !IsSeatConstraintRule(rule)) continue;
                 if (rule.GetEffectiveType() == RuleType.FixedPosition) continue;
-                int matched = CollectRuleStudentIds(rule, cls).Count;
+                int matched = GetRuleStudentIds(rule, cls, cache).Count;
                 if (matched == 0) continue;
-                int allowed = CountAllowedSeats(rule, room);
+                int allowed = CountAllowedSeats(rule, room, cache);
                 if (matched <= allowed) continue;
                 AddConstraintConflict(messages, mandatoryHardRules.Contains(rule),
                     "规则“" + SafeName(rule) + "”涉及 " + matched
@@ -522,14 +574,14 @@ namespace ClassSeating.WinUI.Helpers
 
         private static void CheckFixedSeatAgainstRequirements(List<SeatingRule> rules, ClassGroup cls,
             Classroom room, HashSet<SeatingRule> activeRules,
-            HashSet<SeatingRule> mandatoryHardRules, List<string> messages)
+            HashSet<SeatingRule> mandatoryHardRules, DiagnosisCache cache, List<string> messages)
         {
-            List<SeatingRule> requirements = [];
+            List<(SeatingRule Rule, HashSet<string> Ids)> requirements = [];
             foreach (SeatingRule rule in rules)
             {
                 if (rule == null || !activeRules.Contains(rule)) continue;
                 if (!IsSeatConstraintRule(rule) || rule.GetEffectiveType() == RuleType.FixedPosition) continue;
-                requirements.Add(rule);
+                requirements.Add((rule, GetRuleStudentIds(rule, cls, cache)));
             }
 
             foreach (SeatingRule fixedRule in rules)
@@ -542,12 +594,12 @@ namespace ClassSeating.WinUI.Helpers
                 Seat target = room.Seats[row, col];
                 if (target == null || !target.IsActive) continue;
                 bool reported = false;
-                foreach (string id in CollectFixedStudentIds(fixedRule, cls))
+                foreach (string id in GetFixedStudentIds(fixedRule, cls, cache))
                 {
-                    foreach (SeatingRule requirement in requirements)
+                    foreach ((SeatingRule requirement, HashSet<string> requirementIds) in requirements)
                     {
-                        if (!CollectRuleStudentIds(requirement, cls).Contains(id)) continue;
-                        if (SeatSatisfiesRule(requirement, target, room)) continue;
+                        if (!requirementIds.Contains(id)) continue;
+                        if (SeatSatisfiesRuleCached(requirement, target, room, cache)) continue;
                         bool certain = mandatoryHardRules.Contains(fixedRule)
                             && mandatoryHardRules.Contains(requirement);
                         AddConstraintConflict(messages, certain, "“" + SafeName(fixedRule) + "”把 "
@@ -563,21 +615,21 @@ namespace ClassSeating.WinUI.Helpers
 
         private static void CheckHardCapacityConflicts(List<SeatingRule> rules, ClassGroup cls,
             Classroom room, HashSet<SeatingRule> activeRules,
-            HashSet<SeatingRule> mandatoryHardRules, List<string> messages)
+            HashSet<SeatingRule> mandatoryHardRules, DiagnosisCache cache, List<string> messages)
         {
-            List<Seat> activeSeats = GetActiveSeats(room);
+            List<Seat> activeSeats = GetActiveSeats(room, cache);
             List<SeatingRule> hardRules = [];
             foreach (SeatingRule rule in rules)
                 if (rule != null && mandatoryHardRules.Contains(rule) && IsSeatConstraintRule(rule))
                     hardRules.Add(rule);
 
-            Dictionary<string, List<Seat>> hardAllowed = BuildAllowedSeatMap(hardRules, cls, room, activeSeats);
+            Dictionary<string, List<Seat>> hardAllowed = BuildAllowedSeatMap(hardRules, cls, room, activeSeats, cache);
             bool hardFeasible = true;
             foreach (KeyValuePair<string, List<Seat>> kv in hardAllowed)
             {
                 if (kv.Value.Count != 0) continue;
                 hardFeasible = false;
-                AddConstraintConflict(messages, true, DescribeNoCommonSeat(kv.Key, hardRules, cls));
+                AddConstraintConflict(messages, true, DescribeNoCommonSeat(kv.Key, hardRules, cls, cache));
             }
             if (hardFeasible && !CanAssignAll(hardAllowed, activeSeats)) hardFeasible = false;
             if (!hardFeasible)
@@ -593,13 +645,13 @@ namespace ClassSeating.WinUI.Helpers
                 if (rule != null && activeRules.Contains(rule) && IsSeatConstraintRule(rule))
                     preferenceRules.Add(rule);
             Dictionary<string, List<Seat>> preferenceAllowed = BuildAllowedSeatMap(
-                preferenceRules, cls, room, activeSeats);
+                preferenceRules, cls, room, activeSeats, cache);
             bool preferencesFeasible = true;
             foreach (KeyValuePair<string, List<Seat>> kv in preferenceAllowed)
             {
                 if (kv.Value.Count != 0) continue;
                 preferencesFeasible = false;
-                AddConstraintConflict(messages, false, DescribeNoCommonSeat(kv.Key, preferenceRules, cls));
+                AddConstraintConflict(messages, false, DescribeNoCommonSeat(kv.Key, preferenceRules, cls, cache));
             }
             if (preferencesFeasible && !CanAssignAll(preferenceAllowed, activeSeats)) preferencesFeasible = false;
             if (!preferencesFeasible && !HasConstraintConflict(messages, "偏好冲突"))
@@ -608,12 +660,12 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         private static Dictionary<string, List<Seat>> BuildAllowedSeatMap(List<SeatingRule> rules,
-            ClassGroup cls, Classroom room, List<Seat> activeSeats)
+            ClassGroup cls, Classroom room, List<Seat> activeSeats, DiagnosisCache cache)
         {
             Dictionary<string, List<SeatingRule>> constraints = [];
             foreach (SeatingRule rule in rules)
             {
-                foreach (string id in CollectRuleStudentIds(rule, cls))
+                foreach (string id in GetRuleStudentIds(rule, cls, cache))
                 {
                     if (!constraints.TryGetValue(id, out List<SeatingRule> list))
                     {
@@ -632,7 +684,7 @@ namespace ClassSeating.WinUI.Helpers
                     bool matches = true;
                     foreach (SeatingRule rule in kv.Value)
                     {
-                        if (SeatSatisfiesRule(rule, seat, room)) continue;
+                        if (SeatSatisfiesRuleCached(rule, seat, room, cache)) continue;
                         matches = false;
                         break;
                     }
@@ -670,11 +722,12 @@ namespace ClassSeating.WinUI.Helpers
             return false;
         }
 
-        private static string DescribeNoCommonSeat(string id, List<SeatingRule> rules, ClassGroup cls)
+        private static string DescribeNoCommonSeat(string id, List<SeatingRule> rules, ClassGroup cls,
+            DiagnosisCache cache)
         {
             HashSet<string> names = [];
             foreach (SeatingRule rule in rules)
-                if (CollectRuleStudentIds(rule, cls).Contains(id)) names.Add(SafeName(rule));
+                if (GetRuleStudentIds(rule, cls, cache).Contains(id)) names.Add(SafeName(rule));
             return "学生“" + FindStudentName(cls, id) + "”同时受到“"
                 + string.Join("、", names) + "”等固定/范围约束，但没有共同可坐的有效座位";
         }
@@ -694,7 +747,7 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         private static void CheckOppositePairRules(List<SeatingRule> rules, ClassGroup cls,
-            Classroom room, HashSet<SeatingRule> activeRules, List<string> messages)
+            Classroom room, HashSet<SeatingRule> activeRules, DiagnosisCache cache, List<string> messages)
         {
             string[,] pairs = new string[,]
             {
@@ -721,12 +774,12 @@ namespace ClassSeating.WinUI.Helpers
                 List<SeatingRule> negatives = FindEnabledRules(rules, activeRules, negative[i]);
                 foreach (SeatingRule pos in positives)
                 {
-                    HashSet<string> posIds = CollectMatchedStudentIds(pos, cls, room);
+                    HashSet<string> posIds = CollectMatchedStudentIds(pos, cls, room, cache);
                     if (posIds.Count < 2) continue;
                     foreach (SeatingRule neg in negatives)
                     {
                         // 只有两条规则实际共同作用于至少 2 名学生时，同一对学生才会被同时要求与禁止。
-                        HashSet<string> negIds = CollectMatchedStudentIds(neg, cls, room);
+                        HashSet<string> negIds = CollectMatchedStudentIds(neg, cls, room, cache);
                         int shared = 0;
                         foreach (string id in posIds)
                         {
@@ -754,13 +807,16 @@ namespace ClassSeating.WinUI.Helpers
             return result;
         }
 
-        private static HashSet<string> CollectMatchedStudentIds(SeatingRule rule, ClassGroup cls, Classroom room)
+        private static HashSet<string> CollectMatchedStudentIds(SeatingRule rule, ClassGroup cls,
+            Classroom room, DiagnosisCache cache)
         {
+            if (cache.MatchedPairIds.TryGetValue(rule, out HashSet<string> cached)) return cached;
             HashSet<string> ids = [];
-            if (rule == null || cls == null || cls.Students == null) return ids;
-            HashSet<string> existing = [];
-            foreach (Student student in cls.Students)
-                if (student != null) existing.Add(student.Id);
+            if (rule == null || cls == null || cls.Students == null)
+            {
+                return ids;
+            }
+            HashSet<string> existing = GetExistingStudentIds(cls);
             bool explicitIds = rule.StudentIds != null && rule.StudentIds.Count >= 2
                 && (rule.StudentSelector == StudentSelectorType.Individual
                     || rule.StudentSelector == StudentSelectorType.All);
@@ -768,6 +824,7 @@ namespace ClassSeating.WinUI.Helpers
             {
                 foreach (string id in rule.StudentIds)
                     if (!string.IsNullOrEmpty(id) && existing.Contains(id)) ids.Add(id);
+                cache.MatchedPairIds[rule] = ids;
                 return ids;
             }
             foreach (Student student in cls.Students)
@@ -775,7 +832,7 @@ namespace ClassSeating.WinUI.Helpers
                 if (student == null || !rule.IsStudentMatch(student)) continue;
                 if (rule.StudentSelector == StudentSelectorType.ByArea)
                 {
-                    Seat seat = FindSeat(room, student.Id);
+                    Seat seat = FindSeat(room, student.Id, cache);
                     if (seat == null || !seat.IsActive) continue;
                     if (!SeatingRule.TryParseAreaSelectorRows(rule.StudentSelectorValue,
                         room == null ? 0 : room.Rows, out int first, out int last)
@@ -783,25 +840,35 @@ namespace ClassSeating.WinUI.Helpers
                 }
                 ids.Add(student.Id);
             }
+            cache.MatchedPairIds[rule] = ids;
             return ids;
         }
 
-        private static Seat FindSeat(Classroom room, string studentId)
+        private static Seat FindSeat(Classroom room, string studentId, DiagnosisCache cache)
         {
             if (room == null || room.Seats == null) return null;
-            for (int r = 0; r < room.Rows; r++)
+            if (cache.SeatByStudentId == null)
             {
-                for (int c = 0; c < room.Columns; c++)
+                Dictionary<string, Seat> map = [];
+                for (int r = 0; r < room.Rows; r++)
                 {
-                    Seat seat = room.Seats[r, c];
-                    if (seat != null && seat.Student != null && seat.Student.Id == studentId) return seat;
+                    for (int c = 0; c < room.Columns; c++)
+                    {
+                        Seat seat = room.Seats[r, c];
+                        if (seat != null && seat.Student != null && seat.Student.Id != null
+                            && !map.ContainsKey(seat.Student.Id))
+                            map[seat.Student.Id] = seat;
+                    }
                 }
+                cache.SeatByStudentId = map;
             }
+            if (studentId != null && cache.SeatByStudentId.TryGetValue(studentId, out Seat found))
+                return found;
             return null;
         }
 
         private static void CheckDistanceBounds(List<SeatingRule> rules, ClassGroup cls,
-            HashSet<SeatingRule> activeRules, List<string> messages)
+            HashSet<SeatingRule> activeRules, DiagnosisCache cache, List<string> messages)
         {
             List<(SeatingRule Rule, int Bound, string Label, HashSet<string> Ids)> lowerBounds = [];
             List<(SeatingRule Rule, int Bound, string Label, HashSet<string> Ids)> upperBounds = [];
@@ -813,7 +880,7 @@ namespace ClassSeating.WinUI.Helpers
                     && type != RuleType.DistanceGreaterThan && type != RuleType.DistanceLessThan)
                     continue;
                 int d = rule.GetParamInt(SeatingRule.ParamKeys.Distance, 3);
-                HashSet<string> ids = CollectRuleStudentIds(rule, cls);
+                HashSet<string> ids = GetRuleStudentIds(rule, cls, cache);
                 if (ids.Count < 2) continue;
                 // 曼哈顿距离为整数：严格边界换算成等价的闭区间上下限，
                 // 例如 > N 等价于 ≥ N+1，< N 等价于 ≤ N-1。

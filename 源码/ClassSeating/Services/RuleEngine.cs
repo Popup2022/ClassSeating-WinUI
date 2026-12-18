@@ -259,6 +259,23 @@ namespace ClassSeating.Services
                     || string.IsNullOrWhiteSpace(rule.StudentSelectorValue));
         }
 
+        /// <summary>
+        /// 非组合规则使用“自定义条件”选择器但条件为空或无法解析（自定义备注除外）。
+        /// 与预检、诊断、规则页描述共用同一失败关闭口径：不能因匹配集为空而静默恒真。
+        /// </summary>
+        private bool HasInvalidCustomSelection(SeatingRule rule, out string error)
+        {
+            error = null;
+            if (rule == null || rule.IsComposite || IsCompositeType(rule.RuleType)) return false;
+            if (rule.StudentSelector != StudentSelectorType.ByCustom) return false;
+            if (IsCustomNote(rule)) return false;
+            if (StudentCondition.TryParse(rule.StudentSelectorValue,
+                out StudentCondition condition, out error) && condition != null)
+                return false;
+            if (string.IsNullOrEmpty(error)) error = "格式不正确";
+            return true;
+        }
+
         private bool IsScoredRule(SeatingRule rule, HashSet<string> visiting)
         {
             if (rule == null || !rule.IsEnabled || rule.TypeUnknown || string.IsNullOrEmpty(rule.Id))
@@ -318,12 +335,7 @@ namespace ClassSeating.Services
                 return null;
             }
 
-            if (rule.GetEffectiveType() == RuleType.Custom
-                && rule.StudentSelector == StudentSelectorType.ByCustom
-                && !string.IsNullOrWhiteSpace(rule.StudentSelectorValue)
-                && (!StudentCondition.TryParse(rule.StudentSelectorValue,
-                        out StudentCondition customCondition, out string customError)
-                    || customCondition == null))
+            if (HasInvalidCustomSelection(rule, out string customError))
                 return "自定义条件无法解析：" + (customError ?? "格式不正确");
 
             if (rule.HasInvalidStudentReferences
@@ -1209,6 +1221,18 @@ namespace ClassSeating.Services
             });
         }
 
+        private static void AddMarkedSeatOnce(Seat seat, RuleIssue issue, HashSet<int> seenSeats)
+        {
+            if (seat == null) return;
+            if (!seenSeats.Add(seat.Row * 1000 + seat.Column)) return;
+            issue.Seats.Add(new SeatRef
+            {
+                Row = seat.Row,
+                Column = seat.Column,
+                StudentId = seat.Student == null ? null : seat.Student.Id
+            });
+        }
+
         private void MarkSeat(Seat seat, RuleIssue issue)
         {
             if (seat == null) return;
@@ -1548,13 +1572,16 @@ namespace ClassSeating.Services
                 DescribeSortIssueLarge(placed, seats, byVision, reverse, minGap, issue);
                 return;
             }
+            double[] sortAttrs = new double[placed.Count];
+            for (int i = 0; i < placed.Count; i++) sortAttrs[i] = SortAttribute(placed[i], byVision);
             int comparable = 0, badPairs = 0;
             string firstExample = null;
+            HashSet<int> markedSeats = [];
             for (int i = 0; i < placed.Count; i++)
             {
                 for (int j = i + 1; j < placed.Count; j++)
                 {
-                    double gap = SortAttribute(placed[i], byVision) - SortAttribute(placed[j], byVision);
+                    double gap = sortAttrs[i] - sortAttrs[j];
                     if (Math.Abs(gap) <= minGap + 1e-9) continue;
                     comparable++;
 
@@ -1566,8 +1593,8 @@ namespace ClassSeating.Services
                     if (behindSeat.Row >= aheadSeat.Row) continue; // 同排并列或位置正确
 
                     badPairs++;
-                    MarkSeat(aheadSeat, issue);
-                    MarkSeat(behindSeat, issue);
+                    AddMarkedSeatOnce(aheadSeat, issue, markedSeats);
+                    AddMarkedSeatOnce(behindSeat, issue, markedSeats);
                     if (issue.IncludeDetail && firstExample == null)
                         firstExample = ahead.Name + "（" + SortAttrText(ahead, byVision) + "，"
                             + SeatText(aheadSeat.Row, aheadSeat.Column) + "）却在 "
@@ -2933,9 +2960,9 @@ namespace ClassSeating.Services
                 if (!composite && !rule.TypeUnknown && IsCustomNote(rule))
                     continue;
 
-                if (rule.StudentSelector == StudentSelectorType.ByCustom)
+                if (!composite && rule.StudentSelector == StudentSelectorType.ByCustom)
                 {
-                    if (!StudentCondition.TryParse(rule.StudentSelectorValue, out StudentCondition parsed, out string error))
+                    if (!StudentCondition.TryParse(rule.StudentSelectorValue, out _, out string error))
                         messages.Add("自定义条件无法解析：" + error + "（规则：" + SafeSentence(rule) + "）");
                 }
                 else if (!composite)
@@ -3113,6 +3140,19 @@ namespace ClassSeating.Services
                     + "）；学生仍可移动，仅影响评分。");
             }
 
+            List<Seat> preflightActiveSeats = [];
+            if (_classroom != null)
+            {
+                for (int row = 0; row < _classroom.Rows; row++)
+                {
+                    for (int col = 0; col < _classroom.Columns; col++)
+                    {
+                        Seat seat = _classroom.Seats[row, col];
+                        if (seat != null && seat.IsActive) preflightActiveSeats.Add(seat);
+                    }
+                }
+            }
+
             foreach (SeatingRule rule in _rules)
             {
                 if (rule == null || !activeRules.Contains(rule) || !IsScoredRule(rule)) continue;
@@ -3136,45 +3176,43 @@ namespace ClassSeating.Services
                 if (rule.StudentSelector == StudentSelectorType.ByArea) continue;
                 int matched = GetRuleTargetStudents(rule).Count;
                 if (matched == 0 || _classroom == null) continue;
+                int frontBackN = type == RuleType.MustBeFrontRow || type == RuleType.NotInFrontRows
+                    || type == RuleType.MustBeBackRow || type == RuleType.NotInBackRows
+                    ? Math.Max(1, rule.GetParamInt(SeatingRule.ParamKeys.N, 3)) : 0;
+                int targetRow = rule.TargetRow;
+                int targetCol = rule.TargetColumn;
+                bool validTarget = targetRow >= 0 && targetRow < _classroom.Rows
+                    && targetCol >= 0 && targetCol < _classroom.Columns;
                 int active = 0;
-                for (int row = 0; row < _classroom.Rows; row++)
+                foreach (Seat seat in preflightActiveSeats)
                 {
-                    for (int col = 0; col < _classroom.Columns; col++)
+                    int row = seat.Row;
+                    int col = seat.Column;
+                    bool allowed;
+                    if (type == RuleType.MustInSeatRange || type == RuleType.NotInSeatRange
+                        || type == RuleType.Custom)
                     {
-                        Seat seat = _classroom.Seats[row, col];
-                        if (seat == null || !seat.IsActive) continue;
-                        bool allowed;
-                        if (type == RuleType.MustInSeatRange || type == RuleType.NotInSeatRange
-                            || type == RuleType.Custom)
-                        {
-                            bool inRange = SeatingRule.IsSeatInRange(rule.SeatRange, rule.SeatRangeValue,
-                                row, col, _classroom.Rows, _classroom.Columns);
-                            bool forbiddenSeat = type == RuleType.NotInSeatRange
-                                || (type == RuleType.Custom && rule.Polarity == RulePolarity.Negative);
-                            allowed = forbiddenSeat ? !inRange : inRange;
-                        }
-                        else if (type == RuleType.MustBeFrontRow || type == RuleType.NotInFrontRows)
-                        {
-                            int n = Math.Max(1, rule.GetParamInt(SeatingRule.ParamKeys.N, 3));
-                            bool inRange = row < n;
-                            allowed = type == RuleType.MustBeFrontRow ? inRange : !inRange;
-                        }
-                        else if (type == RuleType.MustBeBackRow || type == RuleType.NotInBackRows)
-                        {
-                            int n = Math.Max(1, rule.GetParamInt(SeatingRule.ParamKeys.N, 3));
-                            bool inRange = row >= _classroom.Rows - n;
-                            allowed = type == RuleType.MustBeBackRow ? inRange : !inRange;
-                        }
-                        else
-                        {
-                            int targetRow = rule.TargetRow;
-                            int targetCol = rule.TargetColumn;
-                            bool validTarget = targetRow >= 0 && targetRow < _classroom.Rows
-                                && targetCol >= 0 && targetCol < _classroom.Columns;
-                            allowed = validTarget && (row != targetRow || col != targetCol);
-                        }
-                        if (allowed) active++;
+                        bool inRange = SeatingRule.IsSeatInRange(rule.SeatRange, rule.SeatRangeValue,
+                            row, col, _classroom.Rows, _classroom.Columns);
+                        bool forbiddenSeat = type == RuleType.NotInSeatRange
+                            || (type == RuleType.Custom && rule.Polarity == RulePolarity.Negative);
+                        allowed = forbiddenSeat ? !inRange : inRange;
                     }
+                    else if (type == RuleType.MustBeFrontRow || type == RuleType.NotInFrontRows)
+                    {
+                        bool inRange = row < frontBackN;
+                        allowed = type == RuleType.MustBeFrontRow ? inRange : !inRange;
+                    }
+                    else if (type == RuleType.MustBeBackRow || type == RuleType.NotInBackRows)
+                    {
+                        bool inRange = row >= _classroom.Rows - frontBackN;
+                        allowed = type == RuleType.MustBeBackRow ? inRange : !inRange;
+                    }
+                    else
+                    {
+                        allowed = validTarget && (row != targetRow || col != targetCol);
+                    }
+                    if (allowed) active++;
                 }
                 if (matched <= active) continue;
                 string scope = mandatoryHardIds.Contains(rule.Id) ? "硬约束" : "软约束或非必经分支";
@@ -3721,6 +3759,13 @@ namespace ClassSeating.Services
                 return note;
             }
             if (HasInvalidIndividualSelection(rule))
+            {
+                RuleEvaluation invalid = CreateLeafEvaluation(rule, false, 1,
+                    cache?.GetResultBuffer(rule.Id));
+                cache?.Store(rule.Id, invalid);
+                return invalid;
+            }
+            if (HasInvalidCustomSelection(rule, out _))
             {
                 RuleEvaluation invalid = CreateLeafEvaluation(rule, false, 1,
                     cache?.GetResultBuffer(rule.Id));

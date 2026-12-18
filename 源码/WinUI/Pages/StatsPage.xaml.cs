@@ -250,6 +250,8 @@ namespace ClassSeating.WinUI.Pages
             List<SeatingSnapshot> history = _state.GetHistorySnapshotsForCurrentState();
             RuleEngine engine = new(room, students, _state.Class.Rules);
             engine.SetHistorySnapshots(history);
+            // 统计页只读当前名单/规则：复用选择器匹配结果，避免规则评价与规则明细展示各扫描一次全班。
+            engine.BeginSolveSelectionCache();
             int score = engine.EvaluateAllRules(out int hardSatisfied, out int hardTotal,
                 out int softSatisfied, out int softTotal, out _);
 
@@ -285,6 +287,7 @@ namespace ClassSeating.WinUI.Pages
             BuildVisionStats(breakdown, unseated);
             BuildHeightStats(breakdown, unseated);
             BuildRuleStats(engine);
+            engine.EndSolveSelectionCache();
             BuildFairnessStats(room, students, history);
             BuildCrossSnapshotMetrics();
             BuildSnapshotDiff(room, students, history);

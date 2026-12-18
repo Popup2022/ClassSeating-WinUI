@@ -26,6 +26,8 @@ internal static class Program
             return SeatingQualityDiagnostics.Run();
         if (args.Length > 0 && string.Equals(args[0], "--diagnose-large-class", StringComparison.OrdinalIgnoreCase))
             return SeatingLargeClassDiagnostics.Run(args.Length > 1 ? args[1] : null);
+        if (args.Length > 0 && string.Equals(args[0], "--profile-rule-scale", StringComparison.OrdinalIgnoreCase))
+            return RuleScaleProfile.Run(args.Length > 1 ? args[1] : null);
         if (args.Length > 0 && string.Equals(args[0], "--benchmark-60x60", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunFull60Cli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-sort-60x60", StringComparison.OrdinalIgnoreCase))
@@ -79,6 +81,8 @@ internal static class Program
             Test("四方向报告讲台与停用座位", ReportDirectionAllSides),
             Test("HTML内容完整转义", HtmlEscaping),
             Test("自定义条件完整语法", CustomConditionSyntax),
+            Test("自定义条件解析边界与优先级", CustomConditionBoundarySyntax),
+            Test("自定义条件无效时各入口失败关闭", InvalidCustomConditionFailClosedAllSelectors),
             Test("视力解析契约", VisionParseContract),
             Test("导入无效视力不覆盖", ImportInvalidVision),
             Test("跨班剪贴板前缀与ID大小写", ClipboardPrefixAndCase),
@@ -2566,6 +2570,234 @@ internal static class Program
             "数值属性比较值非有限数应被拒绝");
         Assert(StudentCondition.TryParse("Grade ~ ^9", out _, out _),
             "数值属性的正则模式比较应保持允许");
+    }
+
+    private static void CustomConditionBoundarySyntax()
+    {
+        Student a = new("甲")
+        {
+            Grade = 92, Group = "第一组", Gender = Gender.Female, Height = 165, Vision = 4.8,
+            IsLeader = true, Notes = "靠前;后排"
+        };
+        Student b = new("乙")
+        {
+            Grade = 70, Group = "第二组", Gender = Gender.Male, Height = 175, Vision = 4.5, IsLeader = false
+        };
+        Student c = new("Abc")
+        {
+            Grade = 85, Group = "第二组", Gender = Gender.Female, Height = 160, Vision = 4.9, IsLeader = false,
+            Notes = "a;b"
+        };
+        Student comma = new("张,三") { Grade = 80, Group = "第一组", Gender = Gender.Male };
+        b.CustomProperties["Math Score"] = "88";
+        c.CustomProperties["家庭 住址"] = "海淀区";
+
+        void Match(string text, Student student, bool expected, string label)
+        {
+            Assert(StudentCondition.TryParse(text, out StudentCondition condition, out string error),
+                label + " 无法解析：" + text + " → " + error);
+            Assert(condition.IsMatch(student) == expected,
+                label + " 评价结果不符：" + text);
+        }
+
+        // 优先级：括号 > 且（; / &&）> 或（||）
+        Match("Grade >= 80 || Group = 第二组 && Gender = 男", b, true, "且优先于或");
+        Match("Grade >= 80 || Group = 第二组 && Gender = 男", a, true, "或左侧命中");
+        Match("(Grade >= 80 || Group = 第二组) && Gender = 女", c, true, "括号改变结合顺序");
+        Match("(Grade >= 80 || Group = 第二组) && Gender = 女", b, false, "括号内或后再且");
+        Match("((Grade >= 80 && (Group = 第一组 || Name = Abc)) || IsLeader = 真)", c, true, "多层括号嵌套");
+        Match("((Grade >= 80 && (Group = 第一组 || Name = Abc)) || IsLeader = 真)", b, false, "多层括号未命中");
+        Match("Grade >= 80;Group = 第一组 || Name = Abc", a, true, "分号与或混用");
+        Match("Grade >= 80;Group = 第一组 || Name = 乙", c, false, "分号优先级高于或");
+        Match("\n Grade\t>=\n 90 &&\r\n( Group = 第一组 || Name = 乙 ) \n", a, true, "空白与换行");
+        Match("Grade>=92;;;Group=第一组;", a, true, "多余且连接符与尾部分号");
+        Match("Grade == 92 && Grade != 90 && Grade <= 92 && Grade >= 92", a, true, "比较运算符 ==");
+        Match("Grade == 92.0", a, true, "数值相等比较");
+        Match("Grade == 90", a, false, "数值相等不命中");
+        Match("Grade >= ９０", a, true, "全角数字比较");
+        Match("Grade >= ９０", c, false, "全角数字不命中");
+
+        // 全角/中英文标点混排、引号与取值内标点
+        Match("（Grade ＞＝ 80；Group ＝ “第一组”）｜｜（姓名 ＝ ‘Abc’ ＆＆ 性别 ＝ 女）", a, true, "全角标点左分支");
+        Match("（Grade ＞＝ 80；Group ＝ “第一组”）｜｜（姓名 ＝ ‘Abc’ ＆＆ 性别 ＝ 女）", c, true, "全角标点右分支");
+        Match("（Grade ＞＝ 80；Group ＝ “第一组”）｜｜（姓名 ＝ ‘Abc’ ＆＆ 性别 ＝ 女）", b, false, "全角标点未命中");
+        Match("Notes = \"靠前;后排\" && Grade >= 90", a, true, "引号内分号");
+        Match("Notes = 'a;b'", c, true, "单引号取值");
+        Match("Name = “张,三”", comma, true, "中文引号与全角逗号");
+        Match("名字 = 甲", a, true, "姓名别名“名字”");
+        Match("IsLeader = 真", a, true, "布尔别名真");
+        Match("IsLeader = 假", b, true, "布尔别名假");
+        Match("班干部 == 真 && 班干部 != 假", a, true, "布尔别名与相等运算符");
+        Match("视力文本 ~ ^4\\.[0-9]$", a, true, "视力文本属性");
+        Match("Math Score = 88", b, true, "含空格自定义属性");
+        Match("mathscore = 88", b, true, "自定义属性忽略大小写与空格");
+        Match("家庭 住址 ~ 海淀", c, true, "中文自定义属性");
+        Match("Missing = 1", a, false, "未知属性不命中");
+        Match("gRaDe = 92", a, true, "属性名大小写不敏感");
+        Match("Name = abc", c, true, "文本比较忽略大小写");
+        Match("Name ~ ^abc$", c, false, "正则比较区分大小写");
+        Match("Name ~ ^Abc$", c, true, "正则大小写匹配");
+        Match("Name ~ ^(张|李)$", new Student("李"), true, "正则取值内圆括号不视为分组");
+        Match("(Name ~ ^(张|李)$)", new Student("张"), true, "分组中的正则圆括号");
+
+        // 空条件、限制与明确错误
+        Assert(!StudentCondition.TryParse("", out _, out string emptyError) && emptyError == "条件不能为空",
+            "空条件提示不一致：" + emptyError);
+        Assert(!StudentCondition.TryParse(" \r\n\t ", out _, out string blankError) && blankError == "条件不能为空",
+            "空白条件提示不一致：" + blankError);
+        Assert(!StudentCondition.TryParse("Grade >= 90 && (", out _, out string openError)
+            && openError.Contains("右括号"), "未闭合左括号错误不明确：" + openError);
+        Assert(!StudentCondition.TryParse("(Grade >= 90", out _, out string missingClose)
+            && missingClose.Contains("右括号"), "缺少右括号错误不明确：" + missingClose);
+        Assert(!StudentCondition.TryParse("Grade >= 90)", out _, out string extraClose)
+            && extraClose.Contains("右括号"), "多余右括号错误不明确：" + extraClose);
+        Assert(!StudentCondition.TryParse("()", out _, out string emptyGroup)
+            && emptyGroup.Contains("括号"), "空括号错误不明确：" + emptyGroup);
+        Assert(!StudentCondition.TryParse("Grade >= 90 || ", out _, out string emptyOr)
+            && emptyOr.Contains("或"), "空或片段错误不明确：" + emptyOr);
+        Assert(!StudentCondition.TryParse("Name = “未闭合", out _, out string quoteError)
+            && quoteError.Contains("引号"), "未闭合引号错误不明确：" + quoteError);
+        Assert(!StudentCondition.TryParse("Name = \"甲\" 多余", out _, out string tailError)
+            && tailError.Contains("引号后"), "引号后多余内容错误不明确：" + tailError);
+        Assert(!StudentCondition.TryParse("Name = ", out _, out string missingValue)
+            && missingValue.Contains("缺少取值"), "缺少取值错误不明确：" + missingValue);
+        Assert(!StudentCondition.TryParse(" = 甲", out _, out string missingKey)
+            && missingKey.Contains("缺少属性名"), "缺少属性名错误不明确：" + missingKey);
+        Assert(!StudentCondition.TryParse("Name 甲", out _, out string missingOp)
+            && missingOp.Contains("缺少运算符"), "缺少运算符错误不明确：" + missingOp);
+        string tooLong = "Name = " + new string('a', StudentCondition.MaxLength);
+        Assert(!StudentCondition.TryParse(tooLong, out _, out string longError)
+            && longError.Contains("过长"), "超长条件未给出明确限制错误：" + longError);
+        string deep = new string('(', StudentCondition.MaxDepth + 1) + "Name = 甲"
+            + new string(')', StudentCondition.MaxDepth + 1);
+        Assert(!StudentCondition.TryParse(deep, out _, out string deepError)
+            && deepError.Contains("嵌套过深"), "过深括号未给出明确限制错误：" + deepError);
+        string manyTerms = string.Join(";", Enumerable.Repeat("Name=甲", StudentCondition.MaxTerms + 1));
+        bool manyParsed = StudentCondition.TryParse(manyTerms, out _, out string manyError);
+        Assert(manyTerms.Length <= StudentCondition.MaxLength && !manyParsed
+            && manyError.Contains("过多"), "条件项过多未给出明确限制错误：" + manyError);
+
+        // 新增语法与别名的语义签名保持一致
+        SeatingRule Make(string condition) => new(RuleType.Custom, "条件签名")
+        {
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = condition,
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1"
+        };
+        Assert(Make("Grade == 90").GetSemanticSignature() == Make("成绩 = 90.0").GetSemanticSignature(),
+            "== 与 = 的语义签名应一致");
+        Assert(Make("(Grade >= 80 && Group = 第一组)").GetSemanticSignature()
+            == Make("Grade>=80;组别=第一组").GetSemanticSignature(),
+            "括号分组的语义签名应与等价且条件一致");
+        Assert(Make("IsLeader = 真").GetSemanticSignature() == Make("班干部=true").GetSemanticSignature(),
+            "布尔“真/假”别名应进入语义签名");
+        Assert(Make("名字 = 甲").GetSemanticSignature() == Make("Name=甲").GetSemanticSignature(),
+            "“名字”别名应进入语义签名");
+        Assert(Make("(Grade >= 80 || Name = 甲) && Group = 第一组").GetSemanticSignature()
+            != Make("Grade >= 80 || Name = 甲 && Group = 第一组").GetSemanticSignature(),
+            "括号改变优先级时语义签名不应合并");
+    }
+
+    private static void InvalidCustomConditionFailClosedAllSelectors()
+    {
+        var room = new Classroom(2, 2);
+        Student a = new("甲") { Id = "a", Grade = 90 };
+        Student b = new("乙") { Id = "b", Grade = 70 };
+        List<Student> students = [a, b];
+        room.Seats[0, 0].Student = a;
+        room.Seats[1, 1].Student = b;
+
+        SeatingRule badRange = new(RuleType.MustInSeatRange, "范围坏条件")
+        {
+            Id = "r30-bad-range",
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = "Grade >=",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        SeatingRule badFront = new(RuleType.MustBeFrontRow, "前排坏条件")
+        {
+            Id = "r30-bad-front",
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = "Grade >=",
+            Priority = RulePriority.Hard
+        };
+        badFront.SetParam(SeatingRule.ParamKeys.N, "1");
+        SeatingRule blankRange = new(RuleType.MustInSeatRange, "范围空条件")
+        {
+            Id = "r30-blank-range",
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = "  ",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        var engine = new RuleEngine(room, students, [badRange, badFront, blankRange]);
+        foreach (SeatingRule bad in new[] { badRange, badFront, blankRange })
+        {
+            Assert(engine.IsScoredRule(bad), "无效自定义条件的非自定义规则应参与评分并失败关闭：" + bad.Name);
+            Assert(!engine.EvaluateRule(bad), "无效自定义条件的非自定义规则不应被静默判为满足：" + bad.Name);
+            Assert(engine.GetRulePenalty(bad) > 0, "无效自定义条件规则缺少罚分：" + bad.Name);
+            RuleAnalysis analysis = engine.AnalyzeRule(bad);
+            Assert(analysis.IsScored && !analysis.IsSatisfied, "无效自定义条件规则分析未标记违规：" + bad.Name);
+            string reason = engine.DescribeInvalidRule(bad);
+            Assert(!string.IsNullOrEmpty(reason) && reason.Contains("自定义条件无法解析"),
+                "无效自定义条件描述缺少原因：" + reason);
+            Assert(!RuleInput.ValidateSelector(bad, room.Rows, students, out RuleInputIssue issue)
+                && issue.Kind == RuleInputIssueKind.SelectorCustomInvalid,
+                "无效自定义条件选择器校验未失败：" + bad.Name);
+        }
+        string blankReason = engine.DescribeInvalidRule(blankRange);
+        Assert(blankReason != null && blankReason.Contains("条件不能为空"),
+            "空条件原因未明确指出为空：" + blankReason);
+        List<string> preflight = engine.CollectPreflightMessages();
+        Assert(preflight.Count(m => m.Contains("自定义条件无法解析")) >= 3
+            && preflight.Any(m => m.Contains("自定义条件无法解析") && m.Contains("Grade >=")
+                && m.Contains("前1排"))
+            && preflight.Any(m => m.Contains("自定义条件无法解析") && m.Contains("条件不能为空")),
+            "预检未覆盖所有无效自定义条件规则：" + string.Join(" | ", preflight));
+        var cls = new ClassGroup { Classroom = room, Students = [.. students], Rules = [badRange, badFront, blankRange] };
+        List<string> diagnosis = SeatingDiagnosis.Build(new SeatingResult { IsSuccess = false }, cls, false);
+        Assert(diagnosis.Any(m => m.Contains("自定义条件") && m.Contains("范围坏条件"))
+            && diagnosis.Any(m => m.Contains("自定义条件") && m.Contains("前排坏条件"))
+            && diagnosis.Any(m => m.Contains("自定义条件") && m.Contains("范围空条件")),
+            "诊断未覆盖所有无效自定义条件规则：" + string.Join(" | ", diagnosis));
+
+        // 自定义备注仍为空条件不参与评分，不应被误判为无效或失败关闭。
+        SeatingRule note = new(RuleType.Custom, "备注")
+        {
+            Id = "r30-note",
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = "   ",
+            Description = "仅作备注"
+        };
+        var noteEngine = new RuleEngine(room, students, [note]);
+        Assert(!noteEngine.IsScoredRule(note), "空白自定义备注不应参与评分");
+        Assert(noteEngine.DescribeInvalidRule(note) == null, "空白自定义备注不应报告条件无效");
+        Assert(noteEngine.EvaluateRule(note), "空白自定义备注不应失败关闭");
+        Assert(!noteEngine.CollectPreflightMessages().Any(m => m.Contains("自定义条件无法解析")),
+            "空白自定义备注不应触发自定义条件错误预检");
+        var noteCls = new ClassGroup { Classroom = room, Students = [.. students], Rules = [note] };
+        Assert(!SeatingDiagnosis.Build(new SeatingResult { IsSuccess = true }, noteCls, false)
+                .Any(m => m.Contains("自定义条件格式不正确")),
+            "空白自定义备注不应触发自定义条件诊断错误");
+
+        // 非自定义规则使用合法的新语法条件时应正常命中并评价。
+        SeatingRule validRange = new(RuleType.MustInSeatRange, "范围合法条件")
+        {
+            Id = "r30-valid-range",
+            StudentSelector = StudentSelectorType.ByCustom,
+            StudentSelectorValue = "（成绩 ＞＝ ８０；名字 ＝ “甲”）",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "1",
+            Priority = RulePriority.Hard
+        };
+        var validEngine = new RuleEngine(room, students, [validRange]);
+        Assert(validEngine.EvaluateRule(validRange), "非自定义规则使用合法全角条件应满足前排范围");
+        Assert(validEngine.DescribeInvalidRule(validRange) == null, "合法条件不应报告无效");
+        Assert(validEngine.AnalyzeRule(validRange).IsSatisfied, "合法条件分析应判定满足");
     }
 
     private static void RuleFoldersAndExclusions()

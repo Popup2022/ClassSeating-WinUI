@@ -92,7 +92,7 @@ namespace ClassSeating.WinUI.Pages
             _selectorTypes.Add(StudentSelectorType.ByArea);
             CboSelector.Items.Add("按当前所在区域");
             _selectorTypes.Add(StudentSelectorType.ByCustom);
-            CboSelector.Items.Add("自定义条件（属性=值）");
+            CboSelector.Items.Add("自定义条件（表达式）");
 
             // 规则分类 + 正向动作列表：先选分类，再选动作
             CboRuleCategory.Items.Add("全部分类");
@@ -678,27 +678,37 @@ namespace ClassSeating.WinUI.Pages
             {
                 RuleEngine engine = new(cls.Classroom, cls.Students, cls.Rules);
                 engine.SetHistorySnapshots(_state.GetHistorySnapshotsForCurrentState());
-                foreach (RuleViolation violation in engine.CollectViolations())
+                engine.BeginSolveSelectionCache();
+                try
                 {
-                    if (violation == null || string.IsNullOrEmpty(violation.RuleId)) continue;
-                    _violationCounts.TryGetValue(violation.RuleId, out int count);
-                    _violationCounts[violation.RuleId] = count + 1;
-                }
-                foreach (SeatingRule rule in cls.Rules)
-                {
-                    if (rule == null || !engine.IsStandaloneRule(rule)) continue;
-                    // 与统计页/预检/诊断共用无效原因口径：无效规则不再显示成普通“未满足”，
-                    // 自定义备注/未知/子规则全部停用的规则组显示“不参与评分”。
-                    string invalidReason = engine.DescribeInvalidRule(rule);
-                    if (invalidReason != null)
+                    foreach (RuleViolation violation in engine.CollectViolations())
                     {
-                        _ruleInvalidReasons[rule.Id] = invalidReason;
-                        continue;
+                        if (violation == null || string.IsNullOrEmpty(violation.RuleId)) continue;
+                        _violationCounts.TryGetValue(violation.RuleId, out int count);
+                        _violationCounts[violation.RuleId] = count + 1;
                     }
-                    bool scored = engine.IsScoredRule(rule);
-                    _ruleScoredStates[rule.Id] = scored;
-                    if (!scored) continue;
-                    _ruleAnalyses[rule.Id] = engine.AnalyzeRule(rule);
+                    foreach (SeatingRule rule in cls.Rules)
+                    {
+                        if (rule == null || !engine.IsStandaloneRule(rule)) continue;
+                        // 与统计页/预检/诊断共用无效原因口径：无效规则不再显示成普通“未满足”，
+                        // 自定义备注/未知/子规则全部停用的规则组显示“不参与评分”。
+                        string invalidReason = engine.DescribeInvalidRule(rule);
+                        if (invalidReason != null)
+                        {
+                            _ruleInvalidReasons[rule.Id] = invalidReason;
+                            continue;
+                        }
+                        bool scored = engine.IsScoredRule(rule);
+                        _ruleScoredStates[rule.Id] = scored;
+                        if (!scored) continue;
+                        // CollectViolations 刚完成同一布局的顶层评价，复用其结果与选择器匹配缓存，
+                        // 避免规则多/班级大时规则页为每条规则再完整评价与重复扫描学生。
+                        _ruleAnalyses[rule.Id] = engine.AnalyzeRuleUsingCache(rule);
+                    }
+                }
+                finally
+                {
+                    engine.EndSolveSelectionCache();
                 }
             }
             catch (Exception ex)
@@ -2023,8 +2033,8 @@ namespace ClassSeating.WinUI.Pages
             }
 
             // ByCustom
-            AddSmallHint("支持比较与正则：= != > < >= <= ~ !~；用 ; 或 && 表示“且”，用 || 表示“或”。~ 与 !~ 右侧为正则。"
-                + "可用属性：姓名、学号、性别、小组、班干部、成绩、身高、视力、备注。");
+            AddSmallHint(RuleCatalog.SelectorValueHint(StudentSelectorType.ByCustom)
+                + " 可用属性：姓名/名字、学号、性别、小组、班干部、成绩、身高、视力、视力文本、备注及自定义属性。");
             TextBox custom = new()
             {
                 Header = "自定义条件",

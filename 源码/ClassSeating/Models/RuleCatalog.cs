@@ -516,8 +516,8 @@ namespace ClassSeating.Models
             // 条件留空时退回旧版行为，仅作文字备注、不计分。
             RuleTypeInfo customRule = new RuleTypeInfo(RuleType.Custom, "自定义条件 + 座位要求", CatSeat,
                 RuleSubjectKind.StudentSet,
-                "填写自定义条件（如 Grade >= 90），满足条件的学生必须坐在下方座位范围；方向选“禁止出现”则不得进入该范围。"
-                + "条件留空时只作备注，不参与自动评分。",
+                "填写自定义条件（如 Grade >= 90 或 (Grade >= 80 || IsLeader = 是)），满足条件的学生必须坐在下方座位范围；方向选“禁止出现”则不得进入该范围。"
+                + "支持括号分组（优先级：括号 > 且 > 或）、全角/中英文标点混排与引号取值；条件留空时只作备注，不参与自动评分。",
                 "Grade >= 90 的学生 · 坐在座位范围 前2排");
             customRule.SupportsPolarity = true;
             Add(customRule);
@@ -940,8 +940,9 @@ namespace ClassSeating.Models
                 case StudentSelectorType.ByNotLeader:
                     return "无需填写，作用于所有非班干部。";
                 case StudentSelectorType.ByCustom:
-                    return "支持比较与正则：= != > < >= <= ~ !~；用 ; 或 && 表示“且”，用 || 表示“或”。"
-                        + "例如 Grade >= 80 && Group ~ ^第[一二三]组$（~ 与 !~ 右侧为正则）。";
+                    return "支持 = == != > < >= <= ~ !~；用 ; 或 && 表示“且”，用 || 表示“或”，可用 () 分组（括号 > 且 > 或）。"
+                        + "支持全角标点与引号取值，~ 与 !~ 右侧为正则（区分大小写）。"
+                        + "例如 Grade >= 80 && Group ~ ^第[一二三]组$；条件最长 2048 字符、最多 256 项、括号最多 32 层。";
                 case StudentSelectorType.ByArea:
                     return "选择区域：前N排 / 后N排 / 第X-Y排（按“当前座位”判断，未入座的学生不算）。";
                 case StudentSelectorType.AllExcept:

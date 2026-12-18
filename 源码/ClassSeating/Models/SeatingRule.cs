@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -780,61 +781,103 @@ namespace ClassSeating.Models
             return IsSeatInRange(SeatRange, SeatRangeValue, row, col, totalRows, totalCols);
         }
 
-        /// <summary>
-        /// 静态版本：判断座位是否在指定范围内（排、列从 1 开始）
-        /// </summary>
-        public static bool IsSeatInRange(SeatRangeType range, string value, int row, int col,
-            int totalRows, int totalCols)
+        /// <summary>已解析的座位范围断言（只读、可并发复用），避免每个学生/座位重复拆分与规范化文本。</summary>
+        private sealed class ParsedSeatRange
+        {
+            public int A;
+            public int B;
+            public int C;
+            public int D;
+            public HashSet<int> Values;
+
+            public bool Matches(SeatRangeType range, int row, int col, int totalRows, int totalCols,
+                bool isValid)
+            {
+                if (range == SeatRangeType.OddRows) return (row + 1) % 2 == 1;
+                if (range == SeatRangeType.EvenRows) return (row + 1) % 2 == 0;
+                if (range == SeatRangeType.OddColumns) return (col + 1) % 2 == 1;
+                if (range == SeatRangeType.EvenColumns) return (col + 1) % 2 == 0;
+                if (!isValid) return false;
+                switch (range)
+                {
+                    case SeatRangeType.SingleSeat: return row == A && col == B;
+                    case SeatRangeType.SingleRow: return row == A;
+                    case SeatRangeType.RowList: return Values != null && Values.Contains(row);
+                    case SeatRangeType.SingleColumn: return col == A;
+                    case SeatRangeType.ColumnList: return Values != null && Values.Contains(col);
+                    case SeatRangeType.FrontRows: return row < A;
+                    case SeatRangeType.BackRows: return row >= totalRows - A;
+                    case SeatRangeType.LeftColumns: return col < A;
+                    case SeatRangeType.RightColumns: return col >= totalCols - A;
+                    case SeatRangeType.AreaRange:
+                        return row >= A && row <= B && col >= C && col <= D;
+                    default: return false;
+                }
+            }
+        }
+
+        private static readonly ConcurrentDictionary<(SeatRangeType Range, string Value), ParsedSeatRange>
+            SeatRangeCache = new();
+        private const int MaxCachedSeatRanges = 256;
+
+        private static ParsedSeatRange ParseSeatRange(SeatRangeType range, string value)
         {
             string text = RuleInput.NormalizeRangeSyntax(value);
+            ParsedSeatRange parsed = new();
             switch (range)
             {
                 case SeatRangeType.SingleSeat:
                     {
-                        // 格式 "排,列"（1 起）
                         string[] rc = text.Split(',');
                         if (rc.Length == 2
                             && RuleInput.TryParseInt(rc[0], out int r) && RuleInput.TryParseInt(rc[1], out int c))
-                            return row == r - 1 && col == c - 1;
-                        return false;
+                        {
+                            parsed.A = r - 1;
+                            parsed.B = c - 1;
+                            parsed.Values = new HashSet<int>();
+                        }
+                        return parsed;
                     }
                 case SeatRangeType.SingleRow:
-                    return RuleInput.TryParseInt(text, out int r1) && row == r1 - 1;
+                    if (RuleInput.TryParseInt(text, out int r1))
+                    {
+                        parsed.A = r1 - 1;
+                        parsed.Values = new HashSet<int>();
+                    }
+                    return parsed;
                 case SeatRangeType.RowList:
                     {
+                        parsed.Values = new HashSet<int>();
                         foreach (string rs in text.Split(','))
-                            if (RuleInput.TryParseInt(rs, out int rv) && rv - 1 == row)
-                                return true;
-                        return false;
+                            if (RuleInput.TryParseInt(rs, out int rv)) parsed.Values.Add(rv - 1);
+                        return parsed;
                     }
                 case SeatRangeType.SingleColumn:
-                    return RuleInput.TryParseInt(text, out int c1) && col == c1 - 1;
+                    if (RuleInput.TryParseInt(text, out int c1))
+                    {
+                        parsed.A = c1 - 1;
+                        parsed.Values = new HashSet<int>();
+                    }
+                    return parsed;
                 case SeatRangeType.ColumnList:
                     {
+                        parsed.Values = new HashSet<int>();
                         foreach (string cs in text.Split(','))
-                            if (RuleInput.TryParseInt(cs, out int cv) && cv - 1 == col)
-                                return true;
-                        return false;
+                            if (RuleInput.TryParseInt(cs, out int cv)) parsed.Values.Add(cv - 1);
+                        return parsed;
                     }
                 case SeatRangeType.FrontRows:
-                    return RuleInput.TryParseInt(text, out int n) && row < n;
                 case SeatRangeType.BackRows:
-                    return RuleInput.TryParseInt(text, out int n2) && row >= totalRows - n2;
                 case SeatRangeType.LeftColumns:
-                    return RuleInput.TryParseInt(text, out int n3) && col < n3;
                 case SeatRangeType.RightColumns:
-                    return RuleInput.TryParseInt(text, out int n4) && col >= totalCols - n4;
-                case SeatRangeType.OddRows:
-                    return (row + 1) % 2 == 1;
-                case SeatRangeType.EvenRows:
-                    return (row + 1) % 2 == 0;
-                case SeatRangeType.OddColumns:
-                    return (col + 1) % 2 == 1;
-                case SeatRangeType.EvenColumns:
-                    return (col + 1) % 2 == 0;
+                    if (RuleInput.TryParseInt(text, out int n))
+                    {
+                        parsed.A = n;
+                        parsed.Values = new HashSet<int>();
+                    }
+                    return parsed;
                 case SeatRangeType.AreaRange:
                     {
-                        // 格式 "起始排,起始列-结束排,结束列"（1 起）
                         string[] areaParts = text.Split('-');
                         if (areaParts.Length == 2)
                         {
@@ -847,19 +890,38 @@ namespace ClassSeating.Models
                                 && RuleInput.TryParseInt(end[1], out int ec))
                             {
                                 // 起止排/列写反时与“第 a-b 排”选择器保持一致，自动按区间规范化。
-                                int top = Math.Min(sr, er) - 1;
-                                int bottom = Math.Max(sr, er) - 1;
-                                int left = Math.Min(sc, ec) - 1;
-                                int right = Math.Max(sc, ec) - 1;
-                                return row >= top && row <= bottom
-                                    && col >= left && col <= right;
+                                parsed.A = Math.Min(sr, er) - 1;
+                                parsed.B = Math.Max(sr, er) - 1;
+                                parsed.C = Math.Min(sc, ec) - 1;
+                                parsed.D = Math.Max(sc, ec) - 1;
+                                parsed.Values = new HashSet<int>();
                             }
                         }
-                        return false;
+                        return parsed;
                     }
                 default:
-                    return false;
+                    return parsed;
             }
+        }
+
+        /// <summary>
+        /// 静态版本：判断座位是否在指定范围内（排、列从 1 开始）
+        /// </summary>
+        public static bool IsSeatInRange(SeatRangeType range, string value, int row, int col,
+            int totalRows, int totalCols)
+        {
+            if (range == SeatRangeType.OddRows) return (row + 1) % 2 == 1;
+            if (range == SeatRangeType.EvenRows) return (row + 1) % 2 == 0;
+            if (range == SeatRangeType.OddColumns) return (col + 1) % 2 == 1;
+            if (range == SeatRangeType.EvenColumns) return (col + 1) % 2 == 0;
+            var key = (range, value ?? "");
+            if (!SeatRangeCache.TryGetValue(key, out ParsedSeatRange parsed))
+            {
+                parsed = ParseSeatRange(range, value);
+                if (SeatRangeCache.Count >= MaxCachedSeatRanges) SeatRangeCache.Clear();
+                SeatRangeCache[key] = parsed;
+            }
+            return parsed.Matches(range, row, col, totalRows, totalCols, parsed.Values != null);
         }
 
         /// <summary>
