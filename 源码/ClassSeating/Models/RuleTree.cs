@@ -196,7 +196,7 @@ namespace ClassSeating.Models
         /// 在“按层级”视图的同级范围内上移/下移一条规则（offset = -1 / +1）：
         /// 子规则交换所属规则组 ChildRuleIds 中的位置，顶层规则交换规则列表中对应两条规则的原始位置。
         /// </summary>
-        public static bool MoveSibling(List<SeatingRule> rules, IReadOnlyList<RuleFolder> folders,
+        public static bool CanMoveSibling(List<SeatingRule> rules, IReadOnlyList<RuleFolder> folders,
             SeatingRule rule, int offset)
         {
             if (rules == null || rule == null || (offset != -1 && offset != 1)) return false;
@@ -210,16 +210,31 @@ namespace ClassSeating.Models
             {
                 SeatingRule parent = parents[0];
                 if (parent.ChildRuleIds == null) return false;
+                return parent.ChildRuleIds.IndexOf(rule.Id) >= 0
+                    && parent.ChildRuleIds.IndexOf(target.Id) >= 0;
+            }
+            return rules.IndexOf(rule) >= 0 && rules.IndexOf(target) >= 0;
+        }
+
+        public static bool MoveSibling(List<SeatingRule> rules, IReadOnlyList<RuleFolder> folders,
+            SeatingRule rule, int offset)
+        {
+            if (!CanMoveSibling(rules, folders, rule, offset)) return false;
+            List<SeatingRule> siblings = GetSiblings(rules, folders, rule);
+            int index = siblings.IndexOf(rule);
+            SeatingRule target = siblings[index + offset];
+            List<SeatingRule> parents = GetParentGroups(rules, rule.Id);
+            if (parents.Count > 0)
+            {
+                SeatingRule parent = parents[0];
                 int from = parent.ChildRuleIds.IndexOf(rule.Id);
                 int to = parent.ChildRuleIds.IndexOf(target.Id);
-                if (from < 0 || to < 0) return false;
                 (parent.ChildRuleIds[from], parent.ChildRuleIds[to]) =
                     (parent.ChildRuleIds[to], parent.ChildRuleIds[from]);
                 return true;
             }
             int ruleIndex = rules.IndexOf(rule);
             int targetRuleIndex = rules.IndexOf(target);
-            if (ruleIndex < 0 || targetRuleIndex < 0) return false;
             (rules[ruleIndex], rules[targetRuleIndex]) = (rules[targetRuleIndex], rules[ruleIndex]);
             return true;
         }

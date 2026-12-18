@@ -107,6 +107,7 @@ namespace ClassSeating.WinUI
         private AutoSaveMetadata _startupAutoSaveMetadata;
         private bool _startupPreservedOtherAutoSave;
         private string _autoSaveTabId;
+        private bool _tabsInitialized;
         private string _startupFilePath;
         private static readonly string TabRecoveryDirectory = Path.Combine(
             Path.GetDirectoryName(AppSettings.GetDefaultConfigPath()) ?? Path.GetTempPath(), "tabs");
@@ -129,6 +130,7 @@ namespace ClassSeating.WinUI
                     + "），本次使用默认设置；下次保存配置前会自动备份原文件。");
             }
             string dataMigrationNotice = MigrateLegacyDataIfNeeded(settings);
+            CleanupOrphanedTempFiles(settings);
             ApplyThemeMode(settings);
             RootGrid.ActualThemeChanged += (_, _) => { ApplyTitleBarTheme(); };
             RootGrid.SizeChanged += RootGrid_SizeChanged;
@@ -171,6 +173,45 @@ namespace ClassSeating.WinUI
             UpdateAutoSaveStatus();
             if (CrashGuard.PreviousExitAbnormal)
                 DispatcherQueue.TryEnqueue(ShowCrashRecoveryPrompt);
+        }
+
+        /// <summary>清理上次异常中断时遗留的自动保存/会话清单原子写入临时文件，避免目录堆积和误读。</summary>
+        private static void CleanupOrphanedTempFiles(AppSettings settings)
+        {
+            try
+            {
+                string autoSave = settings == null ? null : settings.GetAutoSavePath();
+                if (!string.IsNullOrEmpty(autoSave))
+                {
+                    AutoSaveProvenance.CleanupOrphanedTempFiles(Path.GetDirectoryName(autoSave),
+                        Path.GetFileName(autoSave), IsProcessAlive);
+                }
+                AutoSaveProvenance.CleanupOrphanedTempFiles(Path.GetDirectoryName(SessionStatePath),
+                    Path.GetFileName(SessionStatePath), IsProcessAlive);
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Note("CleanupOrphanedTempFiles", ex.ToString());
+            }
+        }
+
+        private static bool IsProcessAlive(int pid)
+        {
+            if (pid == Environment.ProcessId) return true;
+            try
+            {
+                using System.Diagnostics.Process process = System.Diagnostics.Process.GetProcessById(pid);
+                return !process.HasExited;
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            catch
+            {
+                // 无法确认时保守视为仍在运行，宁可暂不清理也不误删其他实例正在写的临时文件。
+                return true;
+            }
         }
 
         private void TrySetWindowIcon()
@@ -2047,22 +2088,26 @@ namespace ClassSeating.WinUI
             {
                 SessionState session = ReadSessionState();
                 _autoSaveTabId = session?.AutoSaveTabId;
-                if (session != null && TryRestoreSessionTabs(session, _startupFilePath))
+                if (session == null || !TryRestoreSessionTabs(session, _startupFilePath))
                 {
-                    SaveSessionState();
-                    return;
+                    DocumentTab tab = CreateTab(_state.FilePath, "未命名班级");
+                    DocTabs.SelectedItem = tab.Item;
+                    _activeTab = tab;
+                    _state.AutoSaveTabId = tab.Id;
+                    tab.ClassId = _state.Class?.Id;
+                    tab.IsDirty = _state.IsDirty;
+                    if (_restoredFromAutoSave) _autoSaveTabId = tab.Id;
+                    // 没有多标签会话时恢复的自动保存/旧版恢复副本必须保持“未保存”，
+                    // 否则会被当成已保存内容，关闭时直接丢弃或下次启动不再提示。
+                    if (AutoSaveProvenance.ShouldMarkRestoredTabDirty(_restoredFromAutoSave, _state.IsDirty))
+                        _state.MarkDirty();
+                    tab.IsDirty = _state.IsDirty;
                 }
-                DocumentTab tab = CreateTab(_state.FilePath, "未命名班级");
-                DocTabs.SelectedItem = tab.Item;
-                _activeTab = tab;
-                _state.AutoSaveTabId = tab.Id;
-                tab.ClassId = _state.Class?.Id;
-                tab.IsDirty = _state.IsDirty;
-                if (_restoredFromAutoSave) _autoSaveTabId = tab.Id;
             }
             finally
             {
                 _suppressTabSelection = false;
+                _tabsInitialized = true;
             }
             UpdateTabHeaders();
             SaveSessionState();
@@ -2177,7 +2222,8 @@ namespace ClassSeating.WinUI
                 // 同名标签若留有较新的恢复副本，直接挂到启动标签并按其内容加载，
                 // 不能把会话项一删了之导致未保存修改丢失。
                 bool reuseRecovery = existing != null && existing.IsDirty
-                    && !string.IsNullOrEmpty(existing.RecoveryPath) && File.Exists(existing.RecoveryPath);
+                    && AutoSaveProvenance.ShouldReuseStartupTabRecovery(
+                        _restoredFromAutoSave, existing.IsDirty, existing.RecoveryPath, _state.AutoSavePath);
                 DocumentTab startupTab = CreateTab(startupFile, null,
                     reuseRecovery ? existing.RecoveryPath : null,
                     existing != null && reuseRecovery ? existing.TabId : null);
@@ -2243,7 +2289,9 @@ namespace ClassSeating.WinUI
                     return false;
                 }
                 // 会话清单可能来自旧版本或被中断，磁盘文件与自动保存内容不一致时也按未保存处理。
-                if (activeSpec.IsDirty || AutoSaveDiffersFromFile(activeSpec.FilePath)) _state.MarkDirty();
+                if (AutoSaveProvenance.ShouldMarkActiveAutoSaveDirty(activeSpec.IsDirty,
+                        activeSpec.FilePath, AutoSaveDiffersFromFile(activeSpec.FilePath)))
+                    _state.MarkDirty();
                 UpdateTabHeaders();
                 UpdateStatus();
                 ShowPage(NormalizePageTag(activeSpec.PageTag));
@@ -2739,7 +2787,10 @@ namespace ClassSeating.WinUI
             UpdateStatus();
             // 脏标记必须同步进会话清单：否则崩溃恢复后会话仍记录“干净”，
             // 切走再切回时会直接读磁盘旧文件，未保存的自动保存内容被静默丢弃。
-            SaveSessionState();
+            // 但启动恢复完成标签页之前不能写会话：此时标签列表还是空的，
+            // 写入会把上次多标签会话覆盖成空清单。
+            if (AutoSaveProvenance.CanPersistSessionState(_tabsInitialized))
+                SaveSessionState();
         }
 
         private async Task<bool> CloseTabAsync(DocumentTab tab)

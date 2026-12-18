@@ -4000,6 +4000,7 @@ namespace ClassSeating.WinUI.Pages
             List<SeatingRule> siblings = GetRuleSiblings(rule);
             int index = siblings.IndexOf(rule);
             if (!InteractionPolicy.CanMoveRuleUp(index, false)) return;
+            if (!RuleTree.CanMoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, -1)) return;
             if (!_state.PushUndo("上移规则")) return;
             if (!RuleTree.MoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, -1)) return;
             _state.MarkDirty();
@@ -4020,6 +4021,7 @@ namespace ClassSeating.WinUI.Pages
             List<SeatingRule> siblings = GetRuleSiblings(rule);
             int index = siblings.IndexOf(rule);
             if (!InteractionPolicy.CanMoveRuleDown(index, siblings.Count, false)) return;
+            if (!RuleTree.CanMoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, 1)) return;
             if (!_state.PushUndo("下移规则")) return;
             if (!RuleTree.MoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, 1)) return;
             _state.MarkDirty();

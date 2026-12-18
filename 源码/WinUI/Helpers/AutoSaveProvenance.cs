@@ -276,6 +276,93 @@ namespace ClassSeating.WinUI.Helpers
             }
         }
 
+        /// <summary>
+        /// 启动文件对应的会话标签存在未保存恢复副本时，是否应优先读取它：
+        /// 没有恢复自动保存内容时必须沿用恢复副本；已有较新自动保存时仅恢复副本比自动保存更新才优先。
+        /// </summary>
+        public static bool ShouldReuseStartupTabRecovery(bool restoredFromAutoSave, bool sessionTabDirty,
+            string recoveryPath, string autoSavePath)
+        {
+            if (!sessionTabDirty || string.IsNullOrEmpty(recoveryPath) || !File.Exists(recoveryPath))
+                return false;
+            if (!restoredFromAutoSave) return true;
+            return ShouldPreferTabRecovery(true, true, true, recoveryPath, autoSavePath);
+        }
+
+        /// <summary>启动时从自动保存/旧版恢复副本载入的标签必须保持未保存标记，直到用户保存或撤销回保存点。</summary>
+        public static bool ShouldMarkRestoredTabDirty(bool restoredFromAutoSave, bool isDirty)
+        {
+            return restoredFromAutoSave && !isDirty;
+        }
+
+        /// <summary>
+        /// 启动时挂接全局自动保存的活动标签是否需要标记未保存：
+        /// 会话记录为脏，或自动保存正文与磁盘文件有差异时都不能当作已保存。
+        /// </summary>
+        public static bool ShouldMarkActiveAutoSaveDirty(bool sessionTabDirty, string filePath,
+            bool differsFromFile)
+        {
+            if (sessionTabDirty) return true;
+            if (string.IsNullOrWhiteSpace(filePath)) return false;
+            return differsFromFile;
+        }
+
+        /// <summary>标签页初始化完成前不得把空标签列表写进会话清单，避免启动恢复时覆盖多标签会话。</summary>
+        public static bool CanPersistSessionState(bool tabsInitialized)
+        {
+            return tabsInitialized;
+        }
+
+        /// <summary>
+        /// 清理指定目录中由本项目原子写入遗留的临时文件（形如 baseName[.meta|.bak].&lt;pid&gt;.&lt;guid&gt;.tmp）。
+        /// 只删除能解析出进程号且进程已退出的临时文件，避免误删其他正在运行的实例正在写入的临时文件；
+        /// 不触碰正文、.meta 与 .bak 文件。
+        /// </summary>
+        public static int CleanupOrphanedTempFiles(string directory, string baseFileName,
+            Func<int, bool> isProcessAlive)
+        {
+            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(baseFileName)
+                || !Directory.Exists(directory))
+                return 0;
+            int removed = 0;
+            string prefix = baseFileName + ".";
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(directory); }
+            catch { return 0; }
+            foreach (string path in files)
+            {
+                string name = Path.GetFileName(path);
+                if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    || !name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string middle = name.Substring(prefix.Length, name.Length - prefix.Length - 4);
+                int guidDot = middle.LastIndexOf('.');
+                if (guidDot <= 0) continue;
+                string beforeGuid = middle.Substring(0, guidDot);
+                int pidDot = beforeGuid.LastIndexOf('.');
+                string pidText = pidDot >= 0 ? beforeGuid.Substring(pidDot + 1) : beforeGuid;
+                if (!int.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture,
+                    out int pid) || pid <= 0)
+                    continue;
+                bool alive = false;
+                if (isProcessAlive != null)
+                {
+                    try { alive = isProcessAlive(pid); }
+                    catch { alive = true; }
+                }
+                if (alive) continue;
+                try
+                {
+                    File.Delete(path);
+                    removed++;
+                }
+                catch
+                {
+                }
+            }
+            return removed;
+        }
+
         public static bool ClassIdsMatch(string left, string right)
         {
             return !string.IsNullOrWhiteSpace(left) && !string.IsNullOrWhiteSpace(right)

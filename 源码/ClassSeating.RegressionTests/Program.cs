@@ -253,6 +253,10 @@ internal static class Program
             Test("表头后姓名字面量为姓名时不被误判为标题行", ImportHeaderWithNameLiteralKeepsData),
             Test("导入计划覆盖目标按Id解析当前活学生", ImportPlanOverwriteResolvesLiveTargets),
             Test("自动保存元数据哈希校验正文一致性", AutoSaveProvenanceValidatesContentHash),
+            Test("启动恢复未保存标记与会话写入守卫", StartupRecoveryPolicyGuardsSessionAndDirty),
+            Test("自动保存孤儿临时文件清理", AutoSaveResidueCleanupRemovesOnlyOrphans),
+            Test("撤销状态比较仅忽略班级信息", UndoStateComparerOnlyIgnoresClassInfo),
+            Test("规则上移下移判定与执行一致", RuleTreeMoveGuardMatchesExecution),
             Test("求解器边界输入正确完成且最大教室不退化", SolverBoundaryInputsRemainCorrect),
             Test("规则输入全角空格与座位范围校验", RuleInputNormalizationAndSeatRangeValidation),
             Test("选择器校验预检诊断口径一致", SelectorValidationPreflightDiagnosisConsistent),
@@ -10409,6 +10413,224 @@ internal static class Program
         Assert(!gate.IsBusy, "并发拒绝并释放后闸门应回到空闲");
         Assert(gate.TryEnter(out IDisposable again), "并发拒绝并释放后闸门应能重新进入");
         again.Dispose();
+    }
+
+    private static UiState MakeComparableUndoState(SeatingSnapshot snapshot, string name)
+    {
+        UiState state = new()
+        {
+            Name = name,
+            Grade = "二年级",
+            Notes = "备注",
+            CurrentSnapshotIndex = 0,
+            Room = new RoomLayoutState
+            {
+                Name = "教室",
+                Rows = 2,
+                Columns = 2,
+                Direction = ClassroomDirection.North,
+                PodiumWidth = 1,
+                HasDeskmates = true,
+                StudentsPerDesk = 2,
+                Active = new[] { true, true, true, false },
+                Labels = new Dictionary<int, string> { [0] = "讲台旁" },
+                DeskmateGroups = new List<List<int>> { new() { 0, 1 } }
+            }
+        };
+        state.Assignments["s1"] = new SeatPosition(0, 0);
+        state.Snapshots.Add(snapshot);
+        Student student = new("甲")
+        {
+            Id = "s1",
+            Gender = Gender.Male,
+            Height = 160,
+            Vision = 5.0,
+            StudentNumber = "01",
+            Notes = "说明",
+            Group = "一组",
+            IsLeader = true,
+            Grade = 90
+        };
+        student.CustomProperties["k"] = "v";
+        state.Students.Add(student);
+        SeatingRule rule = new(RuleType.VisionPriority, "视力优先")
+        {
+            Id = "r1",
+            Priority = RulePriority.Medium,
+            FolderId = "f1",
+            StudentIds = ["s1"],
+            StudentSelector = StudentSelectorType.Individual,
+            StudentSelectorValue = "s1",
+            SeatRange = SeatRangeType.FrontRows,
+            SeatRangeValue = "2",
+            IsEnabled = true
+        };
+        rule.SetParam(SeatingRule.ParamKeys.MinSatisfaction, "80");
+        state.Rules.Add(rule);
+        state.RuleFolders.Add(new RuleFolder { Id = "f1", Name = "规则架", ParentId = "" });
+        state.Settings["A"] = "1";
+        return state;
+    }
+
+    private static void UndoStateComparerOnlyIgnoresClassInfo()
+    {
+        SeatingSnapshot sharedSnapshot = new() { Id = "snap1", Name = "快照" };
+        UiState left = MakeComparableUndoState(sharedSnapshot, "旧班级名");
+        UiState right = MakeComparableUndoState(sharedSnapshot, "新班级名");
+        right.Grade = "三年级";
+        right.Notes = "新备注";
+        Assert(UndoStateComparer.OnlyClassInfoChanged(left, right),
+            "仅班级名称/年级/备注变化时不应清空最近排座结果");
+        Assert(!UndoStateComparer.OnlyClassInfoChanged(null, right)
+            && !UndoStateComparer.OnlyClassInfoChanged(left, null),
+            "空撤销状态不能被判定为仅班级信息变化");
+
+        void MustDetect(Action<UiState> mutate, string message)
+        {
+            UiState other = MakeComparableUndoState(sharedSnapshot, "新班级名");
+            other.Grade = "三年级";
+            other.Notes = "新备注";
+            mutate(other);
+            Assert(!UndoStateComparer.OnlyClassInfoChanged(left, other), message);
+        }
+
+        MustDetect(s => s.Room.Active[3] = true, "停用座位变化被误判为仅班级信息变化");
+        MustDetect(s => s.Room.Labels[0] = "另一标签", "座位标签变化被误判为仅班级信息变化");
+        MustDetect(s => s.Room.DeskmateGroups[0][1] = 0, "同桌分组变化被误判为仅班级信息变化");
+        MustDetect(s => s.Room.Direction = ClassroomDirection.South, "教室方向变化被误判为仅班级信息变化");
+        MustDetect(s => s.Assignments["s1"] = new SeatPosition(0, 1), "座位分配变化被误判为仅班级信息变化");
+        MustDetect(s => s.CurrentSnapshotIndex = 1, "当前快照索引变化被误判为仅班级信息变化");
+        MustDetect(s => s.Snapshots[0] = new SeatingSnapshot { Id = "snap1", Name = "快照" },
+            "快照列表替换被误判为仅班级信息变化");
+        MustDetect(s => s.Students[0].Height = 161, "学生字段变化被误判为仅班级信息变化");
+        MustDetect(s => s.Students[0].CustomProperties["k"] = "w", "学生自定义属性变化被误判为仅班级信息变化");
+        MustDetect(s => s.Students.Add(new Student("乙") { Id = "s2" }), "学生数量变化被误判为仅班级信息变化");
+        MustDetect(s => s.Rules[0].SetParam(SeatingRule.ParamKeys.MinSatisfaction, "81"),
+            "规则参数变化被误判为仅班级信息变化");
+        MustDetect(s => s.Rules[0].IsEnabled = false, "规则启停变化被误判为仅班级信息变化");
+        MustDetect(s => s.Rules.Add(new SeatingRule(RuleType.HeightSort, "新规则") { Id = "r2" }),
+            "规则数量变化被误判为仅班级信息变化");
+        MustDetect(s => s.RuleFolders[0].Name = "新规则架", "规则架变化被误判为仅班级信息变化");
+        MustDetect(s => s.Settings["A"] = "2", "班级级设置变化被误判为仅班级信息变化");
+    }
+
+    private static void StartupRecoveryPolicyGuardsSessionAndDirty()
+    {
+        Assert(!AutoSaveProvenance.CanPersistSessionState(false)
+            && AutoSaveProvenance.CanPersistSessionState(true),
+            "标签页初始化完成前不得写入会话清单");
+        Assert(AutoSaveProvenance.ShouldMarkRestoredTabDirty(true, false),
+            "自动保存恢复出的标签必须标记为未保存");
+        Assert(!AutoSaveProvenance.ShouldMarkRestoredTabDirty(true, true),
+            "已为未保存的恢复标签不应重复推进修订");
+        Assert(!AutoSaveProvenance.ShouldMarkRestoredTabDirty(false, false),
+            "普通磁盘文件打开不应被标记为未保存");
+        Assert(AutoSaveProvenance.ShouldMarkActiveAutoSaveDirty(true, "class.seat", false)
+            && AutoSaveProvenance.ShouldMarkActiveAutoSaveDirty(false, "class.seat", true),
+            "会话脏标记或正文差异都应把活动自动保存标签判为未保存");
+        Assert(!AutoSaveProvenance.ShouldMarkActiveAutoSaveDirty(false, "class.seat", false),
+            "与磁盘文件一致且会话干净时不应误标未保存");
+        Assert(!AutoSaveProvenance.ShouldMarkActiveAutoSaveDirty(false, null, false),
+            "无正式文件且会话干净时不应凭路径为空误标未保存");
+
+        string recovery = TempFile("startup-recovery.seat");
+        string autoSave = TempFile("startup-auto.seat");
+        string missing = TempFile("startup-recovery-missing.seat");
+        File.WriteAllText(recovery, "recovery");
+        File.WriteAllText(autoSave, "autosave");
+        DateTime baseTime = new(2026, 12, 18, 10, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(autoSave, baseTime);
+        File.SetLastWriteTimeUtc(recovery, baseTime.AddSeconds(5));
+        Assert(!AutoSaveProvenance.ShouldReuseStartupTabRecovery(true, false, recovery, autoSave),
+            "会话标签未标记未保存时不应复用恢复副本");
+        Assert(AutoSaveProvenance.ShouldReuseStartupTabRecovery(false, true, recovery, autoSave),
+            "没有自动保存兜底时应沿用会话恢复副本");
+        Assert(AutoSaveProvenance.ShouldReuseStartupTabRecovery(true, true, recovery, autoSave),
+            "恢复副本比自动保存新时应优先恢复副本");
+        File.SetLastWriteTimeUtc(recovery, baseTime.AddSeconds(-5));
+        Assert(!AutoSaveProvenance.ShouldReuseStartupTabRecovery(true, true, recovery, autoSave),
+            "自动保存比恢复副本新时不应让旧恢复副本覆盖");
+        File.SetLastWriteTimeUtc(recovery, baseTime);
+        Assert(!AutoSaveProvenance.ShouldReuseStartupTabRecovery(true, true, recovery, autoSave),
+            "恢复副本与自动保存同时间时不应优先恢复副本");
+        Assert(!AutoSaveProvenance.ShouldReuseStartupTabRecovery(false, true, missing, autoSave),
+            "恢复副本不存在时不应复用");
+    }
+
+    private static void AutoSaveResidueCleanupRemovesOnlyOrphans()
+    {
+        string directory = Path.Combine(TempRoot, "autosave-cleanup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        string baseName = "自动保存.seat";
+        string body = Path.Combine(directory, baseName);
+        string meta = body + ".meta";
+        string backup = body + ".bak";
+        string liveTemp = body + ".4242.aaa.tmp";
+        string deadTemp = body + ".999999.bbb.tmp";
+        string metaTemp = meta + ".7777.ccc.tmp";
+        string backupTemp = backup + ".8888.ddd.tmp";
+        string malformedTemp = body + ".oops.tmp";
+        string unrelatedTemp = Path.Combine(directory, "other.999999.eee.tmp");
+        foreach (string path in new[]
+                 {
+                     body, meta, backup, liveTemp, deadTemp, metaTemp, backupTemp,
+                     malformedTemp, unrelatedTemp
+                 })
+            File.WriteAllText(path, "x");
+
+        int removed = AutoSaveProvenance.CleanupOrphanedTempFiles(directory, baseName,
+            pid => pid == 4242);
+        Assert(removed == 3, "孤儿自动保存临时文件清理数量不正确：" + removed);
+        Assert(!File.Exists(deadTemp) && !File.Exists(metaTemp) && !File.Exists(backupTemp),
+            "已退出进程遗留的自动保存/元数据/备份临时文件未清理");
+        Assert(File.Exists(liveTemp), "仍在运行的进程正在写入的临时文件不能删除");
+        Assert(File.Exists(body) && File.Exists(meta) && File.Exists(backup),
+            "自动保存正文、来源元数据与备份文件不能被清理");
+        Assert(File.Exists(malformedTemp), "无法解析进程号的临时文件应保守保留");
+        Assert(File.Exists(unrelatedTemp), "非自动保存前缀的临时文件不能删除");
+        Assert(AutoSaveProvenance.CleanupOrphanedTempFiles(Path.Combine(directory, "missing"),
+            baseName, _ => false) == 0, "目录不存在时应安全返回且不抛异常");
+    }
+
+    private static void RuleTreeMoveGuardMatchesExecution()
+    {
+        List<SeatingRule> rules =
+        [
+            new SeatingRule(RuleType.VisionPriority, "一") { Id = "r1" },
+            new SeatingRule(RuleType.HeightSort, "二") { Id = "r2" },
+            new SeatingRule(RuleType.GenderMix, "三") { Id = "r3" }
+        ];
+        List<RuleFolder> folders = [];
+        Assert(!RuleTree.CanMoveSibling(rules, folders, rules[0], -1),
+            "首条规则不应允许上移");
+        Assert(!RuleTree.CanMoveSibling(rules, folders, rules[2], 1),
+            "末条规则不应允许下移");
+        Assert(!RuleTree.CanMoveSibling(rules, folders, rules[0], 2),
+            "非法偏移量不应允许移动");
+        Assert(RuleTree.CanMoveSibling(rules, folders, rules[0], 1),
+            "首条规则应允许下移");
+        Assert(RuleTree.MoveSibling(rules, folders, rules[0], 1)
+            && rules[0].Id == "r2" && rules[1].Id == "r1",
+            "顶层规则下移结果不正确");
+
+        SeatingRule parent = new(RuleType.CompositeAnd, "规则组")
+        {
+            Id = "p1", IsComposite = true, CompositeOp = CompositeOperator.And,
+            ChildRuleIds = ["c1", "c2"]
+        };
+        SeatingRule child1 = new(RuleType.VisionPriority, "子一") { Id = "c1" };
+        SeatingRule child2 = new(RuleType.HeightSort, "子二") { Id = "c2" };
+        rules.Add(parent);
+        rules.Add(child1);
+        rules.Add(child2);
+        Assert(!RuleTree.CanMoveSibling(rules, folders, child1, -1),
+            "组合规则首个子规则不应允许上移");
+        Assert(RuleTree.CanMoveSibling(rules, folders, child1, 1)
+            && RuleTree.MoveSibling(rules, folders, child1, 1)
+            && parent.ChildRuleIds[0] == "c2" && parent.ChildRuleIds[1] == "c1",
+            "组合子规则下移判定或执行结果不一致");
+        Assert(!RuleTree.CanMoveSibling(rules, folders, child1, 1),
+            "组合规则最后一个子规则不应允许下移");
     }
 
     private static void AutoSaveProvenanceGuardsRecovery()

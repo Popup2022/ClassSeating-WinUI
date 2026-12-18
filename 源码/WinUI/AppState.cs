@@ -692,47 +692,6 @@ namespace ClassSeating.WinUI
 
         #region 撤销 / 重做
 
-        internal sealed class UiState
-        {
-            public RoomLayoutState Room;
-            public Dictionary<string, SeatPosition> Assignments = [];
-            public List<SeatingSnapshot> Snapshots = [];
-            public int CurrentSnapshotIndex;
-            public List<Student> Students = [];
-            public List<SeatingRule> Rules = [];
-            public List<RuleFolder> RuleFolders = [];
-            public Dictionary<string, string> Settings = [];
-            public string Name;
-            public string Grade;
-            public string Notes;
-            /// <summary>产生这份状态的操作名，用于“撤销：xxx”。</summary>
-            public string ActionName;
-            /// <summary>0 表示非保存点；非 0 时若等于当前保存令牌则还原为已保存。</summary>
-            public long SavedToken;
-        }
-
-        internal readonly struct SeatPosition
-        {
-            public SeatPosition(int row, int column) { Row = row; Column = column; }
-            public int Row { get; }
-            public int Column { get; }
-        }
-
-        /// <summary>撤销状态里的紧凑教室布局：只保存尺寸/方向/停用与标签差异，不克隆整份座位对象数组。</summary>
-        internal sealed class RoomLayoutState
-        {
-            public string Name;
-            public int Rows;
-            public int Columns;
-            public ClassroomDirection Direction;
-            public int PodiumWidth;
-            public bool HasDeskmates;
-            public int StudentsPerDesk;
-            public bool[] Active;
-            public Dictionary<int, string> Labels;
-            public List<List<int>> DeskmateGroups;
-        }
-
         private UiState CaptureState()
         {
             UiState state = new();
@@ -1097,7 +1056,7 @@ namespace ClassSeating.WinUI
             current.ActionName = name;
             _redo.Push(current);
             TrimStack(_redo);
-            ApplyState(target);
+            ApplyState(target, current);
             RaiseStatus(string.IsNullOrEmpty(name) ? "已撤销" : "已撤销：" + name);
         }
 
@@ -1114,12 +1073,13 @@ namespace ClassSeating.WinUI
             current.ActionName = name;
             _undo.Push(current);
             TrimUndo();
-            ApplyState(target);
+            ApplyState(target, current);
             RaiseStatus(string.IsNullOrEmpty(name) ? "已重做" : "已重做：" + name);
         }
 
-        private void ApplyState(UiState state)
+        private void ApplyState(UiState state, UiState current)
         {
+            bool onlyClassInfoChanged = UndoStateComparer.OnlyClassInfoChanged(current, state);
             // 还原班级信息、学生、规则，再还原教室布局与学生座位
             Class.Name = state.Name;
             SyncResultHistoryClassName();
@@ -1157,14 +1117,20 @@ namespace ClassSeating.WinUI
                 Class.Snapshots.Add(snap);
             Class.CurrentSnapshotIndex = state.CurrentSnapshotIndex;
 
-            // 撤销/重做后当前布局已变化，旧排座结果的违规标注与高亮不再对应当前座位。
-            LastArrangeResult = null;
-            HighlightStudentIds = null;
+            // 仅班级名称/年级/备注变化时排座结果与高亮仍有效；其余撤销/重做会改变布局或规则，
+            // 旧排座结果的违规标注与高亮不再对应当前状态，必须清空。
+            if (!onlyClassInfoChanged)
+            {
+                LastArrangeResult = null;
+                HighlightStudentIds = null;
+            }
             if (_savePoint.IsSaved(state.SavedToken))
             {
                 // 只有正好回到当前保存点的快照才恢复为“已保存”；旧保存点已随新保存失效。
                 Revision++;
                 SetDirty(false);
+                // 撤销回保存点后自动保存文件仍是较新的未保存内容，需要同步回已保存状态。
+                ScheduleAutoSave();
             }
             else
             {
