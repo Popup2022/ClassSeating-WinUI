@@ -268,7 +268,7 @@ namespace ClassSeating.Models
             out RuleInputIssue issue)
         {
             issue = new RuleInputIssue(RuleInputIssueKind.None, null);
-            if (rule == null || rule.IsComposite) return true;
+            if (rule == null || RuleTree.IsCompositeRule(rule)) return true;
             switch (rule.StudentSelector)
             {
                 case StudentSelectorType.ByGroup:

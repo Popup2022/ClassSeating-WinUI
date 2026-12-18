@@ -46,6 +46,16 @@ namespace ClassSeating.Models
         }
 
         /// <summary>
+        /// 规则实际参与判定的组合运算符：与引擎一致，已标记组合优先取 CompositeOp，
+        /// 仅设置组合类型而未同步标志的旧/手工对象回退按 RuleType 解析。
+        /// </summary>
+        public static CompositeOperator OperatorOf(SeatingRule rule)
+        {
+            if (rule == null) return CompositeOperator.And;
+            return rule.IsComposite ? rule.CompositeOp : OperatorOf(rule.RuleType);
+        }
+
+        /// <summary>
         /// 按 Id 查找规则
         /// </summary>
         public static SeatingRule Find(List<SeatingRule> rules, string id)
@@ -234,6 +244,78 @@ namespace ClassSeating.Models
                 depth++;
             }
             return depth;
+        }
+
+        /// <summary>
+        /// 规则子树的最大嵌套深度（root 自身深度为 0），用于与引擎的 MaxDepth 失败关闭口径对齐。
+        /// includeChild 为空时只沿启用子规则递归；环安全。
+        /// </summary>
+        public static int GetSubtreeMaxDepth(List<SeatingRule> rules, SeatingRule root,
+            Func<SeatingRule, bool> includeChild = null)
+        {
+            if (root == null) return 0;
+            return SubtreeMaxDepth(rules, root, includeChild, [], 0);
+        }
+
+        private static int SubtreeMaxDepth(List<SeatingRule> rules, SeatingRule node,
+            Func<SeatingRule, bool> includeChild, HashSet<SeatingRule> path, int depth)
+        {
+            if (node == null) return depth;
+            if (depth >= 64 || !path.Add(node)) return depth;
+            int max = depth;
+            if (IsCompositeRule(node) && node.ChildRuleIds != null)
+            {
+                foreach (string childId in node.ChildRuleIds)
+                {
+                    if (string.IsNullOrEmpty(childId)) continue;
+                    SeatingRule child = Find(rules, childId);
+                    if (child == null) continue;
+                    if (includeChild != null ? !includeChild(child) : !child.IsEnabled) continue;
+                    int childDepth = SubtreeMaxDepth(rules, child, includeChild, path, depth + 1);
+                    if (childDepth > max) max = childDepth;
+                }
+            }
+            path.Remove(node);
+            return max;
+        }
+
+        /// <summary>
+        /// 规则到最远顶层祖先的层数（顶层规则为 0，多条父链时取最大值），环安全。
+        /// </summary>
+        public static int GetMaxAncestorDepth(List<SeatingRule> rules, string ruleId)
+        {
+            if (rules == null || string.IsNullOrEmpty(ruleId)) return 0;
+            return MaxAncestorDepth(rules, ruleId, [], 0);
+        }
+
+        private static int MaxAncestorDepth(List<SeatingRule> rules, string currentId,
+            HashSet<SeatingRule> path, int depth)
+        {
+            if (depth >= 64) return depth;
+            int max = depth;
+            foreach (SeatingRule parent in GetParentGroups(rules, currentId))
+            {
+                if (parent == null || !path.Add(parent)) continue;
+                int parentDepth = MaxAncestorDepth(rules, parent.Id, path, depth + 1);
+                path.Remove(parent);
+                if (parentDepth > max) max = parentDepth;
+            }
+            return max;
+        }
+
+        /// <summary>
+        /// 把 candidateId 挂到正在编辑的规则组下后，整条规则链的最深节点是否会超过 MaxDepth。
+        /// editingTopLevel 为 true 表示保存后本组不隶属任何上级规则组（深度从 0 计算）。
+        /// </summary>
+        public static bool WouldExceedMaxDepth(List<SeatingRule> rules, string editingId,
+            bool editingTopLevel, string candidateId)
+        {
+            SeatingRule candidate = Find(rules, candidateId);
+            if (candidate == null) return false;
+            int editingDepth = editingTopLevel || string.IsNullOrEmpty(editingId)
+                ? 0 : GetMaxAncestorDepth(rules, editingId);
+            int candidateSubtree = GetSubtreeMaxDepth(rules, candidate);
+            return editingDepth + 1 + candidateSubtree > MaxDepth;
         }
 
         /// <summary>

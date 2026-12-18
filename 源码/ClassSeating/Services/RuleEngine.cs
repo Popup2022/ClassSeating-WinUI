@@ -219,7 +219,7 @@ namespace ClassSeating.Services
 
         private static CompositeOperator ResolveCompositeOperator(SeatingRule rule)
         {
-            return rule.IsComposite ? rule.CompositeOp : RuleTree.OperatorOf(rule.RuleType);
+            return RuleTree.OperatorOf(rule);
         }
 
         /// <summary>
@@ -2850,6 +2850,16 @@ namespace ClassSeating.Services
             HashSet<SeatingRule> activeRules = CollectActiveRulesForPreflight();
             foreach (SeatingRule rule in _rules)
             {
+                if (rule == null || !IsStandaloneRule(rule) || !RuleTree.IsCompositeRule(rule)) continue;
+                if (RuleTree.GetSubtreeMaxDepth(_rules, rule, child => child != null && IsScoredRule(child))
+                    > RuleTree.MaxDepth)
+                {
+                    messages.Add("规则组“" + SafeSentence(rule) + "”的嵌套超过 " + RuleTree.MaxDepth
+                        + " 层，超过部分将按未满足处理，请精简规则链。");
+                }
+            }
+            foreach (SeatingRule rule in _rules)
+            {
                 if (rule == null || !activeRules.Contains(rule)) continue;
                 RuleType type = rule.GetEffectiveType();
 
@@ -3176,7 +3186,7 @@ namespace ClassSeating.Services
             // 按所选子集人数下“永远无法达到”的结论可能误报；按区域选择器还会随座位位置变化。
             foreach (SeatingRule rule in _rules)
             {
-                if (rule == null || !activeRules.Contains(rule) || rule.IsComposite) continue;
+                if (rule == null || !activeRules.Contains(rule) || RuleTree.IsCompositeRule(rule)) continue;
                 if (rule.GetEffectiveType() != RuleType.GenderMix) continue;
                 double target = rule.GetParamDouble(SeatingRule.ParamKeys.Ratio, 0.5);
                 if (target <= 0) continue;

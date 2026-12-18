@@ -564,7 +564,9 @@ namespace ClassSeating.WinUI.Pages
                 List<object> entries = BuildListEntries();
                 CollectViolationCounts();
                 int enabled = 0;
-                foreach (SeatingRule rule in _flatRules) if (rule.IsEnabled) enabled++;
+                // 统计全量规则而非仅当前可见的 _flatRules：折叠的规则组内子规则、筛选隐藏项也属于文档规则。
+                foreach (SeatingRule rule in _state.Class.Rules)
+                    if (rule != null && rule.IsEnabled) enabled++;
                 foreach (object entry in entries)
                 {
                     if (entry is RuleFolder folder) ListRules.Items.Add(BuildFolderItem(folder));
@@ -2443,6 +2445,7 @@ namespace ClassSeating.WinUI.Pages
             List<SeatingRule> rules = _state.Class.Rules;
             string editingId = _editing?.Id;
             bool any = false;
+            bool editingTopLevel = _editing == null || _editing.Usage == RuleUsage.Standalone;
 
             foreach (SeatingRule rule in rules)
             {
@@ -2452,14 +2455,23 @@ namespace ClassSeating.WinUI.Pages
                 if (editingId != null && RuleTree.IsCompositeRule(rule) && RuleTree.IsDescendant(rules, rule, editingId)) continue;
 
                 any = true;
+                bool exceedsDepth = RuleTree.WouldExceedMaxDepth(rules, editingId, editingTopLevel, rule.Id);
                 CheckBox check = new()
                 {
-                    Content = BuildChildContent(rule),
+                    Content = BuildChildContent(rule, exceedsDepth),
                     IsChecked = seedIds != null && seedIds.Contains(rule.Id),
                     Tag = rule
                 };
+                string tooltip = null;
                 if (!rule.IsEnabled)
-                    ToolTipService.SetToolTip(check, "该规则已停用，勾选为子规则后不会参与评分；启用后才会生效");
+                    tooltip = "该规则已停用，勾选为子规则后不会参与评分；启用后才会生效";
+                if (exceedsDepth)
+                {
+                    string depthHint = "勾选后规则链将超过 " + RuleTree.MaxDepth + " 层，超出的子规则将按未满足处理";
+                    tooltip = string.IsNullOrEmpty(tooltip) ? depthHint : tooltip + "\n" + depthHint;
+                }
+                if (!string.IsNullOrEmpty(tooltip))
+                    ToolTipService.SetToolTip(check, tooltip);
                 check.Checked += ChildCheck_Changed;
                 check.Unchecked += ChildCheck_Changed;
                 ListChildren.Items.Add(check);
@@ -2486,7 +2498,7 @@ namespace ClassSeating.WinUI.Pages
             UpdateChainPreview();
         }
 
-        private Panel BuildChildContent(SeatingRule rule)
+        private Panel BuildChildContent(SeatingRule rule, bool exceedsDepth = false)
         {
             int depth = RuleTree.GetDepth(_state.Class.Rules, rule.Id);
             StackPanel panel = new()
@@ -2513,6 +2525,8 @@ namespace ClassSeating.WinUI.Pages
                 meta.Append(rule.Usage == RuleUsage.SubRuleOnly ? " · 仅子规则" : " · 当前独立生效");
             if (RuleTree.IsCompositeRule(rule) && rule.ChildRuleIds != null)
                 meta.Append(" · ").Append(rule.ChildRuleIds.Count).Append(" 条子规则");
+            if (exceedsDepth)
+                meta.Append(" · 勾选后超过 ").Append(RuleTree.MaxDepth).Append(" 层（超出部分按未满足处理）");
 
             TextBlock metaText = new()
             {
@@ -2644,7 +2658,7 @@ namespace ClassSeating.WinUI.Pages
                     if (i > 0) sb.Append("、");
                     sb.Append(RuleTree.DisplayName(parents[i]));
                 }
-                sb.Append("（只随规则组生效）");
+                sb.Append("（只随规则组生效，组内按规则组优先级评价）");
                 LblGroupPath.Text = sb.ToString();
                 BtnGoParent.Visibility = Visibility.Visible;
             }
@@ -2668,10 +2682,34 @@ namespace ClassSeating.WinUI.Pages
                     RefreshRules();
                     return;
                 }
+                // 目标规则组可能位于折叠的上级规则组或折叠规则架中：先展开全部祖先再定位，
+                // 否则列表里找不到该行，会出现编辑器已切换但列表仍选中旧规则、按钮状态错位。
+                ExpandRuleAncestors(group.Rules, liveParent, []);
+                RefreshRules();
                 SelectRuleInList(liveParent);
                 LoadRuleToEditor(liveParent);
                 _state.RaiseStatus("已打开所属规则组：" + RuleTree.DisplayName(liveParent));
             });
+        }
+
+        private void ExpandRuleAncestors(List<SeatingRule> rules, SeatingRule rule, HashSet<SeatingRule> visited)
+        {
+            if (rules == null || rule == null || !visited.Add(rule)) return;
+            string folderId = rule.FolderId ?? "";
+            List<RuleFolder> folders = _state.Class?.RuleFolders;
+            HashSet<string> folderGuard = [];
+            while (!string.IsNullOrEmpty(folderId) && folderGuard.Add(folderId))
+            {
+                _collapsedFolders.Remove(folderId);
+                RuleFolder folder = folders?.Find(f => f != null && f.Id == folderId);
+                folderId = folder?.ParentId ?? "";
+            }
+            foreach (SeatingRule parent in RuleTree.GetParentGroups(rules, rule.Id))
+            {
+                if (parent == null) continue;
+                if (!string.IsNullOrEmpty(parent.Id)) _collapsedGroups.Remove(parent.Id);
+                ExpandRuleAncestors(rules, parent, visited);
+            }
         }
 
         #endregion
@@ -2813,7 +2851,7 @@ namespace ClassSeating.WinUI.Pages
         /// </summary>
         private string ValidateSelectorValue(SeatingRule rule)
         {
-            if (rule == null || rule.IsComposite) return null;
+            if (rule == null || RuleTree.IsCompositeRule(rule)) return null;
             int rows = _state.Class?.Classroom?.Rows ?? 0;
             List<Student> students = _state.Class?.Students;
             if (RuleInput.ValidateSelector(rule, rows, students, out RuleInputIssue issue))
@@ -2913,11 +2951,23 @@ namespace ClassSeating.WinUI.Pages
                     if (RuleTree.IsDescendant(rules, child, rule.Id)) continue;
                     cleaned.Add(id);
                 }
-                rule.ChildRuleIds = cleaned;
                 if (cleaned.Count == 0)
                 {
                     await DialogHelper.ShowMessageAsync(DialogRoot, "规则组",
-                        "请至少勾选一条子规则，否则规则组无法生效。");
+                        "请至少勾选一条子规则，否则规则组将按未满足处理。");
+                    return;
+                }
+                rule.ChildRuleIds = cleaned;
+                // 与引擎 MaxDepth 失败关闭口径一致：保存前拦截会把规则链加深到超过上限的勾选。
+                foreach (string id in cleaned)
+                {
+                    SeatingRule child = RuleTree.Find(rules, id);
+                    if (child == null || !RuleTree.WouldExceedMaxDepth(rules, rule.Id,
+                            rule.Usage == RuleUsage.Standalone, id)) continue;
+                    await DialogHelper.ShowMessageAsync(DialogRoot, "嵌套层级",
+                        "勾选“" + RuleTree.DisplayName(child) + "”后，规则链嵌套将超过 "
+                        + RuleTree.MaxDepth + " 层；超出的子规则在评价时会被按未满足处理。"
+                        + "请减少嵌套层数，或先将本组移出上级规则组。");
                     return;
                 }
             }

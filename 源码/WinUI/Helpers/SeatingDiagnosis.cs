@@ -96,7 +96,7 @@ namespace ClassSeating.WinUI.Helpers
 
         private static CompositeOperator GetCompositeOperator(SeatingRule rule)
         {
-            return rule.IsComposite ? rule.CompositeOp : RuleTree.OperatorOf(rule.RuleType);
+            return RuleTree.OperatorOf(rule);
         }
 
         private static HashSet<SeatingRule> CollectActiveRules(List<SeatingRule> rules)
@@ -233,6 +233,17 @@ namespace ClassSeating.WinUI.Helpers
                     messages.Add("规则组“" + name + "”" + string.Join("；", issues)
                         + "，将按未满足处理，请重新勾选子规则。");
                 }
+            }
+            // 嵌套层级上限与引擎 MaxDepth 失败关闭一致：只对启用且作为顶层入口的规则组报一次，
+            // 避免同一棵规则树在每个嵌套节点重复告警。
+            foreach (SeatingRule root in GetTopLevelRules(rules))
+            {
+                if (!IsComposite(root)) continue;
+                if (RuleTree.GetSubtreeMaxDepth(rules, root,
+                        child => child != null && activeRules.Contains(child) && !IsCustomNote(child))
+                    <= RuleTree.MaxDepth) continue;
+                messages.Add("规则组“" + SafeName(root) + "”的嵌套超过 " + RuleTree.MaxDepth
+                    + " 层，超过部分将按未满足处理，请精简规则链。");
             }
         }
 
@@ -910,7 +921,7 @@ namespace ClassSeating.WinUI.Helpers
                 if (rule == null || !rule.IsEnabled || !topLevel.Contains(rule)) continue;
                 if (rule.Usage == RuleUsage.SubRuleOnly) continue;
                 if (rule.TypeUnknown || IsCustomNote(rule)) continue;
-                if (rule.IsComposite || (rule.ChildRuleIds != null && rule.ChildRuleIds.Count > 0)) continue;
+                if (IsComposite(rule) || (rule.ChildRuleIds != null && rule.ChildRuleIds.Count > 0)) continue;
                 string signature = rule.GetSemanticSignature();
                 if (!groups.TryGetValue(signature, out List<SeatingRule> list))
                 {

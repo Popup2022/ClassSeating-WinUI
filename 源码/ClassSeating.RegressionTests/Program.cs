@@ -338,7 +338,11 @@ internal static class Program
             Test("自定义前后排硬范围纳入排序矛盾诊断", CustomFrontBackRangeVersusSortDiagnosis),
             Test("缺少坐标的固定座位描述使用明确占位", FixedPositionMissingCoordsDescribePlaceholder),
             Test("排序增量同排换座快速路径与全量一致", SortIncrementalSameRowFastPathMatchesFull),
-            Test("座位交互提示与导入主按钮门槛一致", SeatInteractionTextAndImportPlanConsistency)
+            Test("座位交互提示与导入主按钮门槛一致", SeatInteractionTextAndImportPlanConsistency),
+            Test("组合规则仅类型未同步标志时描述校验与统计一致", TypeOnlyCompositeConsumersConsistent),
+            Test("规则组嵌套深度上限在预检诊断与编辑校验一致", CompositeDepthLimitConsistent),
+            Test("多级嵌套硬且固定座位与成对硬约束预检生效", NestedHardAndFixedSeatAndPairPreflight),
+            Test("嵌套规则组仅根优先级参与计分", NestedCompositeUsesOnlyRootPriority)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -16329,6 +16333,349 @@ internal static class Program
             && InteractionPolicy.CanApplyImportPlan(0, 2)
             && InteractionPolicy.CanApplyImportPlan(3, 4),
             "导入主按钮门槛判断不一致");
+    }
+
+    private static void TypeOnlyCompositeConsumersConsistent()
+    {
+        var room = new Classroom(1, 1);
+        Student a = Student("a", "甲");
+        room.Seats[0, 0].Student = a;
+        List<Student> students = [a];
+
+        var child = new SeatingRule(RuleType.MustBeFrontRow, "甲在前排")
+        {
+            Id = "type-only-child",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly
+        };
+        child.SetParam(SeatingRule.ParamKeys.N, "1");
+        // 仅设置组合类型、未同步 IsComposite 标志的手工/旧对象：引擎、诊断、目录与编辑器均按规则组处理。
+        var group = new SeatingRule(RuleType.CompositeOr, "仅类型或组")
+        {
+            Id = "type-only-group",
+            ChildRuleIds = [child.Id]
+        };
+        Assert(!group.IsComposite && RuleTree.IsCompositeRule(group),
+            "测试前提应为仅设置组合类型而未同步 IsComposite 的对象");
+        Assert(group.GetSubjectSentence(students) == "",
+            "仅类型组合规则不应带普通规则作用对象主语：" + group.GetSubjectSentence(students));
+        string sentence = group.GetSentence(students);
+        Assert(!sentence.StartsWith("所有学生", StringComparison.Ordinal)
+            && group.GetFriendlyDescription(students).EndsWith("[Or]", StringComparison.Ordinal),
+            "仅类型组合规则描述未按规则组与类型运算符显示：" + sentence + " / " + group.GetFriendlyDescription(students));
+
+        var selectorProbe = new SeatingRule(RuleType.CompositeOr, "选择器探针")
+        {
+            Id = "type-only-selector-probe",
+            ChildRuleIds = [child.Id],
+            StudentSelector = StudentSelectorType.ByGroup,
+            StudentSelectorValue = "不存在的小组"
+        };
+        Assert(RuleInput.ValidateSelector(selectorProbe, 1, students, out _),
+            "仅类型组合规则不应校验普通规则的作用对象选择器");
+
+        var engine = new RuleEngine(room, students, [child, group]);
+        engine.EvaluateAllRules(out int hardSat, out int hardTotal, out int softSat, out int softTotal, out _);
+        Assert(hardTotal == 0 && softSat == 1 && softTotal == 1,
+            "仅类型组合规则顶层统计口径错误：" + hardSat + "/" + hardTotal + " " + softSat + "/" + softTotal);
+        List<StatsRuleDisplayEntry> entries = StatsRuleDisplay.Build(engine, [child, group]);
+        Assert(entries.Count == 1 && entries[0].Rule == group && entries[0].Scored
+            && entries[0].Analysis != null && entries[0].Analysis.IsSatisfied
+            && entries[0].Analysis.Description == group.GetFriendlyDescription(students),
+            "仅类型组合规则在统计/结果详情中未按规则组正常分析与显示");
+
+        // 诊断判重不得把规则组（含空子规则列表的类型组合）当成两条普通重复规则。
+        var emptyA = new SeatingRule(RuleType.CompositeOr, "空组甲") { Id = "empty-type-a" };
+        var emptyB = new SeatingRule(RuleType.CompositeOr, "空组乙") { Id = "empty-type-b" };
+        var cls = new ClassGroup
+        {
+            Classroom = room,
+            Students = [.. students],
+            Rules = [emptyA, emptyB]
+        };
+        string diagnosis = string.Join(" | ", SeatingDiagnosis.Build(new SeatingResult { IsSuccess = false }, cls, false));
+        Assert(!diagnosis.Contains("判定条件完全相同", StringComparison.Ordinal)
+            && diagnosis.Contains("规则组“空组甲”还没有子规则", StringComparison.Ordinal)
+            && diagnosis.Contains("规则组“空组乙”还没有子规则", StringComparison.Ordinal),
+            "仅类型空规则组被诊断误报为重复普通规则：" + diagnosis);
+    }
+
+    private static void CompositeDepthLimitConsistent()
+    {
+        var room = new Classroom(1, 1);
+        Student a = Student("a", "甲");
+        room.Seats[0, 0].Student = a;
+        List<Student> students = [a];
+
+        static SeatingRule DepthLeaf(string id)
+        {
+            var leaf = new SeatingRule(RuleType.MustBeFrontRow, "深层叶规则" + id)
+            {
+                Id = id,
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a"],
+                Usage = RuleUsage.SubRuleOnly
+            };
+            leaf.SetParam(SeatingRule.ParamKeys.N, "1");
+            return leaf;
+        }
+
+        SeatingRule BuildChain(int compositeLevels, string prefix, List<SeatingRule> rules)
+        {
+            SeatingRule leaf = DepthLeaf(prefix + "-leaf");
+            rules.Add(leaf);
+            SeatingRule current = leaf;
+            for (int i = compositeLevels - 1; i >= 0; i--)
+            {
+                var group = new SeatingRule(RuleType.CompositeAnd, prefix + "层" + i)
+                {
+                    Id = prefix + "-g" + i,
+                    IsComposite = true,
+                    CompositeOp = CompositeOperator.And,
+                    ChildRuleIds = [current.Id],
+                    Usage = i == 0 ? RuleUsage.Standalone : RuleUsage.SubRuleOnly
+                };
+                rules.Add(group);
+                current = group;
+            }
+            return current;
+        }
+
+        // 8 层（根深度 0，叶子深度 8）是引擎允许的上限。
+        List<SeatingRule> validRules = [];
+        SeatingRule validRoot = BuildChain(8, "ok", validRules);
+        var validEngine = new RuleEngine(room, students, validRules);
+        Assert(validEngine.EvaluateRule(validRoot), "8 层嵌套规则链应正常评价并满足");
+        Assert(RuleTree.GetSubtreeMaxDepth(validRules, validRoot) == RuleTree.MaxDepth,
+            "8 层规则链的最大子树深度计算错误：" + RuleTree.GetSubtreeMaxDepth(validRules, validRoot));
+        Assert(RuleTree.GetMaxAncestorDepth(validRules, "ok-g7") == 7,
+            "规则组最大祖先深度计算错误：" + RuleTree.GetMaxAncestorDepth(validRules, "ok-g7"));
+        Assert(!validEngine.CollectPreflightMessages().Any(m => m.Contains("嵌套超过", StringComparison.Ordinal)),
+            "8 层合规规则链被预检误报嵌套超限");
+        var validCls = new ClassGroup
+        {
+            Classroom = room,
+            Students = [.. students],
+            Rules = validRules
+        };
+        Assert(!SeatingDiagnosis.Build(new SeatingResult { IsSuccess = true }, validCls, false)
+                .Any(m => m.Contains("嵌套超过", StringComparison.Ordinal)),
+            "8 层合规规则链被诊断误报嵌套超限");
+
+        // 编辑校验：在深度 7 的组下再加一个 1 层子组会达到深度 9，超限；加叶子为深度 8，合法。
+        var candidateLeaf = new SeatingRule(RuleType.MustBeFrontRow, "候选叶")
+        {
+            Id = "ok-cand-leaf",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly
+        };
+        candidateLeaf.SetParam(SeatingRule.ParamKeys.N, "1");
+        var candidateGroup = new SeatingRule(RuleType.CompositeAnd, "候选组")
+        {
+            Id = "ok-cand-group",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [candidateLeaf.Id],
+            Usage = RuleUsage.SubRuleOnly
+        };
+        validRules.Add(candidateLeaf);
+        validRules.Add(candidateGroup);
+        Assert(RuleTree.WouldExceedMaxDepth(validRules, "ok-g7", false, candidateGroup.Id),
+            "编辑校验未识别深度 7 + 1 层候选组将超过 8 层");
+        Assert(!RuleTree.WouldExceedMaxDepth(validRules, "ok-g7", false, candidateLeaf.Id),
+            "深度 7 组添加叶子恰为 8 层，不应被编辑校验拦截");
+        Assert(!RuleTree.WouldExceedMaxDepth(validRules, "ok-g7", true, candidateGroup.Id),
+            "本组设为独立生效后从顶层重新计深，不应被误判超限");
+
+        // 9 层：引擎按超过 MaxDepth 的部分未满足失败关闭，预检/诊断/结果详情解释需同步提示。
+        List<SeatingRule> deepRules = [];
+        SeatingRule deepRoot = BuildChain(9, "deep", deepRules);
+        Assert(!new RuleEngine(room, students, deepRules).EvaluateRule(deepRoot),
+            "超过 8 层的规则链未被失败关闭为未满足");
+        RuleEngine deepEngine = new(room, students, deepRules);
+        string preflight = string.Join(" | ", deepEngine.CollectPreflightMessages());
+        Assert(preflight.Contains("嵌套超过 " + RuleTree.MaxDepth + " 层", StringComparison.Ordinal)
+            && preflight.Contains("精简规则链", StringComparison.Ordinal),
+            "超过 8 层规则链缺少预检提示：" + preflight);
+        var deepCls = new ClassGroup
+        {
+            Classroom = room,
+            Students = [.. students],
+            Rules = deepRules
+        };
+        string diagnosis = string.Join(" | ", SeatingDiagnosis.Build(new SeatingResult { IsSuccess = false }, deepCls, false));
+        Assert(diagnosis.Contains("嵌套超过 " + RuleTree.MaxDepth + " 层", StringComparison.Ordinal)
+            && diagnosis.Contains("deep层0", StringComparison.Ordinal),
+            "超过 8 层规则链缺少诊断提示：" + diagnosis);
+        RuleAnalysis analysis = deepEngine.AnalyzeRule(deepRoot);
+        Assert(analysis.IsScored && !analysis.IsSatisfied
+            && analysis.Explanation.Contains("过深嵌套", StringComparison.Ordinal),
+            "超过 8 层规则链的结果详情解释未说明过深嵌套：" + analysis.Explanation);
+    }
+
+    private static void NestedHardAndFixedSeatAndPairPreflight()
+    {
+        // 多级嵌套硬且：子规则自身是低优先级，仍随硬根作为必经路径锁死固定座位。
+        var room = new Classroom(2, 1);
+        Student a = Student("a", "矮个甲");
+        a.Height = 150;
+        Student b = Student("b", "高个乙");
+        b.Height = 180;
+        var fixedChild = new SeatingRule(RuleType.FixedPosition, "嵌套固定甲后排")
+        {
+            Id = "nested-fixed",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Low,
+            TargetRow = 1,
+            TargetColumn = 0
+        };
+        var rowChild = new SeatingRule(RuleType.MustBeFrontRow, "嵌套乙前排")
+        {
+            Id = "nested-row",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["b"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Low
+        };
+        rowChild.SetParam(SeatingRule.ParamKeys.N, "1");
+        var inner = new SeatingRule(RuleType.CompositeAnd, "内层低优先级且")
+        {
+            Id = "nested-inner",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [fixedChild.Id, rowChild.Id],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Low
+        };
+        var outer = new SeatingRule(RuleType.CompositeAnd, "外层硬且")
+        {
+            Id = "nested-outer",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [inner.Id],
+            Priority = RulePriority.Hard
+        };
+        var heightSort = new SeatingRule(RuleType.HeightSort, "矮个优先")
+        {
+            StudentSelector = StudentSelectorType.All,
+            Priority = RulePriority.Medium
+        };
+        var solver = new SeatingSolver(room, [a, b], [fixedChild, rowChild, inner, outer, heightSort])
+        {
+            MaxSeconds = 1,
+            Strength = SolveStrength.Low,
+            Seed = 20261126
+        };
+        SeatingResult result = solver.Solve();
+        Assert(result.IsSuccess && room.Seats[1, 0].Student?.Id == "a"
+            && room.Seats[0, 0].Student?.Id == "b",
+            "多级嵌套硬且中的固定座位未锁死或子规则优先级影响了根组强度，实际布局=" + FlattenLayout(room));
+        Assert(new RuleEngine(room, [a, b], [fixedChild, rowChild, inner, outer]).EvaluateRule(outer),
+            "多级嵌套硬且最终未满足");
+
+        // 多级嵌套硬且中的成对硬规则：固定座位导致关系不可行时，求解预检仍须预警。
+        var pairRoom = new Classroom(1, 4);
+        Student pa = Student("pa", "甲");
+        Student pb = Student("pb", "乙");
+        var fixedA = new SeatingRule(RuleType.FixedPosition, "嵌套固定甲")
+        {
+            Id = "nested-pair-fixed-a",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["pa"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Low,
+            TargetRow = 0,
+            TargetColumn = 0
+        };
+        var fixedB = new SeatingRule(RuleType.FixedPosition, "嵌套固定乙")
+        {
+            Id = "nested-pair-fixed-b",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["pb"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Low,
+            TargetRow = 0,
+            TargetColumn = 3
+        };
+        var pair = new SeatingRule(RuleType.DeskmatePair, "嵌套成对硬规则")
+        {
+            Id = "nested-pair",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["pa", "pb"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Low
+        };
+        var pairInner = new SeatingRule(RuleType.CompositeAnd, "内层成对且")
+        {
+            Id = "nested-pair-inner",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [fixedA.Id, fixedB.Id, pair.Id],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Low
+        };
+        var pairOuter = new SeatingRule(RuleType.CompositeAnd, "外层成对硬且")
+        {
+            Id = "nested-pair-outer",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [pairInner.Id],
+            Priority = RulePriority.Hard
+        };
+        var pairSolver = new SeatingSolver(pairRoom, [pa, pb], [fixedA, fixedB, pair, pairInner, pairOuter])
+        {
+            MaxSeconds = 1,
+            Strength = SolveStrength.Low,
+            Seed = 20261126
+        };
+        SeatingResult pairResult = pairSolver.Solve();
+        Assert(pairResult.PreflightMessages.Any(m => m.Contains("嵌套成对硬规则", StringComparison.Ordinal)
+                && m.Contains("不存在任何可行组合", StringComparison.Ordinal)),
+            "多级嵌套硬且中的成对硬约束未在求解预检预警");
+    }
+
+    private static void NestedCompositeUsesOnlyRootPriority()
+    {
+        var room = new Classroom(2, 1);
+        Student a = Student("a", "甲");
+        room.Seats[1, 0].Student = a;
+        var leaf = new SeatingRule(RuleType.MustBeFrontRow, "甲前排")
+        {
+            Id = "nested-priority-leaf",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["a"],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Hard
+        };
+        leaf.SetParam(SeatingRule.ParamKeys.N, "1");
+        var inner = new SeatingRule(RuleType.CompositeAnd, "内层硬组")
+        {
+            Id = "nested-priority-inner",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [leaf.Id],
+            Usage = RuleUsage.SubRuleOnly,
+            Priority = RulePriority.Hard
+        };
+        var root = new SeatingRule(RuleType.CompositeAnd, "外层低优先级组")
+        {
+            Id = "nested-priority-root",
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [inner.Id],
+            Priority = RulePriority.Low
+        };
+        var engine = new RuleEngine(room, [a], [leaf, inner, root]);
+        double penalty = engine.GetRulePenalty(root);
+        engine.EvaluateAllRulesDouble(out _, out int hardTotal, out _, out int softTotal, out _);
+        Assert(penalty > 0 && penalty < 1000,
+            "多级嵌套规则组根罚分被内层/叶子的 Hard 优先级污染：" + penalty);
+        Assert(hardTotal == 0 && softTotal == 1,
+            "多级嵌套规则组未按最外层根优先级分区：" + hardTotal + "/" + softTotal);
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,

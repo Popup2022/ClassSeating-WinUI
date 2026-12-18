@@ -983,7 +983,7 @@ namespace ClassSeating.Models
         /// </summary>
         public string GetSubjectSentence(List<Student> students)
         {
-            if (IsComposite)
+            if (RuleTree.IsCompositeRule(this))
                 return "";
 
             switch (GetEffectiveType())
@@ -1121,7 +1121,8 @@ namespace ClassSeating.Models
                 && !string.IsNullOrEmpty(Description))
                 return Description;
             string sentence = GetSentence(students);
-            if (IsComposite) sentence += " [" + CompositeOp.ToString() + "]";
+            if (RuleTree.IsCompositeRule(this))
+                sentence += " [" + RuleTree.OperatorOf(this).ToString() + "]";
             return sentence;
         }
 
