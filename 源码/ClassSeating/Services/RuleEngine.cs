@@ -948,7 +948,7 @@ namespace ClassSeating.Services
                 // 使用变化前的匹配对象集合，已离座学生也必须从旧逆序统计中移除。
                 if (isChanged) changedEligible.Add(student);
                 Seat seat = GetStudentSeatCached(student);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 eligible.Add(student);
                 eligibleSeats.Add(seat);
                 eligibleChanged.Add(isChanged);
@@ -989,7 +989,7 @@ namespace ClassSeating.Services
             foreach (Student changed in changedEligible)
             {
                 Seat newSeat = GetStudentSeatCached(changed);
-                if (newSeat == null) continue;
+                if (newSeat == null || !newSeat.IsActive) continue;
                 for (int j = 0; j < eligible.Count; j++)
                 {
                     Student other = eligible[j];
@@ -1004,12 +1004,12 @@ namespace ClassSeating.Services
             {
                 Student a = changedEligible[i];
                 Seat newA = GetStudentSeatCached(a);
-                if (newA == null) continue;
+                if (newA == null || !newA.IsActive) continue;
                 for (int j = i + 1; j < changedEligible.Count; j++)
                 {
                     Student b = changedEligible[j];
                     Seat newB = GetStudentSeatCached(b);
-                    if (newB != null)
+                    if (newB != null && newB.IsActive)
                         AddSortPair(a, b, newA, newB, byVision, reverse,
                             minGap, attrScale, rowScale, ref comparable, ref badWeight);
                 }
@@ -1348,7 +1348,7 @@ namespace ClassSeating.Services
                 foreach (Student s in GetStudentsByIds(rule.StudentIds))
                 {
                     Seat seat = GetStudentSeatCached(s);
-                    if (seat == null)
+                    if (seat == null || !seat.IsActive)
                     {
                         if (issue.IncludeDetail) names.Add(s.Name + " 未入座");
                         continue;
@@ -1370,7 +1370,7 @@ namespace ClassSeating.Services
                 foreach (Student s in GetRuleTargetStudents(rule))
                 {
                     Seat seat = GetStudentSeatCached(s);
-                    if (seat == null || seat.Row != row || seat.Column != col) continue;
+                    if (seat == null || !seat.IsActive || seat.Row != row || seat.Column != col) continue;
                     MarkStudentSeat(s, issue);
                     if (issue.IncludeDetail) names.Add(s.Name);
                 }
@@ -1387,7 +1387,7 @@ namespace ClassSeating.Services
                 foreach (Student s in GetRuleTargetStudents(rule))
                 {
                     Seat seat = GetStudentSeatCached(s);
-                    if (seat == null) continue;
+                    if (seat == null || !seat.IsActive) continue;
                     placed++;
                     bool ok = front ? seat.Row < n : seat.Row >= _classroom.Rows - n;
                     if (ok) continue;
@@ -1407,7 +1407,7 @@ namespace ClassSeating.Services
                 foreach (Student s in GetRuleTargetStudents(rule))
                 {
                     Seat seat = GetStudentSeatCached(s);
-                    if (seat == null) continue;
+                    if (seat == null || !seat.IsActive) continue;
                     bool inArea = front ? seat.Row < n : seat.Row >= _classroom.Rows - n;
                     if (!inArea) continue;
                     MarkStudentSeat(s, issue);
@@ -1433,7 +1433,7 @@ namespace ClassSeating.Services
                 foreach (Student s in GetRuleTargetStudents(rule))
                 {
                     Seat seat = GetStudentSeatCached(s);
-                    if (seat == null) continue;
+                    if (seat == null || !seat.IsActive) continue;
                     bool inRange = SeatingRule.IsSeatInRange(rule.SeatRange, rule.SeatRangeValue,
                         seat.Row, seat.Column, _classroom.Rows, _classroom.Columns);
                     if (forbidden ? !inRange : inRange) continue;
@@ -1461,7 +1461,7 @@ namespace ClassSeating.Services
             foreach (Student s in GetMatchedStudents(rule))
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 if (byVision)
                 {
                     if (!double.IsFinite(s.Vision) || s.Vision <= 0) continue;
@@ -1595,7 +1595,7 @@ namespace ClassSeating.Services
                 string g = s.Group ?? "";
                 if (g.Length == 0) continue;
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 if (!byGroup.ContainsKey(g))
                 {
                     byGroup[g] = [];
@@ -1672,7 +1672,7 @@ namespace ClassSeating.Services
             foreach (Student s in leaders)
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 bool ok = front ? seat.Row < n : seat.Row >= n;
                 if (ok) { hit++; continue; }
                 MarkStudentSeat(s, issue);
@@ -1694,7 +1694,7 @@ namespace ClassSeating.Services
             foreach (Student student in GetMatchedStudents(rule))
             {
                 Seat seat = GetStudentSeatCached(student);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 if (student.Grade < 0 || student.Grade > 100) continue;
                 placed.Add(student);
             }
@@ -2214,7 +2214,7 @@ namespace ClassSeating.Services
                 foreach (Student student in matched)
                 {
                     Seat current = GetStudentSeatCached(student);
-                    if (current == null)
+                    if (current == null || !current.IsActive)
                     {
                         if (requireSame) { considered++; bad++; }
                         continue;
@@ -2331,7 +2331,7 @@ namespace ClassSeating.Services
             foreach (Student student in GetMatchedStudents(rule))
             {
                 Seat current = GetStudentSeatCached(student);
-                if (current == null) continue;
+                if (current == null || !current.IsActive) continue;
                 considered++;
                 int repeat = GetMaxDeskmateRepeat(snapshots, student, current);
                 if (repeat <= maxRepeat) continue;
@@ -3674,7 +3674,7 @@ namespace ClassSeating.Services
             foreach (Student s in students)
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null) { deviation = 1; return false; }
+                if (seat == null || !seat.IsActive) { deviation = 1; return false; }
                 if (seat.Row != row || seat.Column != col)
                 {
                     // 偏离度：距离目标座位越远越差
@@ -3743,7 +3743,7 @@ namespace ClassSeating.Services
                 Seat seat = GetStudentSeatCached(s);
                 // 未入座的学生不构成“坐在/不坐在某范围”的违规，分母只统计已入座者，
                 // 避免部分入座时偏差被未入座人数稀释。
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 placed++;
                 bool inRange = IsSeatInRuleRange(range, rangeValue, seat.Row, seat.Column);
                 bool satisfied = forbidden ? !inRange : inRange;
@@ -4129,7 +4129,7 @@ namespace ClassSeating.Services
             foreach (Student s in students)
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat != null) seats.Add(seat);
+                if (seat != null && seat.IsActive) seats.Add(seat);
             }
             return seats;
         }
@@ -4146,7 +4146,7 @@ namespace ClassSeating.Services
             {
                 if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
                 Seat seat = GetSeatById(id);
-                if (seat != null) seats.Add(seat);
+                if (seat != null && seat.IsActive) seats.Add(seat);
             }
             return seats;
         }
@@ -4183,7 +4183,7 @@ namespace ClassSeating.Services
             foreach (Student s in matched)
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 double attr;
                 if (byVision)
                 {
@@ -4311,8 +4311,8 @@ namespace ClassSeating.Services
         private List<List<int>> BuildDeskGroups()
         {
             List<List<int>> groups = [];
-            // 单人桌模式下没有“同桌”，不能再用两列配对兜底。
-            if (!_classroom.HasDeskmates) return groups;
+            // 无教室（边界输入返回 InvalidInput 前的选择缓存初始化）或单人桌模式下没有“同桌”。
+            if (_classroom == null || !_classroom.HasDeskmates) return groups;
             if (_classroom.DeskmateGroups != null && _classroom.DeskmateGroups.Count > 0)
             {
                 foreach (List<int> g in _classroom.DeskmateGroups)
@@ -4344,7 +4344,7 @@ namespace ClassSeating.Services
                 string g = s.Group ?? "";
                 if (g.Length == 0) continue;
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 if (!byGroup.ContainsKey(g)) byGroup[g] = [];
                 byGroup[g].Add(seat);
             }
@@ -4397,7 +4397,7 @@ namespace ClassSeating.Services
             foreach (Student s in leaders)
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat != null && seat.Row < n) ok++;
+                if (seat != null && seat.IsActive && seat.Row < n) ok++;
             }
             double achieved = (double)ok / leaders.Count;
             if (achieved >= target) { deviation = 0; return true; }
@@ -4415,7 +4415,7 @@ namespace ClassSeating.Services
             foreach (Student student in GetMatchedStudents(rule))
             {
                 Seat seat = GetStudentSeatCached(student);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 // Grade 超出有效范围视为缺字段，跳过。
                 if (student.Grade < 0 || student.Grade > 100) continue;
                 placed.Add(student);
@@ -4736,7 +4736,7 @@ namespace ClassSeating.Services
             foreach (Student s in matched)
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null)
+                if (seat == null || !seat.IsActive)
                 {
                     if (requireSame) { considered++; badCount++; }
                     continue;
@@ -4812,7 +4812,7 @@ namespace ClassSeating.Services
             foreach (Student s in matched)
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 considered++;
 
                 // 多人同桌时按“与同一名同桌”分别累计，不能把不同同桌的轮次混在一起算作重复。
@@ -5034,7 +5034,7 @@ namespace ClassSeating.Services
             {
                 Seat seat = GetStudentSeatCached(s);
                 // 未入座的学生不构成“坐在指定座位”的违规，分母只统计已入座者。
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 placed++;
                 if (seat.Row == row && seat.Column == col) bad++;
             }
@@ -5146,7 +5146,7 @@ namespace ClassSeating.Services
                 string g = s.Group ?? "";
                 if (g.Length == 0) continue;
                 Seat seat = GetStudentSeatCached(s);
-                if (seat == null) continue;
+                if (seat == null || !seat.IsActive) continue;
                 if (!byGroup.ContainsKey(g)) byGroup[g] = [];
                 byGroup[g].Add(seat);
             }
@@ -5197,7 +5197,7 @@ namespace ClassSeating.Services
             foreach (Student s in leaders)
             {
                 Seat seat = GetStudentSeatCached(s);
-                if (seat != null && seat.Row >= n) ok++;
+                if (seat != null && seat.IsActive && seat.Row >= n) ok++;
             }
             double achieved = (double)ok / leaders.Count;
             if (achieved >= target) { deviation = 0; return true; }

@@ -280,6 +280,8 @@ internal static class Program
             Test("确定性阈值边界与停止原因判定", SolverDeterministicBoundaryAndStopReason),
             Test("强档小规模确定性实例不受墙钟阶段截止影响", HighDeterministicSmallInstanceIgnoresWallClockBudget),
             Test("零人班求解清理残留座位引用", ZeroStudentSolveClearsResidualSeatReferences),
+            Test("空教室与座位不足等边界诊断口径一致", SolverBoundaryNullAndDiagnosticsConsistent),
+            Test("规则评价统一忽略停用座位占用", InactiveSeatOccupancyIgnoredByRules),
             Test("Hard层严格优先不受偏差容差抵消", HardPriorityCannotYieldToSoftTolerance),
             Test("规则无效原因与引擎口径一致", InvalidRuleReasonsMatchEngine),
             Test("三桌全排列补刀逐层不劣化且遵守硬允许域", PolishTriplePermutationImprovesAndRespectsHardDomain),
@@ -7511,6 +7513,249 @@ internal static class Program
             "零人班求解状态异常：" + result?.StopReason);
         Assert(room.GetActiveSeats().All(seat => seat.Student == null),
             "零人班求解后仍残留旧学生座位引用");
+    }
+
+    private static void SolverBoundaryNullAndDiagnosticsConsistent()
+    {
+        // 空教室：构造后立即求解应返回 InvalidInput，而不是在规则选择缓存初始化时抛空引用。
+        var nullSolver = new SeatingSolver((Classroom)null, [Student("a", "甲")], [])
+        { Seed = 20261219, SearchRandomness = 37 };
+        SeatingResult nullResult = nullSolver.Solve();
+        Assert(nullResult != null && nullResult.StopReason == SolveStopReason.InvalidInput
+            && nullResult.Message.Contains("教室为空")
+            && nullResult.Seed == 20261219 && nullResult.Randomness == 37,
+            "空教室边界结果不一致：" + nullResult?.StopReason + " / " + nullResult?.Message
+            + " seed=" + nullResult?.Seed + " randomness=" + nullResult?.Randomness);
+
+        // 座位不足 + 旧布局/停用座位残留：先清空残留引用，再按同一空布局口径评价规则。
+        var shortRoom = new Classroom(2, 2);
+        shortRoom.Seats[0, 0].IsActive = false;
+        shortRoom.Seats[0, 1].IsActive = false;
+        shortRoom.Seats[1, 0].IsActive = false;
+        Student a = Student("a", "甲");
+        Student b = Student("b", "乙");
+        Student ghost = Student("ghost", "幽灵");
+        shortRoom.Seats[1, 1].Student = b;
+        shortRoom.Seats[0, 0].Student = ghost;
+        var fixedB = new SeatingRule(RuleType.FixedPosition, "固定乙")
+        {
+            Id = "short-fixed-b", StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["b"], Priority = RulePriority.Hard, TargetRow = 1, TargetColumn = 1
+        };
+        SeatingResult shortResult = new SeatingSolver(shortRoom, [a, b], [fixedB])
+        { Seed = 20261219, SearchRandomness = 37, MaxSeconds = 1 }.Solve();
+        Assert(shortResult != null && !shortResult.IsSuccess
+            && shortResult.StopReason == SolveStopReason.InfeasibleCount
+            && shortResult.HardConstraintsTotal == 1 && shortResult.HardConstraintsSatisfied == 0
+            && shortResult.RuleAnalyses.Count == 1 && shortResult.Randomness == 37
+            && shortResult.Seed == 20261219,
+            "座位不足边界评价与随机度不一致：" + shortResult?.HardConstraintsSatisfied + "/"
+            + shortResult?.HardConstraintsTotal + " analyses=" + shortResult?.RuleAnalyses.Count
+            + " randomness=" + shortResult?.Randomness);
+        for (int r = 0; r < shortRoom.Rows; r++)
+            for (int c = 0; c < shortRoom.Columns; c++)
+                Assert(shortRoom.Seats[r, c].Student == null,
+                    "座位不足求解后仍残留旧布局或停用座位学生引用");
+
+        // 全部规则停用/无规则：不跑无效退火，直接完整落座并以 Completed 收尾。
+        static (SeatingResult Result, Classroom Room, List<Student> Students) RunNoScoredRules(
+            List<SeatingRule> rules)
+        {
+            var room = new Classroom(2, 3);
+            List<Student> students =
+                [Student("r1", "甲"), Student("r2", "乙"), Student("r3", "丙"), Student("r4", "丁")];
+            SeatingResult result = new SeatingSolver(room, students, rules)
+            { Seed = 20261219, MaxSeconds = 1, Strength = SolveStrength.Balanced }.Solve();
+            return (result, room, students);
+        }
+        var disabledRule = new SeatingRule(RuleType.MustBeFrontRow, "停用前排")
+        {
+            Id = "disabled-front", IsEnabled = false,
+            StudentSelector = StudentSelectorType.All, Priority = RulePriority.Hard
+        };
+        disabledRule.SetParam(SeatingRule.ParamKeys.N, 1);
+        foreach (List<SeatingRule> rules in new[]
+                 { new List<SeatingRule>(), new List<SeatingRule> { disabledRule } })
+        {
+            var (result, room, students) = RunNoScoredRules(rules);
+            Assert(result.IsSuccess && result.StopReason == SolveStopReason.Completed
+                && result.HardConstraintsTotal == 0 && result.SoftConstraintsTotal == 0
+                && result.RuleAnalyses.Count == 0 && result.TotalScore == 0
+                && result.Iterations == 0 && AllStudentsSeatedOnce(room, students),
+                "无规则/全部停用规则边界结果异常：" + result.StopReason
+                + " totals=" + result.HardConstraintsTotal + "/" + result.SoftConstraintsTotal
+                + " analyses=" + result.RuleAnalyses.Count + " iterations=" + result.Iterations);
+        }
+
+        // 3600 人无规则：初始化与收尾不退化，立即完成且完整落座。
+        var hugeRoom = new Classroom(60, 60);
+        List<Student> hugeStudents = new(3600);
+        for (int i = 0; i < 3600; i++) hugeStudents.Add(Student("h" + i, "大" + i));
+        var hugeWatch = Stopwatch.StartNew();
+        SeatingResult huge = new SeatingSolver(hugeRoom, hugeStudents, [])
+        { Seed = 20261219, MaxSeconds = 1 }.Solve();
+        hugeWatch.Stop();
+        Assert(huge.IsSuccess && huge.StopReason == SolveStopReason.Completed
+            && AllStudentsSeatedOnce(hugeRoom, hugeStudents) && hugeWatch.ElapsedMilliseconds < 10000,
+            "3600 人无规则边界退化：" + huge.StopReason + " " + hugeWatch.ElapsedMilliseconds + "ms");
+
+        // 已取消令牌：抛出取消异常，且清理活动座位/求解选择缓存，同一求解器可再次正常求解。
+        var cancelRoom = new Classroom(2, 2);
+        List<Student> cancelStudents = [Student("c1", "甲"), Student("c2", "乙")];
+        var cancelSolver = new SeatingSolver(cancelRoom, cancelStudents, []) { Seed = 20261219, MaxSeconds = 1 };
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        bool threw = false;
+        try { cancelSolver.Solve(cancelled.Token); }
+        catch (OperationCanceledException) { threw = true; }
+        Assert(threw, "已取消令牌未取消求解");
+        Assert(GetSolverField(cancelSolver, "_activeSeats") == null
+            && GetSolverField(cancelSolver, "_studentTokenIndex") == null,
+            "取消求解后仍残留活动座位或学生索引缓存");
+        SeatingResult retry = cancelSolver.Solve();
+        Assert(retry.IsSuccess && retry.StopReason == SolveStopReason.Completed
+            && AllStudentsSeatedOnce(cancelRoom, cancelStudents),
+            "取消后同一求解器再次求解失败：" + retry.StopReason + " / " + retry.Message);
+    }
+
+    private static void InactiveSeatOccupancyIgnoredByRules()
+    {
+        static (Classroom Room, List<Student> Students, Student A, Student B, Student C) Build()
+        {
+            var room = new Classroom(2, 3) { HasDeskmates = true, DeskmateGroups = [[0, 1], [2]] };
+            room.Seats[0, 1].IsActive = false;
+            var a = Student("a", "甲"); a.Vision = 4.0; a.Height = 150; a.Group = "一";
+            var b = Student("b", "乙"); b.Vision = 5.0; b.Height = 180; b.Group = "一";
+            var c = Student("c", "丙"); c.Vision = 5.0; c.Height = 180; c.Group = "二";
+            room.Seats[1, 0].Student = a;
+            room.Seats[0, 1].Student = b;
+            room.Seats[1, 2].Student = c;
+            return (room, [a, b, c], a, b, c);
+        }
+
+        // 排序规则：停用座位上的学生不参与两两逆序统计。
+        {
+            var (room, students, _, _, _) = Build();
+            var vision = new SeatingRule(RuleType.VisionPriority, "视力")
+            {
+                Id = "inactive-vision", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            };
+            vision.ApplyCatalogDefaults();
+            var engine = new RuleEngine(room, students, [vision]);
+            Assert(engine.EvaluateRule(vision), "停用座位学生被计入视力排序逆序");
+            RuleAnalysis analysis = engine.AnalyzeRule(vision);
+            Assert(analysis.IsSatisfied && analysis.Deviation == 0,
+                "停用座位学生稀释或污染了视力规则偏差：" + analysis.Deviation);
+            var height = new SeatingRule(RuleType.HeightSort, "身高")
+            {
+                Id = "inactive-height", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            };
+            height.ApplyCatalogDefaults();
+            Assert(new RuleEngine(room, students, [height]).EvaluateRule(height),
+                "停用座位学生被计入身高排序逆序");
+        }
+
+        // 位置/小组/干部规则：停用座位上的占用按未入座处理。
+        {
+            var (room, students, _, _, _) = Build();
+            var notFixed = new SeatingRule(RuleType.NotFixedPosition, "乙不坐此位")
+            {
+                Id = "inactive-not-fixed", StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["b"], Priority = RulePriority.Hard, TargetRow = 0, TargetColumn = 1
+            };
+            Assert(new RuleEngine(room, students, [notFixed]).EvaluateRule(notFixed),
+                "停用座位上的学生仍被判坐在禁止座位");
+
+            var groupConcentrate = new SeatingRule(RuleType.GroupConcentrate, "同组集中")
+            {
+                Id = "inactive-group", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            };
+            groupConcentrate.SetParam(SeatingRule.ParamKeys.Distance, 1);
+            Assert(new RuleEngine(room, students, [groupConcentrate]).EvaluateRule(groupConcentrate),
+                "停用座位上的学生仍被计入同组距离");
+
+            var leader = Student("leader", "干部");
+            leader.IsLeader = true;
+            leader.Group = "三";
+            room.Seats[0, 1].Student = leader;
+            List<Student> leaderStudents = [.. students, leader];
+            var leaderRule = new SeatingRule(RuleType.LeaderPosition, "干部前排")
+            {
+                Id = "inactive-leader", StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            };
+            leaderRule.SetParam(SeatingRule.ParamKeys.N, 1);
+            leaderRule.SetParam(SeatingRule.ParamKeys.Ratio, 1);
+            Assert(!new RuleEngine(room, leaderStudents, [leaderRule]).EvaluateRule(leaderRule),
+                "停用座位上的班干部仍被算作坐在前排");
+        }
+
+        // 两人同桌关系：停用座位上的学生不与他人的座位构成有效同桌。
+        {
+            var room = new Classroom(2, 2) { HasDeskmates = true, DeskmateGroups = [[0, 1]] };
+            room.Seats[0, 1].IsActive = false;
+            Student a = Student("a", "甲");
+            Student b = Student("b", "乙");
+            room.Seats[0, 0].Student = a;
+            room.Seats[0, 1].Student = b;
+            var pair = new SeatingRule(RuleType.DeskmatePair, "甲乙同桌")
+            {
+                Id = "inactive-pair", StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["a", "b"], Priority = RulePriority.Hard
+            };
+            Assert(!new RuleEngine(room, [a, b], [pair]).EvaluateRule(pair),
+                "停用座位上的学生仍被视为有效同桌");
+        }
+
+        // 历史规则：停在停用座位上的当前占用不算“与历史同座”。
+        {
+            var room = new Classroom(2, 2);
+            room.Seats[0, 1].IsActive = false;
+            Student b = Student("b", "乙");
+            room.Seats[0, 1].Student = b;
+            var snap = new SeatingSnapshot
+            {
+                Name = "上次", Rows = 2, Columns = 2, CreateTime = new DateTime(2026, 12, 1)
+            };
+            snap.Assignments.Add(Pair("b", 0, 1));
+            var sameSeat = new SeatingRule(RuleType.SameSeatAsPrev, "保持座位")
+            {
+                Id = "inactive-history", StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["b"], Priority = RulePriority.Medium, HistoryCompareCount = 1
+            };
+            var engine = new RuleEngine(room, [b], [sameSeat]);
+            engine.SetHistorySnapshots([snap]);
+            Assert(!engine.EvaluateRule(sameSeat), "停用座位上的学生仍被算作与历史同座");
+            Assert(!engine.AnalyzeRule(sameSeat).IsSatisfied, "停用座位历史规则分析仍判满足");
+        }
+
+        // 排序增量路径与全量一致：停用座位上的常驻学生不进入差分统计。
+        {
+            var (room, students, _, _, _) = Build();
+            var vision = new SeatingRule(RuleType.VisionPriority, "视力")
+            {
+                Id = "inactive-vision-inc", StudentSelector = StudentSelectorType.All,
+                Priority = RulePriority.Medium
+            };
+            vision.ApplyCatalogDefaults();
+            var engine = new RuleEngine(room, students, [vision]) { VerifyIncremental = true };
+            ObjectiveVector initial = engine.EvaluateObjective();
+            Assert(initial.Levels[2].UnmetCount == 0 && engine.LastVerificationError == null,
+                "停用座位增量排序基线异常");
+            (room.Seats[1, 0].Student, room.Seats[1, 2].Student) =
+                (room.Seats[1, 2].Student, room.Seats[1, 0].Student);
+            engine.NotifySeatChange(room.Seats[1, 0], room.Seats[1, 2]);
+            ObjectiveVector swapped = engine.EvaluateObjective();
+            Assert(swapped.Levels[2].UnmetCount == 0 && engine.LastVerificationError == null,
+                "停用座位旁路增量排序与全量不一致：" + engine.LastVerificationError);
+            Student c = students[2];
+            room.Seats[1, 0].Student = null;
+            room.Seats[0, 2].Student = c;
+            engine.NotifySeatChange(room.Seats[1, 0], room.Seats[0, 2]);
+            ObjectiveVector inverted = engine.EvaluateObjective();
+            Assert(inverted.Levels[2].UnmetCount == 1 && engine.LastVerificationError == null,
+                "停用座位增量排序逆序判定不一致：" + inverted.Levels[2].UnmetCount + " / "
+                + engine.LastVerificationError);
+        }
     }
 
     private static void HardPriorityCannotYieldToSoftTolerance()

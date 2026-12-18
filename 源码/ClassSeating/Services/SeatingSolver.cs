@@ -319,6 +319,7 @@ namespace ClassSeating.Services
                 result.Message = "教室为空，无法排座";
                 result.StopReason = SolveStopReason.InvalidInput;
                 result.Seed = _seed;
+                result.Randomness = SearchRandomness;
                 sw.Stop();
                 result.ElapsedMilliseconds = sw.ElapsedMilliseconds;
                 ReportProgress("完成", 0, 0, sw, true, result.Message);
@@ -332,6 +333,10 @@ namespace ClassSeating.Services
                 result.Message = string.Format("学生数量({0})超过有效座位数量({1})", _students.Count, activeSeats.Count);
                 result.StopReason = SolveStopReason.InfeasibleCount;
                 result.Seed = _seed;
+                // 座位不足时不保留旧布局或停用座位上的残留学生引用，
+                // 确保边界规则评价与“没有任何有效分配”的口径一致。
+                _classroom.ClearAllAssignments();
+                _ruleEngine.InvalidateCache();
                 FillBoundaryRuleEvaluation(result);
                 sw.Stop();
                 result.ElapsedMilliseconds = sw.ElapsedMilliseconds;
@@ -360,7 +365,7 @@ namespace ClassSeating.Services
             _ruleEngine.InvalidateCache();
 
             // 所有 Hard 单学生允许域共同参与增广路匹配，空座也作为右侧匹配点。
-            bool hardMatched = TryInitializeHardFeasible(out string matchingDiagnostic);
+            bool hardMatched = TryInitializeHardFeasible(out string matchingDiagnostic, token);
             if (!hardMatched)
             {
                 result.PreflightMessages.Add(matchingDiagnostic);
@@ -734,6 +739,7 @@ namespace ClassSeating.Services
         private void FillBoundaryRuleEvaluation(SeatingResult result)
         {
             if (result == null || _classroom == null) return;
+            result.Randomness = SearchRandomness;
             _ruleEngine.InvalidateCache();
             result.PreflightMessages = _ruleEngine.CollectPreflightMessages();
             result.TotalScore = _ruleEngine.EvaluateAllRules(
@@ -1780,6 +1786,7 @@ namespace ClassSeating.Services
                                 || (studentB != null && !IsSeatAllowed(studentB, a))))
                             continue;
                         evaluated++;
+                        if ((evaluated & 15) == 0) token.ThrowIfCancellationRequested();
                         a.Student = studentB;
                         b.Student = studentA;
                         _ruleEngine.NotifySeatChange(a, b);
@@ -1804,14 +1811,14 @@ namespace ClassSeating.Services
                 // （两桌共 4 座的全部排列，覆盖双交换/四循环等单步交换无法表达的协同改善）。
                 if (!moved && evaluated < maxEvaluations && movable.Count >= 4)
                 {
-                    moved = TryPolishDeskPairPermutations(movable, ref evaluated, maxEvaluations, ref bestAssignment);
+                    moved = TryPolishDeskPairPermutations(token, movable, ref evaluated, maxEvaluations, ref bestAssignment);
                 }
                 // 再尝试三张同桌的链式双交换（中间桌分别与另两桌各交换 1 人），
                 // 处理需要跨 3 张同桌协同调整才能在不劣化其它层的前提下减少 Low 偏差的情况。
                 if (!moved && evaluated < maxEvaluations && movable.Count >= 6)
                 {
                     int chainCap = Math.Min(maxEvaluations, evaluated + PolishChainEvaluationCap);
-                    moved = TryPolishDeskChainSwaps(movable, ref evaluated, chainCap, ref bestAssignment);
+                    moved = TryPolishDeskChainSwaps(token, movable, ref evaluated, chainCap, ref bestAssignment);
                 }
                 // 两两交换、整桌重排和链式双交换都无改进时，再尝试三循环（含正反两个方向），
                 // 处理需要三方轮换才能同时改善多个同桌/排序指标的局部最优平台。
@@ -1826,13 +1833,13 @@ namespace ClassSeating.Services
                             for (int k = j + 1; k < count && !moved && evaluated < cycleCap; k++)
                             {
                                 Seat a = movable[i], b = movable[j], c = movable[k];
-                                if (TryPolishCycle(a, b, c, ref evaluated, cycleCap, ref bestAssignment))
+                                if (TryPolishCycle(token, a, b, c, ref evaluated, cycleCap, ref bestAssignment))
                                 {
                                     moved = true;
                                     break;
                                 }
                                 if (evaluated >= cycleCap) break;
-                                if (TryPolishCycle(a, c, b, ref evaluated, cycleCap, ref bestAssignment))
+                                if (TryPolishCycle(token, a, c, b, ref evaluated, cycleCap, ref bestAssignment))
                                 {
                                     moved = true;
                                     break;
@@ -1893,7 +1900,7 @@ namespace ClassSeating.Services
             return offenderDesks;
         }
 
-        private bool TryPolishDeskPairPermutations(List<Seat> movable, ref int evaluated,
+        private bool TryPolishDeskPairPermutations(CancellationToken token, List<Seat> movable, ref int evaluated,
             int maxEvaluations, ref StudentSeatPair[] bestAssignment)
         {
             List<List<Seat>> desks = CollectPolishDesks(movable);
@@ -1907,8 +1914,10 @@ namespace ClassSeating.Services
             int deskCount = orderedDesks.Count;
             for (int i = 0; i < deskCount && evaluated < maxEvaluations; i++)
             {
+                token.ThrowIfCancellationRequested();
                 for (int j = i + 1; j < deskCount && evaluated < maxEvaluations; j++)
                 {
+                    token.ThrowIfCancellationRequested();
                     List<Seat> seats = [.. orderedDesks[i], .. orderedDesks[j]];
                     int count = seats.Count;
                     if (count < 3 || count > 4) continue;
@@ -1917,7 +1926,7 @@ namespace ClassSeating.Services
 
                     int[] perm = new int[count];
                     for (int s = 0; s < count; s++) perm[s] = s;
-                    if (TryPolishPermutations(seats, original, perm, 0, ref evaluated, maxEvaluations,
+                    if (TryPolishPermutations(token, seats, original, perm, 0, ref evaluated, maxEvaluations,
                             ref bestAssignment))
                         return true;
                 }
@@ -1949,7 +1958,7 @@ namespace ClassSeating.Services
                         for (int s = 0; s < count; s++) original[s] = seats[s].Student;
                         int[] perm = new int[count];
                         for (int s = 0; s < count; s++) perm[s] = s;
-                        if (TryPolishPermutations(seats, original, perm, 0, ref evaluated, maxEvaluations,
+                        if (TryPolishPermutations(token, seats, original, perm, 0, ref evaluated, maxEvaluations,
                                 ref bestAssignment))
                             return true;
                     }
@@ -1958,7 +1967,7 @@ namespace ClassSeating.Services
             return false;
         }
 
-        private bool TryPolishDeskChainSwaps(List<Seat> movable, ref int evaluated,
+        private bool TryPolishDeskChainSwaps(CancellationToken token, List<Seat> movable, ref int evaluated,
             int maxEvaluations, ref StudentSeatPair[] bestAssignment)
         {
             List<List<Seat>> desks = CollectLowOffenderDesks(CollectPolishDesks(movable));
@@ -1966,10 +1975,13 @@ namespace ClassSeating.Services
             int deskCount = desks.Count;
             for (int i = 0; i < deskCount && evaluated < maxEvaluations; i++)
             {
+                token.ThrowIfCancellationRequested();
                 for (int j = i + 1; j < deskCount && evaluated < maxEvaluations; j++)
                 {
+                    token.ThrowIfCancellationRequested();
                     for (int k = j + 1; k < deskCount && evaluated < maxEvaluations; k++)
                     {
+                        token.ThrowIfCancellationRequested();
                         List<Seat>[] triple = [desks[i], desks[j], desks[k]];
                         for (int shared = 0; shared < 3; shared++)
                         {
@@ -2023,9 +2035,11 @@ namespace ClassSeating.Services
             return false;
         }
 
-        private bool TryPolishPermutations(List<Seat> seats, Student[] original, int[] perm, int position,
-            ref int evaluated, int maxEvaluations, ref StudentSeatPair[] bestAssignment)
+        private bool TryPolishPermutations(CancellationToken token, List<Seat> seats, Student[] original,
+            int[] perm, int position, ref int evaluated, int maxEvaluations,
+            ref StudentSeatPair[] bestAssignment)
         {
+            token.ThrowIfCancellationRequested();
             if (evaluated >= maxEvaluations) return false;
             int count = perm.Length;
             if (position == count)
@@ -2057,7 +2071,7 @@ namespace ClassSeating.Services
                 // 硬允许域在分配每个座位时就提前剪枝：只跳过硬域不合法的分支，合法排列的评估顺序不变。
                 if (_hardAllowedSeats.Count == 0 || IsSeatAllowed(original[perm[position]], seats[position]))
                 {
-                    if (TryPolishPermutations(seats, original, perm, position + 1, ref evaluated,
+                    if (TryPolishPermutations(token, seats, original, perm, position + 1, ref evaluated,
                             maxEvaluations, ref bestAssignment))
                         return true;
                 }
@@ -2066,9 +2080,10 @@ namespace ClassSeating.Services
             return false;
         }
 
-        private bool TryPolishCycle(Seat a, Seat b, Seat c, ref int evaluated, int maxEvaluations,
-            ref StudentSeatPair[] bestAssignment)
+        private bool TryPolishCycle(CancellationToken token, Seat a, Seat b, Seat c, ref int evaluated,
+            int maxEvaluations, ref StudentSeatPair[] bestAssignment)
         {
+            token.ThrowIfCancellationRequested();
             if (!IsHardCycleValid(a, b, c) || evaluated >= maxEvaluations) return false;
             Student sa = a.Student, sb = b.Student, sc = c.Student;
             // 循环方向与 IsHardCycleValid 一致：a 的学生 -> b，b 的学生 -> c，c 的学生 -> a。
