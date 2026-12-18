@@ -1694,6 +1694,29 @@ namespace ClassSeating.Services
                     current = parent;
                 }
             }
+
+            // 规则所属规则架必须存在：悬空引用在界面里虽会回退到根目录显示，
+            // 但保存/重载会一直携带脏引用，这里统一清理并提示。
+            foreach (SeatingRule rule in cls.Rules)
+            {
+                if (rule == null) continue;
+                string folderId = (rule.FolderId ?? "").Trim();
+                if (folderId.Length == 0)
+                {
+                    rule.FolderId = "";
+                    continue;
+                }
+                if (!ids.Contains(folderId))
+                {
+                    cls.LoadWarnings.Add("规则“" + (rule.Name ?? rule.RuleType.ToString())
+                        + "”引用的规则架不存在（" + folderId + "），已移到顶层。");
+                    rule.FolderId = "";
+                }
+                else
+                {
+                    rule.FolderId = folderId;
+                }
+            }
         }
 
         #endregion

@@ -104,12 +104,51 @@ namespace ClassSeating.WinUI.Helpers
         public static bool ClassInfoUnchanged(ClassGroup group, string name, string grade, string notes)
         {
             if (group == null) return false;
-            string nextName = name == null ? "" : name.Trim();
-            string nextGrade = grade == null ? "" : grade.Trim();
-            string nextNotes = notes ?? "";
+            string nextName = NormalizeClassName(name);
+            string nextGrade = NormalizeClassGrade(grade);
+            string nextNotes = NormalizeClassNotes(notes);
             return string.Equals(group.Name, nextName, StringComparison.Ordinal)
                 && string.Equals(group.Grade, nextGrade, StringComparison.Ordinal)
                 && string.Equals(group.Notes, nextNotes, StringComparison.Ordinal);
+        }
+
+        /// <summary>班级信息名称/年级统一去首尾空白，备注保持原样（与班级信息对话框提交口径一致）。</summary>
+        public static string NormalizeClassName(string name)
+        {
+            return name == null ? "" : name.Trim();
+        }
+
+        public static string NormalizeClassGrade(string grade)
+        {
+            return grade == null ? "" : grade.Trim();
+        }
+
+        public static string NormalizeClassNotes(string notes)
+        {
+            return notes ?? "";
+        }
+
+        /// <summary>
+        /// 写回班级信息并刷新修改时间；不触碰座位布局、规则、快照或最近结果引用。
+        /// </summary>
+        public static void ApplyClassInfo(ClassGroup group, string name, string grade, string notes)
+        {
+            if (group == null) return;
+            group.Name = NormalizeClassName(name);
+            group.Grade = NormalizeClassGrade(grade);
+            group.Notes = NormalizeClassNotes(notes);
+            group.LastModifyTime = DateTime.Now;
+        }
+
+        /// <summary>把新的班级名同步到会话内结果历史所附带的轻量班级快照，保持历史报告标题一致。</summary>
+        public static void SyncHistoricalClassName(IEnumerable<ClassGroup> historySnapshots, string className)
+        {
+            if (historySnapshots == null) return;
+            string name = className ?? "";
+            foreach (ClassGroup snapshot in historySnapshots)
+            {
+                if (snapshot != null) snapshot.Name = name;
+            }
         }
 
         public static bool FixedPositionRuleAlreadyMatches(SeatingRule rule, Student student, Seat seat)

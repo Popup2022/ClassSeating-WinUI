@@ -1246,11 +1246,7 @@ namespace ClassSeating.WinUI
                 return;
             }
             if (!_state.PushUndo("编辑班级信息")) return;
-            cls.Name = nextName;
-            cls.Grade = nextGrade;
-            cls.Notes = nextNotes;
-            cls.LastModifyTime = DateTime.Now;
-            _state.MarkDirty();
+            _state.ApplyClassInfo(nextName, nextGrade, nextNotes);
             _state.RaiseClassChanged();
             _state.RaiseStatus("已更新班级信息");
         }

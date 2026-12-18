@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ClassSeating.Models;
@@ -567,6 +568,19 @@ namespace ClassSeating.WinUI
         }
 
         /// <summary>
+        /// 应用班级信息（名称/年级/备注）修改：与内联改名一致，修改名称不清空最近排座结果，
+        /// 并同步结果历史快照中的班级名，避免最新报告消失或历史报告继续显示旧班级名。
+        /// 调用前界面应已完成无变化判断并记录撤销点。
+        /// </summary>
+        public void ApplyClassInfo(string name, string grade, string notes)
+        {
+            if (Class == null) return;
+            UndoChangeGuard.ApplyClassInfo(Class, name, grade, notes);
+            SyncResultHistoryClassName();
+            SetDirty(true);
+        }
+
+        /// <summary>
         /// 修改班级名称：座位布局与排座结果仍然有效，不清空最近结果；同步历史结果快照中的班级名，
         /// 避免最新报告消失或历史报告继续显示旧班级名。
         /// 内联输入框使用此入口：一次连续输入只会在提交时产生一个“修改班级名称”撤销步骤。
@@ -616,10 +630,8 @@ namespace ClassSeating.WinUI
 
         private void SyncResultHistoryClassName()
         {
-            foreach (ResultHistoryEntry entry in _resultHistory)
-            {
-                if (entry.Snapshot != null) entry.Snapshot.Name = Class.Name;
-            }
+            UndoChangeGuard.SyncHistoricalClassName(
+                _resultHistory.Select(entry => entry == null ? null : entry.Snapshot), Class.Name);
         }
 
         /// <summary>

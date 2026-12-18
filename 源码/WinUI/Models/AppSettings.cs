@@ -190,7 +190,11 @@ namespace ClassSeating.Models
 
         public List<string> GetRecentFiles()
         {
-            return ParsePathList(RecentFiles, false);
+            List<string> list = ParsePathList(RecentFiles, false);
+            // 上限设置降低后立即在展示/班级库读取口径生效，而不是等到下一次添加最近文件。
+            int cap = MaxRecentFiles <= 0 ? 10 : MaxRecentFiles;
+            if (list.Count > cap) list.RemoveRange(cap, list.Count - cap);
+            return list;
         }
 
         public void AddRecentFile(string path)
