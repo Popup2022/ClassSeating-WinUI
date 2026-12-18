@@ -37,6 +37,16 @@ namespace ClassSeating.Services
         private List<SeatingSnapshot> _historySnapshots = [];
         private List<SeatingSnapshot> _historyNewestFirst = [];
         private Dictionary<SeatingRule, List<Student>> _solveMatchedStudents;
+        private Dictionary<SeatingRule, HashSet<string>> _solveMatchedIds;
+        private Dictionary<SeatingRule, List<SeatingSnapshot>> _solveRelevantSnapshots;
+        private Dictionary<(SeatRangeType Range, string Value), bool[]> _solveRangeMasks;
+        private List<List<int>> _solveDeskGroups;
+        private readonly List<Student> _sortEligibleStudents = [];
+        private readonly List<Seat> _sortEligibleSeats = [];
+        private readonly List<bool> _sortEligibleChanged = [];
+        private readonly List<Student> _sortChangedEligible = [];
+        private readonly List<Seat> _pairSeatsBuffer = [];
+        private readonly HashSet<string> _pairSeatIdsSeen = new(StringComparer.Ordinal);
 
         // 两两判定时的学生上限，控制计算量；界面在“所有学生”两两规则处同步提示该上限。
         private const int MaxPairSubject = 30;
@@ -85,6 +95,10 @@ namespace ClassSeating.Services
             _graphDirty = true;
             _dependenciesDirty = true;
             _solveMatchedStudents = null;
+            _solveMatchedIds = null;
+            _solveRelevantSnapshots = null;
+            _solveRangeMasks = null;
+            _solveDeskGroups = null;
             _evaluationCache.InvalidateGraph();
         }
 
@@ -92,11 +106,19 @@ namespace ClassSeating.Services
         internal void BeginSolveSelectionCache()
         {
             _solveMatchedStudents = new Dictionary<SeatingRule, List<Student>>();
+            _solveMatchedIds = new Dictionary<SeatingRule, HashSet<string>>();
+            _solveRelevantSnapshots = new Dictionary<SeatingRule, List<SeatingSnapshot>>();
+            _solveRangeMasks = new Dictionary<(SeatRangeType Range, string Value), bool[]>();
+            _solveDeskGroups = BuildDeskGroups();
         }
 
         internal void EndSolveSelectionCache()
         {
             _solveMatchedStudents = null;
+            _solveMatchedIds = null;
+            _solveRelevantSnapshots = null;
+            _solveRangeMasks = null;
+            _solveDeskGroups = null;
         }
 
         private void RebuildCache()
@@ -911,20 +933,26 @@ namespace ClassSeating.Services
             int rowScale = Math.Max(1, _classroom.Rows - 1);
 
             List<Student> matched = GetMatchedStudents(rule);
-            List<Student> eligible = [];
+            List<Student> eligible = _sortEligibleStudents;
+            List<Seat> eligibleSeats = _sortEligibleSeats;
+            List<bool> eligibleChanged = _sortEligibleChanged;
+            List<Student> changedEligible = _sortChangedEligible;
+            eligible.Clear();
+            eligibleSeats.Clear();
+            eligibleChanged.Clear();
+            changedEligible.Clear();
             foreach (Student student in matched)
             {
+                if (!HasValidSortAttribute(student, byVision)) continue;
+                bool isChanged = change.ChangedStudentIds.Contains(student.Id);
+                // 使用变化前的匹配对象集合，已离座学生也必须从旧逆序统计中移除。
+                if (isChanged) changedEligible.Add(student);
                 Seat seat = GetStudentSeatCached(student);
-                if (seat == null || !HasValidSortAttribute(student, byVision)) continue;
+                if (seat == null) continue;
                 eligible.Add(student);
+                eligibleSeats.Add(seat);
+                eligibleChanged.Add(isChanged);
             }
-
-            // 使用变化前的匹配对象集合，已离座学生也必须从旧逆序统计中移除。
-            List<Student> changedEligible = [];
-            foreach (Student student in matched)
-                if (change.ChangedStudentIds.Contains(student.Id)
-                    && HasValidSortAttribute(student, byVision))
-                    changedEligible.Add(student);
 
             int comparable = previous.SortComparable;
             decimal badWeight = previous.SortBadWeight;
@@ -933,10 +961,11 @@ namespace ClassSeating.Services
             foreach (Student changed in changedEligible)
             {
                 if (!change.PreviousSeats.TryGetValue(changed.Id, out Seat oldSeat) || oldSeat == null) continue;
-                foreach (Student other in eligible)
+                for (int j = 0; j < eligible.Count; j++)
                 {
-                    if (other.Id == changed.Id || change.ChangedStudentIds.Contains(other.Id)) continue;
-                    Seat otherSeat = GetStudentSeatCached(other);
+                    Student other = eligible[j];
+                    if (other.Id == changed.Id || eligibleChanged[j]) continue;
+                    Seat otherSeat = eligibleSeats[j];
                     if (otherSeat != null)
                         SubtractSortPair(changed, other, oldSeat, otherSeat, byVision, reverse,
                             minGap, attrScale, rowScale, ref comparable, ref badWeight);
@@ -961,10 +990,11 @@ namespace ClassSeating.Services
             {
                 Seat newSeat = GetStudentSeatCached(changed);
                 if (newSeat == null) continue;
-                foreach (Student other in eligible)
+                for (int j = 0; j < eligible.Count; j++)
                 {
-                    if (other.Id == changed.Id || change.ChangedStudentIds.Contains(other.Id)) continue;
-                    Seat otherSeat = GetStudentSeatCached(other);
+                    Student other = eligible[j];
+                    if (other.Id == changed.Id || eligibleChanged[j]) continue;
+                    Seat otherSeat = eligibleSeats[j];
                     if (otherSeat != null)
                         AddSortPair(changed, other, newSeat, otherSeat, byVision, reverse,
                             minGap, attrScale, rowScale, ref comparable, ref badWeight);
@@ -977,9 +1007,10 @@ namespace ClassSeating.Services
                 if (newA == null) continue;
                 for (int j = i + 1; j < changedEligible.Count; j++)
                 {
-                    Seat newB = GetStudentSeatCached(changedEligible[j]);
+                    Student b = changedEligible[j];
+                    Seat newB = GetStudentSeatCached(b);
                     if (newB != null)
-                        AddSortPair(a, changedEligible[j], newA, newB, byVision, reverse,
+                        AddSortPair(a, b, newA, newB, byVision, reverse,
                             minGap, attrScale, rowScale, ref comparable, ref badWeight);
                 }
             }
@@ -3515,6 +3546,22 @@ namespace ClassSeating.Services
         /// <summary>
         /// 取规则作用的学生（按选择器 + 显式名单）
         /// </summary>
+        private HashSet<string> GetMatchedIds(SeatingRule rule, List<Student> matched)
+        {
+            if (_solveMatchedIds != null && rule != null
+                && rule.StudentSelector != StudentSelectorType.ByArea)
+            {
+                if (_solveMatchedIds.TryGetValue(rule, out HashSet<string> cached)) return cached;
+                HashSet<string> built = new(matched.Count);
+                foreach (Student s in matched) built.Add(s.Id);
+                _solveMatchedIds[rule] = built;
+                return built;
+            }
+            HashSet<string> ids = new(matched.Count);
+            foreach (Student s in matched) ids.Add(s.Id);
+            return ids;
+        }
+
         private List<Student> GetMatchedStudents(SeatingRule rule)
         {
             bool cacheable = _solveMatchedStudents != null && rule != null
@@ -3660,6 +3707,29 @@ namespace ClassSeating.Services
             return EvalSeatRangeCore(rule, rule.SeatRange, rule.SeatRangeValue, forbidden, out deviation);
         }
 
+        private bool IsSeatInRuleRange(SeatRangeType range, string rangeValue, int row, int column)
+        {
+            if (_solveRangeMasks != null && _classroom != null)
+            {
+                var key = (range, rangeValue);
+                if (!_solveRangeMasks.TryGetValue(key, out bool[] mask))
+                {
+                    int rows = _classroom.Rows;
+                    int cols = _classroom.Columns;
+                    mask = new bool[Math.Max(0, rows) * Math.Max(0, cols)];
+                    for (int r = 0; r < rows; r++)
+                        for (int c = 0; c < cols; c++)
+                            mask[r * cols + c] = SeatingRule.IsSeatInRange(range, rangeValue,
+                                r, c, rows, cols);
+                    _solveRangeMasks[key] = mask;
+                }
+                if (row >= 0 && row < _classroom.Rows && column >= 0 && column < _classroom.Columns)
+                    return mask[row * _classroom.Columns + column];
+            }
+            return SeatingRule.IsSeatInRange(range, rangeValue,
+                row, column, _classroom.Rows, _classroom.Columns);
+        }
+
         private bool EvalSeatRangeCore(SeatingRule rule, SeatRangeType range, string rangeValue,
             bool forbidden, out double deviation)
         {
@@ -3675,8 +3745,7 @@ namespace ClassSeating.Services
                 // 避免部分入座时偏差被未入座人数稀释。
                 if (seat == null) continue;
                 placed++;
-                bool inRange = SeatingRule.IsSeatInRange(range, rangeValue,
-                    seat.Row, seat.Column, _classroom.Rows, _classroom.Columns);
+                bool inRange = IsSeatInRuleRange(range, rangeValue, seat.Row, seat.Column);
                 bool satisfied = forbidden ? !inRange : inRange;
                 if (!satisfied) badCount++;
             }
@@ -4055,7 +4124,8 @@ namespace ClassSeating.Services
 
         private List<Seat> GetSeatsFor(List<Student> students)
         {
-            List<Seat> seats = [];
+            List<Seat> seats = _pairSeatsBuffer;
+            seats.Clear();
             foreach (Student s in students)
             {
                 Seat seat = GetStudentSeatCached(s);
@@ -4066,10 +4136,12 @@ namespace ClassSeating.Services
 
         private List<Seat> GetSeatsForIds(List<string> ids)
         {
-            List<Seat> seats = [];
+            List<Seat> seats = _pairSeatsBuffer;
+            seats.Clear();
             if (ids == null) return seats;
             // 显式名单必须完整参与两两检查，不能截断后漏报后面的硬约束违规；重复学号只计一次。
-            HashSet<string> seen = new(StringComparer.Ordinal);
+            HashSet<string> seen = _pairSeatIdsSeen;
+            seen.Clear();
             foreach (string id in ids)
             {
                 if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
@@ -4189,8 +4261,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count == 0) { deviation = 0; return true; }
-            HashSet<string> matchedIds = new(matched.Count);
-            foreach (Student s in matched) matchedIds.Add(s.Id);
+            HashSet<string> matchedIds = GetMatchedIds(rule, matched);
 
             int desks = 0, mixed = 0;
             List<List<int>> groups = GetDeskGroups();
@@ -4232,6 +4303,12 @@ namespace ClassSeating.Services
         }
 
         private List<List<int>> GetDeskGroups()
+        {
+            if (_solveDeskGroups != null) return _solveDeskGroups;
+            return BuildDeskGroups();
+        }
+
+        private List<List<int>> BuildDeskGroups()
         {
             List<List<int>> groups = [];
             // 单人桌模式下没有“同桌”，不能再用两列配对兜底。
@@ -4427,14 +4504,41 @@ namespace ClassSeating.Services
         {
             if (snap == null || student == null || _classroom == null || currentSeat == null) return false;
             if (!_classroom.HasDeskmates) return false;
+            if (!currentSeat.IsActive || currentSeat.Row < 0 || currentSeat.Row >= _classroom.Rows)
+                return false;
 
             StudentSeatPair prev = snap.GetStudentSeat(student.Id);
             if (prev == null) return false;
-
-            HashSet<string> prevMateIds = GetSnapshotDeskmateIds(snap, prev);
-            if (prevMateIds.Count == 0) return false;
-            foreach (string id in GetCurrentDeskmateIds(student, currentSeat))
-                if (prevMateIds.Contains(id)) return true;
+            bool hasRecordedLayout = snap.Rows > 0 && snap.Columns > 0;
+            bool snapshotHasDeskmates = hasRecordedLayout ? snap.HasDeskmates : _classroom.HasDeskmates;
+            if (!snapshotHasDeskmates) return false;
+            if (hasRecordedLayout && snap.IsSeatInactive(prev.Row, prev.Column, _classroom.Columns))
+                return false;
+            List<int> prevGroup = FindDeskmateGroup(prev.Column,
+                snap.DeskmateGroups ?? _classroom.DeskmateGroups);
+            if (prevGroup.Count < 2) return false;
+            List<int> currentGroup = FindDeskmateGroup(currentSeat.Column, _classroom.DeskmateGroups);
+            if (currentGroup.Count < 2) return false;
+            int snapshotColumns = snap.Columns > 0 ? snap.Columns : _classroom.Columns;
+            foreach (int col in currentGroup)
+            {
+                if (col == currentSeat.Column) continue;
+                if (col < 0 || col >= _classroom.Columns) continue;
+                Seat mate = _classroom.Seats[currentSeat.Row, col];
+                if (mate == null || !mate.IsActive || mate.Student == null) continue;
+                string mateId = mate.Student.Id;
+                if (mateId == student.Id || string.IsNullOrEmpty(mateId)) continue;
+                foreach (int prevCol in prevGroup)
+                {
+                    if (prevCol == prev.Column) continue;
+                    if (prevCol < 0 || prevCol >= snapshotColumns) continue;
+                    if (snap.IsSeatInactive(prev.Row, prevCol, _classroom.Columns)) continue;
+                    StudentSeatPair matePair = snap.FindStudentSeatAt(prev.Row, prevCol);
+                    if (matePair != null && !string.IsNullOrEmpty(matePair.StudentId)
+                        && matePair.StudentId != prev.StudentId && matePair.StudentId == mateId)
+                        return true;
+                }
+            }
             return false;
         }
 
@@ -4667,6 +4771,9 @@ namespace ClassSeating.Services
 
         private List<SeatingSnapshot> GetRelevantSnapshots(SeatingRule rule)
         {
+            if (_solveRelevantSnapshots != null && rule != null
+                && _solveRelevantSnapshots.TryGetValue(rule, out List<SeatingSnapshot> cached))
+                return cached;
             List<SeatingSnapshot> list = [];
             if (rule == null) return list;
             int count = rule.GetParamInt(SeatingRule.ParamKeys.Count, 0);
@@ -4679,6 +4786,7 @@ namespace ClassSeating.Services
                 list.Add(snapshot);
                 if (list.Count >= count) break;
             }
+            if (_solveRelevantSnapshots != null && rule != null) _solveRelevantSnapshots[rule] = list;
             return list;
         }
 
@@ -4985,8 +5093,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count == 0) return true;
-            HashSet<string> matchedIds = new(matched.Count);
-            foreach (Student s in matched) matchedIds.Add(s.Id);
+            HashSet<string> matchedIds = GetMatchedIds(rule, matched);
 
             List<List<int>> groups = GetDeskGroups();
             int desks = 0, sameGender = 0;
@@ -5106,8 +5213,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count < 2) return true;
-            HashSet<string> matchedIds = new(matched.Count);
-            foreach (Student s in matched) matchedIds.Add(s.Id);
+            HashSet<string> matchedIds = GetMatchedIds(rule, matched);
 
             List<List<int>> groups = GetDeskGroups();
             int desks = 0;
@@ -5152,8 +5258,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count == 0) return true;
-            HashSet<string> matchedIds = new(matched.Count);
-            foreach (Student s in matched) matchedIds.Add(s.Id);
+            HashSet<string> matchedIds = GetMatchedIds(rule, matched);
 
             int checks = 0, bad = 0;
             double sumExcess = 0;
@@ -5201,8 +5306,7 @@ namespace ClassSeating.Services
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count < 2) return true;
-            HashSet<string> matchedIds = new(matched.Count);
-            foreach (Student s in matched) matchedIds.Add(s.Id);
+            HashSet<string> matchedIds = GetMatchedIds(rule, matched);
 
             List<List<int>> groups = GetDeskGroups();
             int desks = 0;

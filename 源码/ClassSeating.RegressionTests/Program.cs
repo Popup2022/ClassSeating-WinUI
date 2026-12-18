@@ -297,7 +297,8 @@ internal static class Program
             Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
             Test("按区域选择器诊断不误报静态冲突", ByAreaDiagnosisAvoidsStaticConflict),
             Test("历史补偿与连续诊断停用座位口径一致", HistoryIssueDescriptionMatchesInactiveSeatSemantics),
-            Test("无实际变化的撤销守卫判定", UndoNoOpGuards)
+            Test("无实际变化的撤销守卫判定", UndoNoOpGuards),
+            Test("求解期只读缓存与增量评价结果一致", SolverScopedCachesMatchUncachedEvaluation)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -13244,6 +13245,162 @@ internal static class Program
                 "空 ID 规则预检口径与评分不一致：" + string.Join(" | ", noIdPreflight));
             Assert(!Diagnose(room, students, [noId], true).Any(),
                 "空 ID 规则仍出现在诊断");
+        }
+    }
+
+    private static void SolverScopedCachesMatchUncachedEvaluation()
+    {
+        Classroom room = new(4, 6) { HasDeskmates = true, StudentsPerDesk = 2 };
+        room.ResetDeskmateGroupsToDefault(2);
+        List<Student> students = [];
+        for (int i = 0; i < 12; i++)
+        {
+            Student st = new("学生" + i) { Id = "cs" + i };
+            st.Gender = i % 2 == 0 ? Gender.Male : Gender.Female;
+            st.Vision = 4.0 + ((i * 5) % 11) * 0.1;
+            st.Height = 150 + ((i * 7) % 30);
+            st.Grade = 60 + ((i * 9) % 35);
+            st.Group = "第" + (i % 4 + 1) + "组";
+            st.IsLeader = i < 2;
+            students.Add(st);
+        }
+        for (int i = 0; i < students.Count; i++)
+            room.Seats[i / 6, i % 6].Student = students[i];
+
+        List<SeatingSnapshot> history = [];
+        SeatingSnapshot h1 = SeatingSnapshot.FromClassroom(room, "历史1", SnapshotType.Manual);
+        h1.CreateTime = new DateTime(2026, 12, 1, 8, 0, 0);
+        history.Add(h1);
+        // Second history snapshot rotates seats by one row.
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 6; c++)
+                room.Seats[r, c].Student = null;
+        for (int i = 0; i < students.Count; i++)
+            room.Seats[((i / 6) + 1) % 4, i % 6].Student = students[i];
+        SeatingSnapshot h2 = SeatingSnapshot.FromClassroom(room, "历史2", SnapshotType.Manual);
+        h2.CreateTime = new DateTime(2026, 12, 2, 8, 0, 0);
+        history.Add(h2);
+        // Restore initial arrangement before evaluating.
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 6; c++)
+                room.Seats[r, c].Student = null;
+        for (int i = 0; i < students.Count; i++)
+            room.Seats[i / 6, i % 6].Student = students[i];
+
+        List<SeatingRule> rules =
+        [
+            new SeatingRule(RuleType.MustInSeatRange, "分组左区")
+            {
+                StudentSelector = StudentSelectorType.ByGroup,
+                StudentSelectorValue = "第1组",
+                SeatRange = SeatRangeType.LeftColumns,
+                SeatRangeValue = "3",
+                Priority = RulePriority.Hard
+            },
+            new SeatingRule(RuleType.VisionPriority, "视力优先")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            },
+            new SeatingRule(RuleType.HeightSort, "身高排序")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            },
+            new SeatingRule(RuleType.GenderMix, "男女搭配")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            },
+            new SeatingRule(RuleType.AvoidOcclusion, "避免遮挡")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Medium
+            },
+            new SeatingRule(RuleType.DeskmateHeightLimit, "同桌身高差")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+            },
+            new SeatingRule(RuleType.DeskmateGradeBalance, "同桌成绩互补")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low
+            },
+            new SeatingRule(RuleType.NotSameSeatAsPrev, "不连续同座")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low,
+                HistoryCompareCount = 2
+            },
+            new SeatingRule(RuleType.NotSameDeskmateAsPrev, "不连续同桌")
+            {
+                StudentSelector = StudentSelectorType.All, Priority = RulePriority.Low,
+                HistoryCompareCount = 1
+            },
+            new SeatingRule(RuleType.DeskmateForbidden, "禁止同桌")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["cs1", "cs2"], Priority = RulePriority.Hard
+            },
+            new SeatingRule(RuleType.DistanceAtLeast, "保持距离")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = ["cs3", "cs4"], Priority = RulePriority.Low
+            }
+        ];
+
+        RuleEngine reference = new(room, students, rules) { VerifyIncremental = true };
+        reference.SetHistorySnapshots(history);
+        RuleEngine cached = new(room, students, rules) { VerifyIncremental = true };
+        cached.SetHistorySnapshots(history);
+        cached.BeginSolveSelectionCache();
+        try
+        {
+            void AssertSame(string context)
+            {
+                double refScore = reference.EvaluateAllRulesDouble(out int rHardSat, out int rHardTotal,
+                    out int rSoftSat, out int rSoftTotal, out _);
+                double cacheScore = cached.EvaluateAllRulesDouble(out int cHardSat, out int cHardTotal,
+                    out int cSoftSat, out int cSoftTotal, out _);
+                Assert(Math.Abs(refScore - cacheScore) <= 1e-9
+                    && rHardSat == cHardSat && rHardTotal == cHardTotal
+                    && rSoftSat == cSoftSat && rSoftTotal == cSoftTotal,
+                    context + " 分数/约束计数不一致");
+                AssertObjectiveEqual(cached.EvaluateObjective(), reference.EvaluateObjective(), context);
+                Assert(reference.LastVerificationError == null && cached.LastVerificationError == null,
+                    context + " 增量校验失败：" + (cached.LastVerificationError ?? reference.LastVerificationError));
+            }
+
+            AssertSame("初始评价");
+            (room.Seats[0, 0].Student, room.Seats[1, 3].Student) =
+                (room.Seats[1, 3].Student, room.Seats[0, 0].Student);
+            reference.NotifySeatChange(room.Seats[0, 0], room.Seats[1, 3]);
+            cached.NotifySeatChange(room.Seats[0, 0], room.Seats[1, 3]);
+            AssertSame("交换两座后");
+
+            // Move a student to an empty seat and back: sort delta must remove old contributions
+            // and handle a changed student with no new seat.
+            Student moved = room.Seats[0, 0].Student;
+            room.Seats[0, 0].Student = null;
+            room.Seats[3, 5].Student = moved;
+            reference.NotifySeatChange(room.Seats[0, 0], room.Seats[3, 5]);
+            cached.NotifySeatChange(room.Seats[0, 0], room.Seats[3, 5]);
+            AssertSame("移入空座后");
+            room.Seats[3, 5].Student = null;
+            room.Seats[0, 0].Student = moved;
+            reference.NotifySeatChange(room.Seats[3, 5], room.Seats[0, 0]);
+            cached.NotifySeatChange(room.Seats[3, 5], room.Seats[0, 0]);
+            AssertSame("移回原座后");
+
+            Seat a = room.Seats[2, 1], b = room.Seats[2, 4], c = room.Seats[1, 5];
+            Student sa = a.Student, sb = b.Student, sc = c.Student;
+            a.Student = sc; b.Student = sa; c.Student = sb;
+            reference.NotifySeatChange(a, b, c);
+            cached.NotifySeatChange(a, b, c);
+            AssertSame("三循环后");
+        }
+        finally
+        {
+            cached.EndSolveSelectionCache();
+        }
+        AssertSameFinal();
+        void AssertSameFinal()
+        {
+            AssertObjectiveEqual(cached.EvaluateObjective(), reference.EvaluateObjective(), "结束缓存后");
         }
     }
 
