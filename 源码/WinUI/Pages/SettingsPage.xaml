@@ -20,8 +20,13 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
             <TextBlock Text="设置" Style="{StaticResource PageTitleStyle}" />
-            <TextBox x:Name="TxtSearch" Grid.Row="1" PlaceholderText="搜索设置…" TextChanged="Search_TextChanged" />
+            <TextBox x:Name="TxtSearch" Grid.Row="1" PlaceholderText="搜索设置…"
+                     AutomationProperties.Name="搜索设置"
+                     ToolTipService.ToolTip="按关键字搜索全部设置（Ctrl+F 聚焦搜索框）"
+                     TextChanged="Search_TextChanged" />
             <ListView x:Name="ListCategories" Grid.Row="2" SelectionMode="Single"
+                      AutomationProperties.Name="设置分类"
+                      ToolTipService.ToolTip="选择设置分类以筛选右侧设置项"
                       SelectionChanged="Category_SelectionChanged" />
         </Grid>
 
@@ -34,6 +39,7 @@
                 <TextBlock x:Name="LblScope" Style="{StaticResource PageSubtitleStyle}"
                            Text="修改后立即生效并自动写入配置文件。" VerticalAlignment="Bottom" />
                 <TextBlock x:Name="LblSaved" Text="" Style="{StaticResource QuietTextStyle}"
+                           AutomationProperties.LiveSetting="Polite"
                            HorizontalAlignment="Right" VerticalAlignment="Bottom" />
             </Grid>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"

@@ -10,14 +10,19 @@
 
     <ScrollViewer Padding="24,20,24,20" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="12">
-            <Grid>
-                <StackPanel Spacing="2" VerticalAlignment="Center">
+            <Grid RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <StackPanel Spacing="2">
                     <TextBlock Text="座位统计" Style="{StaticResource PageTitleStyle}" />
                     <TextBlock Style="{StaticResource PageSubtitleStyle}"
                                Text="查看当前座位分布、规则满足情况与历史快照变化；各分布按当前已入座学生统计。" />
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"
-                            VerticalAlignment="Center">
+                <!-- 窄窗口下按钮自动换行，避免覆盖标题与副标题。 -->
+                <controls:WrappingPanel Grid.Row="1" HorizontalAlignment="Right" AlignRight="True"
+                                        HorizontalSpacing="8" VerticalSpacing="6">
                     <Button Content="刷新统计" Style="{StaticResource QuietButtonStyle}"
                             ToolTipService.ToolTip="立即按当前座位重新计算统计（数据变化时页面也会自动刷新）"
                             Click="BtnRefresh_Click" />
@@ -25,7 +30,7 @@
                             ToolTipService.ToolTip="把当前页全部统计内容复制为纯文本（复制前会按当前座位重新计算）" />
                     <Button Content="结果详情" Click="BtnDetail_Click"
                             ToolTipService.ToolTip="查看每条规则的满足程度、偏差与无效规则原因" />
-                </StackPanel>
+                </controls:WrappingPanel>
             </Grid>
 
             <!-- 卡片最小宽度压到约 112px，960 宽窗口下 6 张指标卡也能排成一行，不浪费纵向空间。 -->
@@ -172,7 +177,9 @@
                                 VerticalAlignment="Bottom" Click="BtnCopyMetric_Click"
                                 ToolTipService.ToolTip="把当前跨快照指标复制为 CSV 文本（含每份快照的取值）" />
                     </controls:WrappingPanel>
-                    <Grid x:Name="MetricChartHost" Height="160" SizeChanged="MetricChart_SizeChanged">
+                    <Grid x:Name="MetricChartHost" Height="160" SizeChanged="MetricChart_SizeChanged"
+                          AutomationProperties.Name="跨快照指标趋势图"
+                          ToolTipService.ToolTip="趋势线按时间从旧到新绘制；至少需要 2 份有效快照，悬停下方摘要与明细表可查看具体数值">
                         <Canvas x:Name="MetricCanvas" />
                     </Grid>
                     <TextBlock x:Name="LblMetricSummary" Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap" />

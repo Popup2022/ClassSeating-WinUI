@@ -341,7 +341,7 @@ namespace ClassSeating.WinUI.Pages
                 + " · 总罚分 " + r.TotalScore
                 + " · 耗时 " + ResultComparisonFormatter.FormatElapsed(r.ElapsedMilliseconds)
                 + " · " + StrengthText(r.Strength)
-                + " · 种子 " + r.Seed;
+                + " · 种子 " + ResultComparisonFormatter.FormatSeed(r.Seed);
             if (!string.IsNullOrEmpty(r.FeasibleSolutionSummary)) text += " · " + r.FeasibleSolutionSummary;
             if (stale) text += " · 布局已修改，以下为当时结果";
             return text;
@@ -357,7 +357,7 @@ namespace ClassSeating.WinUI.Pages
                 + " · 罚分 " + r.TotalScore
                 + " · " + ResultComparisonFormatter.FormatElapsed(r.ElapsedMilliseconds)
                 + " · " + StrengthText(r.Strength)
-                + " · 种子 " + r.Seed;
+                + " · 种子 " + ResultComparisonFormatter.FormatSeed(r.Seed);
         }
 
         private static string StrengthText(SolveStrength strength)

@@ -44,7 +44,7 @@ namespace ClassSeating.WinUI.Helpers
                 + " → " + current.HardConstraintsSatisfied + "/" + current.HardConstraintsTotal;
             string softChange = previous.SoftConstraintsSatisfied + "/" + previous.SoftConstraintsTotal
                 + " → " + current.SoftConstraintsSatisfied + "/" + current.SoftConstraintsTotal;
-            string text = "与上次结果对比（种子 " + previous.Seed + " → " + current.Seed + "）："
+            string text = "与上次结果对比（种子 " + FormatSeed(previous.Seed) + " → " + FormatSeed(current.Seed) + "）："
                 + "总罚分 " + previous.TotalScore + " → " + current.TotalScore + "（" + scoreTrend + "）"
                 + "；硬约束满足 " + hardChange
                 + "；软约束满足 " + softChange
@@ -54,6 +54,12 @@ namespace ClassSeating.WinUI.Helpers
                 || previous.SoftConstraintsTotal != current.SoftConstraintsTotal)
                 text += "两次排座的规则数量不同，罚分对比仅供参考。";
             return text;
+        }
+
+        /// <summary>统一种子展示口径：非正数种子（随机）在报告和统计页中均显示“随机”。</summary>
+        public static string FormatSeed(int seed)
+        {
+            return seed > 0 ? seed.ToString(CultureInfo.InvariantCulture) : "随机";
         }
 
         public static string FormatElapsed(long milliseconds)

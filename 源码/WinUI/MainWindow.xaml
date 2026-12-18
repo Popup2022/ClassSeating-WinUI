@@ -51,13 +51,13 @@
             <AppBarButton x:Name="BtnUndo" Icon="Undo" Label="撤销" ToolTipService.ToolTip="撤销 (Ctrl+Z)" Click="BtnUndo_Click" />
             <AppBarButton x:Name="BtnRedo" Icon="Redo" Label="重做" ToolTipService.ToolTip="重做 (Ctrl+Y)" Click="BtnRedo_Click" />
             <AppBarSeparator />
-            <AppBarButton x:Name="BtnArrange" Label="自动排座" ToolTipService.ToolTip="按规则自动排座" Click="BtnArrange_Click">
+            <AppBarButton x:Name="BtnArrange" Label="自动排座" ToolTipService.ToolTip="按当前规则自动排座 (F5)" Click="BtnArrange_Click">
                 <AppBarButton.Icon>
                     <SymbolIcon Symbol="Sort" />
                 </AppBarButton.Icon>
             </AppBarButton>
             <AppBarSeparator />
-            <AppBarButton x:Name="BtnPrint" Label="打印" ToolTipService.ToolTip="打印座位表（大班级自动分页）" Click="BtnPrint_Click">
+            <AppBarButton x:Name="BtnPrint" Label="打印" ToolTipService.ToolTip="打印座位表（大班级自动分页）(Ctrl+P)" Click="BtnPrint_Click">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xE749;" />
                 </AppBarButton.Icon>
@@ -81,7 +81,7 @@
                 </AppBarButton>
                 <AppBarSeparator />
                 <AppBarButton x:Name="BtnAbout" Label="帮助 / 关于"
-                              ToolTipService.ToolTip="使用帮助与版本信息" Click="BtnAbout_Click">
+                              ToolTipService.ToolTip="使用帮助、快捷键与版本信息" Click="BtnAbout_Click">
                     <AppBarButton.Icon>
                         <FontIcon Glyph="&#xE897;" />
                     </AppBarButton.Icon>
@@ -97,27 +97,32 @@
                         IsPaneOpen="True" IsPaneToggleButtonVisible="True" Background="Transparent"
                         SelectionChanged="Nav_SelectionChanged" ItemInvoked="Nav_ItemInvoked">
             <NavigationView.MenuItems>
-                <NavigationViewItem Content="座位图" Tag="seating" IsSelected="True">
+                <NavigationViewItem Content="座位图" Tag="seating" IsSelected="True"
+                                    ToolTipService.ToolTip="座位图（Ctrl+1）">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE80F;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="学生管理" Tag="students">
+                <NavigationViewItem Content="学生管理" Tag="students"
+                                    ToolTipService.ToolTip="学生管理（Ctrl+2）">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE716;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="教室布局" Tag="classroom">
+                <NavigationViewItem Content="教室布局" Tag="classroom"
+                                    ToolTipService.ToolTip="教室布局（Ctrl+3）">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7C3;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="排座规则" Tag="rules">
+                <NavigationViewItem Content="排座规则" Tag="rules"
+                                    ToolTipService.ToolTip="排座规则（Ctrl+4）">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8FD;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="座位统计" Tag="stats">
+                <NavigationViewItem Content="座位统计" Tag="stats"
+                                    ToolTipService.ToolTip="座位统计（Ctrl+5）">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE9D2;" />
                     </NavigationViewItem.Icon>
@@ -126,13 +131,13 @@
             <!-- 全局入口固定在导航栏底部，与班级模块区分开。 -->
             <NavigationView.FooterMenuItems>
                 <NavigationViewItem Content="班级库" Tag="library"
-                                    ToolTipService.ToolTip="班级库（全局）：收藏、最近打开的班级文件与数据目录">
+                                    ToolTipService.ToolTip="班级库（全局，Ctrl+7）：收藏、最近打开的班级文件与数据目录">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8F1;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="设置" Tag="settings"
-                                    ToolTipService.ToolTip="全局设置与当前班级设置">
+                                    ToolTipService.ToolTip="全局设置与当前班级设置（Ctrl+6）">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE713;" />
                     </NavigationViewItem.Icon>

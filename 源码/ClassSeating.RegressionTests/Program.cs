@@ -11161,6 +11161,19 @@ internal static class Program
             "缺少上次结果时不应生成对比文案");
         Assert(ResultComparisonFormatter.Describe(new SeatingResult(), null) == "",
             "缺少本次结果时不应生成对比文案");
+        Assert(ResultComparisonFormatter.FormatSeed(0) == "随机"
+            && ResultComparisonFormatter.FormatSeed(-7) == "随机"
+            && ResultComparisonFormatter.FormatSeed(1) == "1"
+            && ResultComparisonFormatter.FormatSeed(20261215) == "20261215",
+            "种子展示应与非正数表示随机的报告口径一致");
+        string randomSeedText = ResultComparisonFormatter.Describe(
+            new SeatingResult { Seed = 0 }, new SeatingResult { Seed = 200 });
+        Assert(randomSeedText.Contains("种子 随机 → 200") && !randomSeedText.Contains("种子 0"),
+            "对比文案中的随机种子不应显示为 0：" + randomSeedText);
+        string bothRandomText = ResultComparisonFormatter.Describe(
+            new SeatingResult { Seed = 0 }, new SeatingResult { Seed = -1 });
+        Assert(bothRandomText.Contains("种子 随机 → 随机"),
+            "两次均为随机种子时应显示随机 → 随机：" + bothRandomText);
 
         SeatingResult previous = new()
         {

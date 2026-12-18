@@ -256,6 +256,7 @@ namespace ClassSeating.WinUI.Pages
                 Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left
             };
+            ToolTipService.SetToolTip(bilibili, "在浏览器中打开作者的 B 站主页");
             panel.Children.Add(bilibili);
             _lblAboutDataDir = AboutLine("数据目录", _state.Settings.GetAutoSaveDirectory());
             panel.Children.Add(_lblAboutDataDir);
@@ -275,6 +276,7 @@ namespace ClassSeating.WinUI.Pages
                 Content = "打开日志目录",
                 Style = StyleOf("QuietButtonStyle")
             };
+            ToolTipService.SetToolTip(openLog, "在文件资源管理器中打开诊断日志目录");
             openLog.Click += (_, _) => { OpenDirectory(CrashLog.DirectoryPath); };
             buttons.Children.Add(openLog);
 
@@ -283,6 +285,7 @@ namespace ClassSeating.WinUI.Pages
                 Content = "打开配置目录",
                 Style = StyleOf("QuietButtonStyle")
             };
+            ToolTipService.SetToolTip(openConfig, "在文件资源管理器中打开全局配置文件所在目录");
             openConfig.Click += (_, _) =>
             {
                 string configDir = Path.GetDirectoryName(AppSettings.GetDefaultConfigPath());
@@ -782,6 +785,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 Content = "选择文件夹…"
             };
+            ToolTipService.SetToolTip(pick, "选择自动保存与备份的根目录；切换时会询问是否复制旧目录数据");
             pick.Click += BtnPickDataDir_Click;
             buttons.Children.Add(pick);
 
@@ -790,6 +794,7 @@ namespace ClassSeating.WinUI.Pages
                 Content = "打开文件夹",
                 Style = StyleOf("QuietButtonStyle")
             };
+            ToolTipService.SetToolTip(open, "在文件资源管理器中打开当前自动保存目录");
             open.Click += BtnOpenDataDir_Click;
             buttons.Children.Add(open);
 
@@ -798,6 +803,7 @@ namespace ClassSeating.WinUI.Pages
                 Content = "恢复默认目录",
                 Style = StyleOf("QuietButtonStyle")
             };
+            ToolTipService.SetToolTip(resetDir, "把自动保存目录恢复为默认目录（不删除已有数据）");
             resetDir.Click += BtnResetDataDir_Click;
             buttons.Children.Add(resetDir);
 
@@ -897,7 +903,11 @@ namespace ClassSeating.WinUI.Pages
 
             bool custom = !string.IsNullOrWhiteSpace(_state.Settings.DataDirectory);
             string dir = _state.Settings.GetAutoSaveDirectory();
-            if (_lblAboutDataDir != null) _lblAboutDataDir.Text = "数据目录：" + dir;
+            if (_lblAboutDataDir != null)
+            {
+                _lblAboutDataDir.Text = "数据目录：" + dir;
+                ToolTipService.SetToolTip(_lblAboutDataDir, dir);
+            }
 
             if (_txtDataDir != null)
             {
