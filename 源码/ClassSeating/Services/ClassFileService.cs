@@ -1342,8 +1342,15 @@ namespace ClassSeating.Services
                 if (invalidStudentRefs > 0)
                 {
                     rule.HasInvalidStudentReferences = true;
+                    bool failsClosed = rule.StudentSelector == StudentSelectorType.Individual
+                        || rule.StudentSelector == StudentSelectorType.All;
+                    string referenceEffect = failsClosed
+                        ? "该规则将按未满足处理。"
+                        : (rule.StudentSelector == StudentSelectorType.AllExcept
+                            ? "无效排除项已忽略。"
+                            : "已按当前选择器继续评价。");
                     cls.LoadWarnings.Add("规则“" + (rule.Name ?? rule.RuleType.ToString())
-                        + "”包含 " + invalidStudentRefs + " 个无效的学生引用，已清理；该规则将按未满足处理。");
+                        + "”包含 " + invalidStudentRefs + " 个无效的学生引用，已清理；" + referenceEffect);
                 }
                 if (duplicateStudentRefs > 0)
                 {

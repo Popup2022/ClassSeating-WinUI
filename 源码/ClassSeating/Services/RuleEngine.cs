@@ -300,6 +300,14 @@ namespace ClassSeating.Services
                 return null;
             }
 
+            if (rule.GetEffectiveType() == RuleType.Custom
+                && rule.StudentSelector == StudentSelectorType.ByCustom
+                && !string.IsNullOrWhiteSpace(rule.StudentSelectorValue)
+                && (!StudentCondition.TryParse(rule.StudentSelectorValue,
+                        out StudentCondition customCondition, out string customError)
+                    || customCondition == null))
+                return "自定义条件无法解析：" + (customError ?? "格式不正确");
+
             if (rule.HasInvalidStudentReferences
                 && (rule.StudentSelector == StudentSelectorType.Individual
                     || rule.StudentSelector == StudentSelectorType.All))
@@ -909,7 +917,7 @@ namespace ClassSeating.Services
         {
             return type == RuleType.VisionPriorityReversed
                 || (type == RuleType.HeightSort
-                    && rule.GetParamString(SeatingRule.ParamKeys.Direction, "升序") == "降序");
+                    && rule.ChoiceParamIs(SeatingRule.ParamKeys.Direction, "降序"));
         }
 
         private static bool HasValidSortAttribute(Student student, bool byVision)
@@ -1454,7 +1462,7 @@ namespace ClassSeating.Services
             bool byVision = type != RuleType.HeightSort;
             bool reverse = type == RuleType.VisionPriorityReversed
                 || (type == RuleType.HeightSort
-                    && rule.GetParamString(SeatingRule.ParamKeys.Direction, "升序") == "降序");
+                    && rule.ChoiceParamIs(SeatingRule.ParamKeys.Direction, "降序"));
 
             List<Student> placed = [];
             List<Seat> seats = [];
@@ -1968,7 +1976,7 @@ namespace ClassSeating.Services
             if (gapLimit < 0) gapLimit = 0;
             int lookBack = rule.GetParamInt(SeatingRule.ParamKeys.N, 1);
             if (lookBack < 1) lookBack = 1;
-            bool diagonals = rule.GetParamString(SeatingRule.ParamKeys.OcclusionMode, "仅正后方") == "含左右斜后方";
+            bool diagonals = rule.ChoiceParamIs(SeatingRule.ParamKeys.OcclusionMode, "含左右斜后方");
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count == 0) return;
@@ -2164,28 +2172,29 @@ namespace ClassSeating.Services
                     AddArea(selected.FindAll(seat => seat.Column == col));
                 return areas;
             }
-            if (rule.SeatRange == SeatRangeType.SingleSeat
-                || rule.SeatRange == SeatRangeType.SingleRow
-                || rule.SeatRange == SeatRangeType.SingleColumn
-                || rule.SeatRange == SeatRangeType.AreaRange)
+            if (rule.SeatRange == SeatRangeType.OddRows || rule.SeatRange == SeatRangeType.EvenRows)
             {
-                AddArea(selected);
+                List<int> rows = [];
+                foreach (Seat seat in selected)
+                    if (!rows.Contains(seat.Row)) rows.Add(seat.Row);
+                rows.Sort();
+                foreach (int row in rows)
+                    AddArea(selected.FindAll(seat => seat.Row == row));
                 return areas;
             }
-
-            List<Seat> run = [];
-            int previousRow = -1;
-            foreach (Seat seat in selected)
+            if (rule.SeatRange == SeatRangeType.OddColumns || rule.SeatRange == SeatRangeType.EvenColumns)
             {
-                if (run.Count > 0 && seat.Row != previousRow + 1)
-                {
-                    AddArea(run);
-                    run = [];
-                }
-                run.Add(seat);
-                previousRow = seat.Row;
+                List<int> columns = [];
+                foreach (Seat seat in selected)
+                    if (!columns.Contains(seat.Column)) columns.Add(seat.Column);
+                columns.Sort();
+                foreach (int col in columns)
+                    AddArea(selected.FindAll(seat => seat.Column == col));
+                return areas;
             }
-            AddArea(run);
+            // 单排/单列/矩形区域/连续排段（前/后 N 排）与连续列段（左/右 N 列）各作为一个区域；
+            // 之前所有落在此分支的范围都被按“行号递增连续”切成碎片，同排多个座位会被拆成多个区域。
+            AddArea(selected);
             return areas;
         }
 
@@ -2205,11 +2214,16 @@ namespace ClassSeating.Services
             }
             if (rule.SeatRange == SeatRangeType.SingleSeat)
                 return SeatText(minRow, minColumn);
-            if (rule.SeatRange == SeatRangeType.SingleRow || rule.SeatRange == SeatRangeType.RowList)
+            if (rule.SeatRange == SeatRangeType.SingleRow || rule.SeatRange == SeatRangeType.RowList
+                || rule.SeatRange == SeatRangeType.OddRows || rule.SeatRange == SeatRangeType.EvenRows)
                 return "第" + (minRow + 1) + "排";
-            if (rule.SeatRange == SeatRangeType.SingleColumn || rule.SeatRange == SeatRangeType.ColumnList)
+            if (rule.SeatRange == SeatRangeType.SingleColumn || rule.SeatRange == SeatRangeType.ColumnList
+                || rule.SeatRange == SeatRangeType.OddColumns || rule.SeatRange == SeatRangeType.EvenColumns)
                 return "第" + (minColumn + 1) + "列";
-            if (rule.SeatRange == SeatRangeType.AreaRange) return rule.GetSeatRangeDesc();
+            if (rule.SeatRange == SeatRangeType.AreaRange
+                || rule.SeatRange == SeatRangeType.FrontRows || rule.SeatRange == SeatRangeType.BackRows
+                || rule.SeatRange == SeatRangeType.LeftColumns || rule.SeatRange == SeatRangeType.RightColumns)
+                return rule.GetSeatRangeDesc();
             return minRow == maxRow
                 ? "第" + (minRow + 1) + "排"
                 : "第" + (minRow + 1) + "~" + (maxRow + 1) + "排";
@@ -2346,9 +2360,9 @@ namespace ClassSeating.Services
                     foreach (SeatingSnapshot snapshot in snapshots)
                         snapshotLayouts[snapshot] = GetSnapshotLayoutInfo(snapshot);
                     if (mode == HistoryMode.Edge)
-                        edgeOption = rule.GetParamString(SeatingRule.ParamKeys.Edges, "左右边");
+                        edgeOption = rule.GetChoiceParam(SeatingRule.ParamKeys.Edges, "左右边");
                     else
-                        cornerOption = rule.GetParamString(SeatingRule.ParamKeys.Corners, "四角");
+                        cornerOption = rule.GetChoiceParam(SeatingRule.ParamKeys.Corners, "四角");
                 }
 
                 foreach (Student student in matched)
@@ -2869,9 +2883,11 @@ namespace ClassSeating.Services
                     }
                 }
                 else if (rule.StudentSelector == StudentSelectorType.All
-                    && rule.StudentIds != null && rule.StudentIds.Count > 0)
+                    && ((rule.StudentIds != null && rule.StudentIds.Count > 0)
+                        || (!composite && rule.HasInvalidStudentReferences)))
                 {
-                    int missing = RuleInput.CountMissingStudentIds(rule.StudentIds, _students);
+                    int missing = rule.StudentIds == null ? 0
+                        : RuleInput.CountMissingStudentIds(rule.StudentIds, _students);
                     if (missing > 0 || rule.HasInvalidStudentReferences)
                         messages.Add("规则“" + SafeSentence(rule) + "”的显式名单包含不存在或无效的学生引用，将按未满足处理。");
                 }
@@ -2995,14 +3011,21 @@ namespace ClassSeating.Services
 
             foreach (SeatingRule rule in _rules)
             {
-                if (rule == null || !rule.IsEnabled || !IsScoredRule(rule)) continue;
-                if (!IsStandaloneRule(rule) && !mandatoryHardIds.Contains(rule.Id)) continue;
+                if (rule == null || !activeRules.Contains(rule) || !IsScoredRule(rule)) continue;
                 RuleType type = rule.GetEffectiveType();
                 bool positiveConstraint = type == RuleType.MustInSeatRange
                     || type == RuleType.MustBeFrontRow || type == RuleType.MustBeBackRow;
                 bool negativeConstraint = type == RuleType.NotInSeatRange
                     || type == RuleType.NotInFrontRows || type == RuleType.NotInBackRows
                     || type == RuleType.NotFixedPosition;
+                bool customRange = type == RuleType.Custom
+                    && rule.StudentSelector == StudentSelectorType.ByCustom
+                    && !string.IsNullOrWhiteSpace(rule.StudentSelectorValue);
+                if (customRange)
+                {
+                    if (rule.Polarity == RulePolarity.Negative) negativeConstraint = true;
+                    else positiveConstraint = true;
+                }
                 if (!positiveConstraint && !negativeConstraint) continue;
                 // “按所在区域”选择器的对象由最终座位布局动态决定，不能用排座前的当前座位
                 // 统计目标人数并推断容量冲突，否则可能误报“无法同时满足”；与诊断静态冲突口径一致跳过。
@@ -3017,11 +3040,14 @@ namespace ClassSeating.Services
                         Seat seat = _classroom.Seats[row, col];
                         if (seat == null || !seat.IsActive) continue;
                         bool allowed;
-                        if (type == RuleType.MustInSeatRange || type == RuleType.NotInSeatRange)
+                        if (type == RuleType.MustInSeatRange || type == RuleType.NotInSeatRange
+                            || type == RuleType.Custom)
                         {
                             bool inRange = SeatingRule.IsSeatInRange(rule.SeatRange, rule.SeatRangeValue,
                                 row, col, _classroom.Rows, _classroom.Columns);
-                            allowed = type == RuleType.MustInSeatRange ? inRange : !inRange;
+                            bool forbiddenSeat = type == RuleType.NotInSeatRange
+                                || (type == RuleType.Custom && rule.Polarity == RulePolarity.Negative);
+                            allowed = forbiddenSeat ? !inRange : inRange;
                         }
                         else if (type == RuleType.MustBeFrontRow || type == RuleType.NotInFrontRows)
                         {
@@ -3750,7 +3776,7 @@ namespace ClassSeating.Services
                 case RuleType.VisionPriority: return EvalSortRule(rule, true, out deviation, false);
                 case RuleType.HeightSort:
                     return EvalSortRule(rule, false, out deviation,
-                        rule.GetParamString(SeatingRule.ParamKeys.Direction, "升序") == "降序");
+                        rule.ChoiceParamIs(SeatingRule.ParamKeys.Direction, "降序"));
                 case RuleType.GenderMix: return EvalGenderMix(rule, out deviation);
                 case RuleType.GroupMix: return EvalGroupMix(rule, out deviation);
                 case RuleType.LeaderPosition: return EvalLeaderPosition(rule, out deviation);
@@ -4980,9 +5006,9 @@ namespace ClassSeating.Services
                 foreach (SeatingSnapshot snap in snapshots)
                     snapshotLayouts[snap] = GetSnapshotLayoutInfo(snap);
                 if (mode == HistoryMode.Edge)
-                    edgeOption = rule.GetParamString(SeatingRule.ParamKeys.Edges, "左右边");
+                    edgeOption = rule.GetChoiceParam(SeatingRule.ParamKeys.Edges, "左右边");
                 else
-                    cornerOption = rule.GetParamString(SeatingRule.ParamKeys.Corners, "四角");
+                    cornerOption = rule.GetChoiceParam(SeatingRule.ParamKeys.Corners, "四角");
             }
 
             int badCount = 0;
@@ -5508,7 +5534,7 @@ namespace ClassSeating.Services
             if (gapLimit < 0) gapLimit = 0;
             int lookBack = rule.GetParamInt(SeatingRule.ParamKeys.N, 1);
             if (lookBack < 1) lookBack = 1;
-            bool diagonals = rule.GetParamString(SeatingRule.ParamKeys.OcclusionMode, "仅正后方") == "含左右斜后方";
+            bool diagonals = rule.ChoiceParamIs(SeatingRule.ParamKeys.OcclusionMode, "含左右斜后方");
 
             List<Student> matched = GetMatchedStudents(rule);
             if (matched.Count == 0) return true;

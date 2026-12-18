@@ -446,9 +446,14 @@ namespace ClassSeating.WinUI.Helpers
             if (rule.StudentSelector == StudentSelectorType.ByArea) return [];
             RuleType type = rule.GetEffectiveType();
             bool hasIds = rule.StudentIds != null && rule.StudentIds.Count > 0;
+            bool pairExplicitIds = rule.StudentSelector == StudentSelectorType.All
+                && rule.StudentIds != null && rule.StudentIds.Count >= 2
+                && RuleCatalog.Get(type)?.Subject == RuleSubjectKind.StudentPair;
             // 固定座位始终按显式名单；禁止座位仅在“指定学生”或旧版“所有学生+名单”时按名单，
             // “所有学生排除…”的名单是排除项，不能当成作用对象。
+            // 两人关系规则与引擎 GetPairSeats / 求解器同口径：旧版“所有学生+≥2 名单”按显式名单取人。
             if (hasIds && (type == RuleType.FixedPosition
+                || pairExplicitIds
                 || rule.StudentSelector == StudentSelectorType.Individual
                 || (type == RuleType.NotFixedPosition && rule.StudentSelector == StudentSelectorType.All)))
                 return CollectFixedStudentIds(rule, cls);
@@ -882,6 +887,10 @@ namespace ClassSeating.WinUI.Helpers
                             + " 名已不存在的学生（已忽略），请重新选择学生。"
                         : "规则“" + SafeName(rule) + "”引用了 " + missing
                             + " 名已不存在的学生（可能已删除或跨班复制），请重新选择学生。");
+                }
+                else if (allExcept && rule.HasInvalidStudentReferences)
+                {
+                    messages.Add("规则“" + SafeName(rule) + "”的排除名单包含不存在或无效的学生引用（已忽略）。");
                 }
             }
         }

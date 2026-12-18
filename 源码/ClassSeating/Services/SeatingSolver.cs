@@ -1183,6 +1183,9 @@ namespace ClassSeating.Services
 
         private bool PairRelationFeasible(AllowedSeatDomain domainA, AllowedSeatDomain domainB, RuleType type, SeatingRule rule)
         {
+            int rawDistance = rule.GetParamInt(SeatingRule.ParamKeys.Distance, 3);
+            // 与 RuleEngine.EvalDistanceBound 同口径：AtLeast/AtMost 的 0/负数下限按 1 处理。
+            int boundedDistance = Math.Max(1, rawDistance);
             foreach (int keyA in domainA)
             {
                 Seat a = SeatByKey(keyA);
@@ -1201,10 +1204,10 @@ namespace ClassSeating.Services
                         RuleType.SameColumnRequired => colGap == 0,
                         RuleType.LeftRightAdjacent => rowGap == 0 && colGap == 1,
                         RuleType.FrontBackAdjacent => colGap == 0 && rowGap == 1,
-                        RuleType.DistanceLessThan => rowGap + colGap < rule.GetParamInt(SeatingRule.ParamKeys.Distance, 3),
-                        RuleType.DistanceAtMost => rowGap + colGap <= rule.GetParamInt(SeatingRule.ParamKeys.Distance, 3),
-                        RuleType.DistanceGreaterThan => rowGap + colGap > rule.GetParamInt(SeatingRule.ParamKeys.Distance, 3),
-                        RuleType.DistanceAtLeast => rowGap + colGap >= rule.GetParamInt(SeatingRule.ParamKeys.Distance, 3),
+                        RuleType.DistanceLessThan => rowGap + colGap < rawDistance,
+                        RuleType.DistanceAtMost => rowGap + colGap <= boundedDistance,
+                        RuleType.DistanceGreaterThan => rowGap + colGap > rawDistance,
+                        RuleType.DistanceAtLeast => rowGap + colGap >= boundedDistance,
                         _ => true,
                     };
                     if (ok) return true;
@@ -3923,7 +3926,7 @@ namespace ClassSeating.Services
                     if (Math.Abs(ha - hb) <= minGap + 1e-9) continue;
                     int cmp = ha.CompareTo(hb);
                     if (type == RuleType.HeightSort
-                        && rule.GetParamString(SeatingRule.ParamKeys.Direction, "升序") == "降序")
+                        && rule.ChoiceParamIs(SeatingRule.ParamKeys.Direction, "降序"))
                         cmp = -cmp;
                     if (cmp != 0) return cmp;
                 }

@@ -270,6 +270,24 @@ namespace ClassSeating.Models
             return fallback;
         }
 
+        /// <summary>
+        /// 读取枚举/选项类参数：与 RuleInput.ValidateParams 一样按去空白后的文本参与判定与展示，
+        /// 避免“ 降序 ”这类通过校验的值在比较时被当成默认选项。
+        /// </summary>
+        public string GetChoiceParam(string key, string fallback)
+        {
+            string v = GetParamString(key, null);
+            if (string.IsNullOrWhiteSpace(v)) return fallback;
+            return v.Trim();
+        }
+
+        public bool ChoiceParamIs(string key, string choice)
+        {
+            string v = GetParamString(key, null);
+            return !string.IsNullOrWhiteSpace(v)
+                && string.Equals(v.Trim(), choice, StringComparison.OrdinalIgnoreCase);
+        }
+
         public int GetParamInt(string key, int fallback)
         {
             string v = GetParamString(key, null);
@@ -1051,7 +1069,7 @@ namespace ClassSeating.Models
                 RuleType.MustBeFrontRow => "前" + n + "排",
                 RuleType.MustBeBackRow => "后" + n + "排",
                 RuleType.VisionPriority => "按视力从差到好、由前排向后排安排",
-                RuleType.HeightSort => GetParamString(SeatingRule.ParamKeys.Direction, "升序") == "降序"
+                RuleType.HeightSort => ChoiceParamIs(ParamKeys.Direction, "降序")
                                         ? "按身高从高到矮、由前排向后排安排"
                                         : "按身高从矮到高、由前排向后排安排",
                 RuleType.GenderMix => "同桌异性搭配比例 ≥ " + (int)(GetParamDouble(ParamKeys.Ratio, 0.5) * 100) + "%",
@@ -1062,8 +1080,8 @@ namespace ClassSeating.Models
                 RuleType.GroupLeaderRequired => "每个实际有成员的小组至少有 " + n + " 名班干部",
                 RuleType.GradeStratification => "分" + GetParamInt(ParamKeys.Tiers, 3) + "个成绩层均匀分布",
                 RuleType.SameSeatAsPrev or RuleType.SameRowAsPrev or RuleType.SameColumnAsPrev or RuleType.SameAreaAsPrev or RuleType.SameDeskmateAsPrev => "对比前" + HistoryCompareCount + "次（" + (HistoryCompareAll ? "全部" : "任一") + "）",
-                RuleType.SameEdgeAsPrev => "对比前" + HistoryCompareCount + "次（" + (HistoryCompareAll ? "全部" : "任一") + "） · " + GetParamString(ParamKeys.Edges, "左右边"),
-                RuleType.SameCornerAsPrev => "对比前" + HistoryCompareCount + "次（" + (HistoryCompareAll ? "全部" : "任一") + "） · " + GetParamString(ParamKeys.Corners, "四角"),
+                RuleType.SameEdgeAsPrev => "对比前" + HistoryCompareCount + "次（" + (HistoryCompareAll ? "全部" : "任一") + "） · " + GetChoiceParam(ParamKeys.Edges, "左右边"),
+                RuleType.SameCornerAsPrev => "对比前" + HistoryCompareCount + "次（" + (HistoryCompareAll ? "全部" : "任一") + "） · " + GetChoiceParam(ParamKeys.Corners, "四角"),
                 RuleType.MultiSameDesk => "全部坐在同一张桌子（每桌 " + n + " 人以内）",
                 RuleType.MultiTogether => "两两距离 ≤ " + GetParamInt(ParamKeys.Distance, 3) + " 格",
                 RuleType.MultiApart => "两两距离 ≥ " + GetParamInt(ParamKeys.Distance, 2) + " 格",
@@ -1078,7 +1096,7 @@ namespace ClassSeating.Models
                 RuleType.RowCompensation => "最近 " + HistoryCompareCount + " 轮中，每轮坐后" + n + "排的学生本轮均应比该轮前移",
                 RuleType.AvoidOcclusion => "前排比后排高出 ≤ "
                                         + GetParamInt(ParamKeys.MaxHeightGap, 15) + " cm（向后检查 " + n + " 排，"
-                                        + GetParamString(ParamKeys.OcclusionMode, "仅正后方") + "）",
+                                        + GetChoiceParam(ParamKeys.OcclusionMode, "仅正后方") + "）",
                 RuleType.MustInSeatRange => GetSeatRangeDesc(),
                 RuleType.CompositeAnd => "包含 " + ChildRuleIds.Count + " 条子规则，全部满足",
                 RuleType.CompositeOr => "包含 " + ChildRuleIds.Count + " 条子规则，至少 1 条满足",
