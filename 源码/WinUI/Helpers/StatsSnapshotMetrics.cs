@@ -88,6 +88,87 @@ namespace ClassSeating.WinUI.Helpers
             return gapCount == 0 ? double.NaN : gapSum / gapCount;
         }
 
+        /// <summary>
+        /// 一次计算全部快照的趋势序列（与逐份调用 Compute 的取值和顺序完全一致），
+        /// 供统计页趋势图与复制指标复用，减少重复方法调用与锚点判定。
+        /// </summary>
+        public static double[] ComputeSeries(IList<SeatingSnapshot> snapshots,
+            string subjectId, string anchorId, SnapshotMetricKind metric)
+        {
+            if (snapshots == null) return [];
+            double[] results = new double[snapshots.Count];
+            bool rowOrColumn = metric == SnapshotMetricKind.RowNo || metric == SnapshotMetricKind.ColumnNo;
+            bool hasSubject = !string.IsNullOrEmpty(subjectId);
+            bool anchorMissing = !rowOrColumn && string.IsNullOrEmpty(anchorId);
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                SeatingSnapshot snap = snapshots[i];
+                if (snap == null)
+                {
+                    results[i] = double.NaN;
+                    continue;
+                }
+                if (rowOrColumn)
+                {
+                    if (hasSubject)
+                    {
+                        StudentSeatPair pair = snap.GetStudentSeat(subjectId);
+                        if (!IsActiveAssignment(snap, pair))
+                        {
+                            results[i] = double.NaN;
+                            continue;
+                        }
+                        results[i] = metric == SnapshotMetricKind.RowNo ? pair.Row + 1 : pair.Column + 1;
+                        continue;
+                    }
+                    double sum = 0;
+                    int count = 0;
+                    if (snap.Assignments != null)
+                    {
+                        foreach (StudentSeatPair pair in snap.Assignments)
+                        {
+                            if (!IsActiveAssignment(snap, pair)) continue;
+                            sum += metric == SnapshotMetricKind.RowNo ? pair.Row + 1 : pair.Column + 1;
+                            count++;
+                        }
+                    }
+                    results[i] = count == 0 ? double.NaN : sum / count;
+                    continue;
+                }
+
+                if (anchorMissing)
+                {
+                    results[i] = double.NaN;
+                    continue;
+                }
+                StudentSeatPair anchor = snap.GetStudentSeat(anchorId);
+                if (!IsActiveAssignment(snap, anchor))
+                {
+                    results[i] = double.NaN;
+                    continue;
+                }
+                if (hasSubject)
+                {
+                    StudentSeatPair pair = snap.GetStudentSeat(subjectId);
+                    results[i] = IsActiveAssignment(snap, pair) ? Gap(pair, anchor, metric) : double.NaN;
+                    continue;
+                }
+                double gapSum = 0;
+                int gapCount = 0;
+                if (snap.Assignments != null)
+                {
+                    foreach (StudentSeatPair pair in snap.Assignments)
+                    {
+                        if (!IsActiveAssignment(snap, pair) || pair.StudentId == anchorId) continue;
+                        gapSum += Gap(pair, anchor, metric);
+                        gapCount++;
+                    }
+                }
+                results[i] = gapCount == 0 ? double.NaN : gapSum / gapCount;
+            }
+            return results;
+        }
+
         public static double Gap(StudentSeatPair pair, StudentSeatPair anchor, SnapshotMetricKind metric)
         {
             if (pair == null || anchor == null) return double.NaN;
@@ -99,6 +180,117 @@ namespace ClassSeating.WinUI.Helpers
                 SnapshotMetricKind.RowGapTo => rowGap,
                 _ => columnGap,
             };
+        }
+
+        /// <summary>跨快照指标“全班平均”表格的单个学生汇总（字段含义与统计页逐学生表格一致）。</summary>
+        public sealed class StudentMetricSummary
+        {
+            public Student Student { get; set; }
+            public int Samples { get; set; }
+            public double Mean { get; set; }
+            public double Median { get; set; }
+            public double Min { get; set; }
+            public double Max { get; set; }
+            public double Change { get; set; }
+        }
+
+        /// <summary>
+        /// 一次遍历快照构建全班平均表格（替代逐学生×逐快照重复查参照同学与停用判定）。
+        /// 统计口径、取值顺序与逐项调用 Compute 完全一致：逐学生按快照顺序收集有效值，
+        /// 平均值按同一顺序累加，中位数使用同一排序规则，参照同学仅在 needsAnchor 时排除。
+        /// </summary>
+        public static List<StudentMetricSummary> BuildStudentSummaries(
+            IList<SeatingSnapshot> snapshots, IList<Student> students, string anchorId,
+            SnapshotMetricKind metric, bool needsAnchor)
+        {
+            List<StudentMetricSummary> rows = [];
+            if (snapshots == null || students == null || snapshots.Count == 0) return rows;
+
+            bool distanceMetric = metric == SnapshotMetricKind.DistanceTo
+                || metric == SnapshotMetricKind.RowGapTo
+                || metric == SnapshotMetricKind.ColumnGapTo;
+            StudentSeatPair[] anchorPairs = null;
+            bool[] anchorValid = null;
+            bool anchorMissing = distanceMetric && string.IsNullOrEmpty(anchorId);
+            if (distanceMetric)
+            {
+                anchorPairs = new StudentSeatPair[snapshots.Count];
+                anchorValid = new bool[snapshots.Count];
+                if (!anchorMissing)
+                {
+                    for (int i = 0; i < snapshots.Count; i++)
+                    {
+                        SeatingSnapshot snap = snapshots[i];
+                        if (snap == null) continue;
+                        StudentSeatPair anchor = snap.GetStudentSeat(anchorId);
+                        anchorPairs[i] = anchor;
+                        anchorValid[i] = IsActiveAssignment(snap, anchor);
+                    }
+                }
+            }
+
+            List<double> values = new(Math.Max(1, snapshots.Count));
+            for (int si = 0; si < students.Count; si++)
+            {
+                Student s = students[si];
+                if (s == null) continue;
+                if (needsAnchor && s.Id == anchorId) continue;
+
+                values.Clear();
+                double sum = 0;
+                double min = 0, max = 0, first = 0, last = 0;
+                int count = 0;
+                for (int i = 0; i < snapshots.Count; i++)
+                {
+                    SeatingSnapshot snap = snapshots[i];
+                    if (snap == null) continue;
+                    StudentSeatPair pair = snap.GetStudentSeat(s.Id);
+                    if (!IsActiveAssignment(snap, pair)) continue;
+
+                    double value;
+                    if (distanceMetric)
+                    {
+                        if (anchorMissing || !anchorValid[i]) continue;
+                        value = Gap(pair, anchorPairs[i], metric);
+                    }
+                    else
+                    {
+                        value = metric == SnapshotMetricKind.RowNo ? pair.Row + 1 : pair.Column + 1;
+                    }
+
+                    values.Add(value);
+                    sum += value;
+                    if (count == 0)
+                    {
+                        first = value;
+                        min = value;
+                        max = value;
+                    }
+                    else
+                    {
+                        if (value < min) min = value;
+                        if (value > max) max = value;
+                    }
+                    last = value;
+                    count++;
+                }
+                if (count == 0) continue;
+
+                values.Sort();
+                int mid = count / 2;
+                double median = count % 2 == 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2.0;
+                rows.Add(new StudentMetricSummary
+                {
+                    Student = s,
+                    Samples = count,
+                    Mean = sum / count,
+                    Median = median,
+                    Min = min,
+                    Max = max,
+                    Change = count >= 2 ? last - first : 0
+                });
+            }
+            return rows;
         }
 
         public static double Mean(IReadOnlyList<double> values)

@@ -38,17 +38,6 @@ namespace ClassSeating.WinUI.Pages
             public double Value;
         }
 
-        private sealed class MetricRow
-        {
-            public Student Student;
-            public int Samples;
-            public double Mean;
-            public double Median;
-            public double Min;
-            public double Max;
-            public double Change;
-        }
-
         private readonly List<SeatingSnapshot> _metricSnapshots = [];
         private readonly List<MetricSample> _metricSamples = [];
         private readonly List<string> _metricSubjectIds = [];
@@ -825,10 +814,14 @@ namespace ClassSeating.WinUI.Pages
                 : "";
             prefix = "指标：" + CurrentMetricName + anchorName + " · 对象：" + subjectName;
 
-            foreach (SeatingSnapshot snap in _metricSnapshots)
+            double[] metricValues = StatsSnapshotMetrics.ComputeSeries(_metricSnapshots, subjectId, anchorId, metric);
+            for (int i = 0; i < _metricSnapshots.Count; i++)
             {
-                double value = StatsSnapshotMetrics.Compute(snap, subjectId, anchorId, metric);
-                _metricSamples.Add(new MetricSample { Snapshot = snap, Value = value });
+                _metricSamples.Add(new MetricSample
+                {
+                    Snapshot = _metricSnapshots[i],
+                    Value = i < metricValues.Length ? metricValues[i] : double.NaN
+                });
             }
 
             List<double> valid = [];
@@ -921,31 +914,8 @@ namespace ClassSeating.WinUI.Pages
 
             // 全班平均：逐个学生计算各自的平均/中位数，按平均值从高到低排列。
             List<Student> students = _state.Class?.Students ?? [];
-            List<MetricRow> rows = [];
-            foreach (Student s in students)
-            {
-                if (s == null) continue;
-                if (needsAnchor && s.Id == anchorId) continue;
-                List<double> values = MetricValuesFor(s.Id, anchorId, metric);
-                if (values.Count == 0) continue;
-                double min = values[0], max = values[0];
-                foreach (double v in values)
-                {
-                    if (v < min) min = v;
-                    if (v > max) max = v;
-                }
-                double change = values.Count >= 2 ? values[values.Count - 1] - values[0] : 0;
-                rows.Add(new MetricRow
-                {
-                    Student = s,
-                    Samples = values.Count,
-                    Mean = StatsSnapshotMetrics.Mean(values),
-                    Median = StatsSnapshotMetrics.Median(values),
-                    Min = min,
-                    Max = max,
-                    Change = change
-                });
-            }
+            List<StatsSnapshotMetrics.StudentMetricSummary> rows =
+                StatsSnapshotMetrics.BuildStudentSummaries(_metricSnapshots, students, anchorId, metric, needsAnchor);
 
             if (rows.Count == 0)
             {
@@ -955,7 +925,7 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
 
-            rows.Sort((MetricRow a, MetricRow b) =>
+            rows.Sort((StatsSnapshotMetrics.StudentMetricSummary a, StatsSnapshotMetrics.StudentMetricSummary b) =>
             {
                 int cmp = b.Mean.CompareTo(a.Mean);
                 if (cmp != 0) return cmp;
@@ -968,7 +938,7 @@ namespace ClassSeating.WinUI.Pages
             AddPlaceholder(MetricTableHost, tableHeader);
             _report.AppendLine(tableHeader);
             int shown = 0;
-            foreach (MetricRow row in rows)
+            foreach (StatsSnapshotMetrics.StudentMetricSummary row in rows)
             {
                 string text = row.Student.Name + "：样本 " + row.Samples + "/" + _metricSnapshots.Count
                     + " · 平均 " + StatsDisplayFormatter.MetricTwoDecimals(row.Mean)
@@ -985,17 +955,6 @@ namespace ClassSeating.WinUI.Pages
                 AddPlaceholder(MetricTableHost, more);
                 _report.AppendLine(more);
             }
-        }
-
-        private List<double> MetricValuesFor(string studentId, string anchorId, SnapshotMetricKind metric)
-        {
-            List<double> values = [];
-            foreach (SeatingSnapshot snap in _metricSnapshots)
-            {
-                double value = StatsSnapshotMetrics.Compute(snap, studentId, anchorId, metric);
-                if (!double.IsNaN(value)) values.Add(value);
-            }
-            return values;
         }
 
         private void ShowChartPlaceholder(string text)

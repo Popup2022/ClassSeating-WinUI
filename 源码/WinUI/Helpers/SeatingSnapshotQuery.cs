@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Text.RegularExpressions;
 using ClassSeating.Models;
 
@@ -85,6 +86,45 @@ namespace ClassSeating.WinUI.Helpers
                 return a.CompareTo(b);
             });
             return result;
+        }
+
+        /// <summary>
+        /// 快照列表重建签名：仅当显示顺序或可见条目内容、当前快照标记、可编辑状态发生变化时才需要重建列表；
+        /// 座位交换等只改当前布局的操作不重建快照列表，避免多快照时列表闪烁、滚动位置跳动。
+        /// </summary>
+        public static string ListSignature(IList<SeatingSnapshot> snapshots,
+            IList<int> displayIndices, int currentIndex, bool canEdit)
+        {
+            StringBuilder sb = new();
+            sb.Append(canEdit ? '1' : '0').Append('|').Append(currentIndex).Append('|');
+            if (snapshots == null || displayIndices == null) return sb.ToString();
+            foreach (int index in displayIndices)
+            {
+                sb.Append(index).Append('\u001f');
+                if (index < 0 || index >= snapshots.Count)
+                {
+                    sb.Append("invalid\u001e");
+                    continue;
+                }
+                SeatingSnapshot snap = snapshots[index];
+                if (snap == null)
+                {
+                    sb.Append("null\u001e");
+                    continue;
+                }
+                sb.Append(snap.Id ?? "").Append('\u001f')
+                    .Append(snap.Name ?? "").Append('\u001f')
+                    .Append((int)snap.Type).Append('\u001f')
+                    .Append(snap.CreateTime.Ticks).Append('\u001f')
+                    .Append(snap.Assignments == null ? -1 : snap.Assignments.Count).Append('\u001f')
+                    .Append(snap.HardSatisfied).Append('\u001f')
+                    .Append(snap.HardTotal).Append('\u001f')
+                    .Append(snap.SoftSatisfied).Append('\u001f')
+                    .Append(snap.SoftTotal).Append('\u001f')
+                    .Append(snap.TotalScore).Append('\u001f')
+                    .Append(snap.Description ?? "").Append('\u001e');
+            }
+            return sb.ToString();
         }
 
         public static bool HasStats(SeatingSnapshot snap)

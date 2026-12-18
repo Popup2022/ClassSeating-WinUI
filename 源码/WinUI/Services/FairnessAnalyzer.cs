@@ -65,13 +65,7 @@ namespace ClassSeating.WinUI.Services
             List<StudentFairness> result = [];
             if (room == null || students == null) return result;
 
-            List<SeatingSnapshot> snapshots = [];
-            if (history != null)
-            {
-                foreach (SeatingSnapshot snap in history)
-                    if (snap != null) snapshots.Add(snap);
-            }
-
+            List<SnapshotFairnessView> views = BuildSnapshotViews(room, history);
             Dictionary<string, Seat> currentSeats = BuildCurrentSeatMap(room);
             foreach (Student student in students)
             {
@@ -86,43 +80,128 @@ namespace ClassSeating.WinUI.Services
                 // 当前同桌组与快照无关，按学生预计算一次；大班级/多快照下避免每份快照都扫描分组并分配集合。
                 HashSet<string> currentMates = current != null ? GetCurrentDeskmates(room, current) : null;
                 int rowSum = 0;
-                foreach (SeatingSnapshot snap in snapshots)
+
+                // 与旧 Streak 的两个独立快照遍历合并到主循环：只统计从最新快照起连续保持在前/后排带内的轮数。
+                int frontStreak = 0;
+                int backStreak = 0;
+                bool frontStreakActive = false;
+                bool backStreakActive = false;
+                if (current != null)
                 {
+                    if (current.Row < FrontRowCount(room.Rows))
+                    {
+                        frontStreakActive = true;
+                        frontStreak = 1;
+                    }
+                    if (current.Row >= BackRowStart(room.Rows))
+                    {
+                        backStreakActive = true;
+                        backStreak = 1;
+                    }
+                }
+
+                foreach (SnapshotFairnessView view in views)
+                {
+                    SeatingSnapshot snap = view.Snapshot;
                     StudentSeatPair pair = snap.GetStudentSeat(student.Id);
-                    if (pair == null) continue;
-                    if (snap.IsSeatInactive(pair.Row, pair.Column, room.Columns)) continue;
+                    if (pair == null)
+                    {
+                        frontStreakActive = false;
+                        backStreakActive = false;
+                        continue;
+                    }
+                    if (snap.IsSeatInactive(pair.Row, pair.Column, room.Columns))
+                    {
+                        frontStreakActive = false;
+                        backStreakActive = false;
+                        continue;
+                    }
 
                     fairness.Samples++;
                     rowSum += pair.Row + 1;
 
-                    int rows = snap.Rows > 0 ? snap.Rows : room.Rows;
-                    int snapFront = FrontRowCount(rows);
-                    int snapBackStart = BackRowStart(rows);
-                    if (pair.Row < snapFront) fairness.FrontCount++;
-                    if (pair.Row >= snapBackStart) fairness.BackCount++;
+                    if (pair.Row < view.FrontRowCount) fairness.FrontCount++;
+                    if (pair.Row >= view.BackRowStart) fairness.BackCount++;
 
                     if (current != null && current.Row == pair.Row && current.Column == pair.Column)
                         fairness.SeatRepeatCount++;
 
                     if (currentMates != null && currentMates.Count > 0
-                        && SameDeskmate(room, snap, student.Id, currentMates))
+                        && SameDeskmate(room, view, pair, currentMates))
                         fairness.DeskmateRepeatCount++;
+
+                    if (frontStreakActive)
+                    {
+                        if (pair.Row < view.FrontRowCount) frontStreak++;
+                        else frontStreakActive = false;
+                    }
+                    if (backStreakActive)
+                    {
+                        if (pair.Row >= view.BackRowStart) backStreak++;
+                        else backStreakActive = false;
+                    }
                 }
 
                 fairness.AvgRow = fairness.Samples > 0
                     ? (double)rowSum / fairness.Samples
                     : (current != null ? current.Row + 1 : 0);
-
-                if (current != null)
-                {
-                    fairness.ConsecutiveFront = Streak(snapshots, room, student.Id, current.Row, true);
-                    fairness.ConsecutiveBack = Streak(snapshots, room, student.Id, current.Row, false);
-                }
+                fairness.ConsecutiveFront = frontStreak;
+                fairness.ConsecutiveBack = backStreak;
 
                 result.Add(fairness);
             }
 
             return result;
+        }
+
+        /// <summary>每份快照只解析一次排带边界与同桌分组列索引，供全班学生复用，避免逐学生逐快照扫描分组。</summary>
+        private sealed class SnapshotFairnessView
+        {
+            public SeatingSnapshot Snapshot;
+            public int FrontRowCount;
+            public int BackRowStart;
+            public Dictionary<int, List<int>> GroupByColumn;
+            public int GroupColumns;
+        }
+
+        private static List<SnapshotFairnessView> BuildSnapshotViews(Classroom room,
+            List<SeatingSnapshot> history)
+        {
+            List<SnapshotFairnessView> views = [];
+            if (room == null || history == null) return views;
+            foreach (SeatingSnapshot snap in history)
+            {
+                if (snap == null) continue;
+                int rows = snap.Rows > 0 ? snap.Rows : room.Rows;
+                SnapshotFairnessView view = new()
+                {
+                    Snapshot = snap,
+                    FrontRowCount = FrontRowCount(rows),
+                    BackRowStart = BackRowStart(rows),
+                    GroupColumns = snap.Columns > 0 ? snap.Columns : room.Columns
+                };
+                bool hasRecordedLayout = snap.Rows > 0 && snap.Columns > 0;
+                bool hasDeskmates = hasRecordedLayout ? snap.HasDeskmates : room.HasDeskmates;
+                if (hasDeskmates)
+                {
+                    List<List<int>> groups = snap.DeskmateGroups ?? room.DeskmateGroups;
+                    if (groups != null)
+                    {
+                        Dictionary<int, List<int>> byColumn = [];
+                        foreach (List<int> candidate in groups)
+                        {
+                            if (candidate == null) continue;
+                            foreach (int col in candidate)
+                            {
+                                if (!byColumn.ContainsKey(col)) byColumn[col] = candidate;
+                            }
+                        }
+                        view.GroupByColumn = byColumn;
+                    }
+                }
+                views.Add(view);
+            }
+            return views;
         }
 
         public static SnapshotDiff Diff(Classroom room, List<Student> students, SeatingSnapshot prev)
@@ -250,44 +329,28 @@ namespace ClassSeating.WinUI.Services
             return studentId == null ? "\0" : "v" + studentId;
         }
 
-        private static int Streak(List<SeatingSnapshot> snapshots, Classroom room,
-            string studentId, int currentRow, bool front)
+        private static bool SameDeskmate(Classroom room, SnapshotFairnessView view,
+            StudentSeatPair before, HashSet<string> currentMates)
         {
-            int frontRows = FrontRowCount(room.Rows);
-            int backStart = BackRowStart(room.Rows);
-            bool inBand = front ? currentRow < frontRows : currentRow >= backStart;
-            if (!inBand) return 0;
-
-            int streak = 1;
-            foreach (SeatingSnapshot snap in snapshots)
-            {
-                StudentSeatPair pair = snap.GetStudentSeat(studentId);
-                if (pair == null) break;
-                if (snap.IsSeatInactive(pair.Row, pair.Column, room.Columns)) break;
-                int rows = snap.Rows > 0 ? snap.Rows : room.Rows;
-                int snapFront = FrontRowCount(rows);
-                int snapBackStart = BackRowStart(rows);
-                bool sameBand = front ? pair.Row < snapFront : pair.Row >= snapBackStart;
-                if (!sameBand) break;
-                streak++;
-            }
-            return streak;
-        }
-
-        private static bool SameDeskmate(Classroom room, SeatingSnapshot snap, string studentId,
-            HashSet<string> currentMates)
-        {
-            if (room == null || snap == null || currentMates == null || currentMates.Count == 0)
+            if (room == null || view == null || view.Snapshot == null
+                || before == null || currentMates == null || currentMates.Count == 0)
                 return false;
-            StudentSeatPair before = snap.GetStudentSeat(studentId);
-            if (before == null) return false;
+            if (view.GroupByColumn == null
+                || !view.GroupByColumn.TryGetValue(before.Column, out List<int> group)
+                || group == null || group.Count < 2)
+                return false;
 
-            HashSet<string> prevMates = GetSnapshotDeskmates(room, snap, before);
-            if (prevMates.Count == 0) return false;
-
-            foreach (string mateId in currentMates)
+            SeatingSnapshot snap = view.Snapshot;
+            int columns = view.GroupColumns;
+            foreach (int col in group)
             {
-                if (prevMates.Contains(mateId)) return true;
+                if (col == before.Column) continue;
+                if (col < 0 || col >= columns) continue;
+                if (snap.IsSeatInactive(before.Row, col, room.Columns)) continue;
+                StudentSeatPair mate = snap.FindStudentSeatAt(before.Row, col);
+                if (mate != null && !string.IsNullOrEmpty(mate.StudentId)
+                    && currentMates.Contains(mate.StudentId))
+                    return true;
             }
             return false;
         }

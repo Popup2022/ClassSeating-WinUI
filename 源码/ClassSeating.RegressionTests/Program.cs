@@ -28,6 +28,8 @@ internal static class Program
             return SeatingLargeClassDiagnostics.Run(args.Length > 1 ? args[1] : null);
         if (args.Length > 0 && string.Equals(args[0], "--profile-rule-scale", StringComparison.OrdinalIgnoreCase))
             return RuleScaleProfile.Run(args.Length > 1 ? args[1] : null);
+        if (args.Length > 0 && string.Equals(args[0], "--profile-stats-scale", StringComparison.OrdinalIgnoreCase))
+            return StatsScaleProfile.Run(args.Length > 1 ? args[1] : null);
         if (args.Length > 0 && string.Equals(args[0], "--benchmark-60x60", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunFull60Cli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-sort-60x60", StringComparison.OrdinalIgnoreCase))
@@ -302,6 +304,9 @@ internal static class Program
             Test("设置恢复默认值复位数据卡开关并保留用户路径", SettingsResetDataCardPreservesUserPaths),
             Test("报告导出策略与统计口径及耗时格式一致", ReportExportPolicyMatchesStatsLabels),
             Test("统计座位分布单次扫描边界对账", StatsSeatBreakdownBoundariesReconcile),
+            Test("公平性累计批量口径与逐项参考一致", FairnessBatchMatchesReference),
+            Test("跨快照指标序列与批量汇总口径一致", CrossSnapshotBatchMatchesReference),
+            Test("快照列表签名仅随可见内容变化", SnapshotListSignatureTracksVisibleItems),
             Test("结果详情规则顺序与报告导出一致", StatsRuleOrderAndReportExportConsistency),
             Test("历史快照跳过未入座与跨快照缺失单点多点对账", StatsHistoryAndCrossSnapshotBoundaries),
             Test("求解器空座两遍扫描与活动座位缓存生命周期", SolverEmptySeatScanAndActiveSeatCache),
@@ -14346,6 +14351,385 @@ internal static class Program
             "纯文本报告与 HTML/对话框的字段缺失或历史口径不一致");
         Assert(reportHtml.Contains("<h1>排座报告 · 未命名班级</h1>"),
             "空班级名称报告应回退为“未命名班级”");
+    }
+
+    private static void FairnessBatchMatchesReference()
+    {
+        var room = new Classroom(4, 6)
+        {
+            HasDeskmates = true,
+            StudentsPerDesk = 3,
+            DeskmateGroups = [[0, 1], [2, 3, 4], [5]]
+        };
+        var a = Student("a", "甲"); var b = Student("b", "乙");
+        var c = Student("c", "丙"); var d = Student("d", "丁");
+        var e = Student("e", "戊"); var f = Student("f", "己");
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[1, 2].Student = c;
+        room.Seats[3, 5].Student = d;
+        room.Seats[2, 2].Student = a; // 重复入座：当前座位映射取行优先第一处
+        room.Seats[3, 0].IsActive = false;
+        room.Seats[3, 0].Student = f; // 停在用座位上的当前学生：不参与当前同桌/连续统计
+        var roster = new List<Student> { a, b, c, d, e, f, null };
+
+        List<List<int>> Groups3() => [new List<int> { 0, 1 }, new List<int> { 2, 3, 4 }, new List<int> { 5 }];
+
+        SeatingSnapshot MakeSnapshot(string name, int rows, int cols, bool hasDeskmates,
+            List<List<int>> groups, int day, params StudentSeatPair[] pairs)
+        {
+            SeatingSnapshot snap = new()
+            {
+                Name = name,
+                Rows = rows,
+                Columns = cols,
+                HasDeskmates = hasDeskmates,
+                DeskmateGroups = groups,
+                CreateTime = new DateTime(2026, 12, day)
+            };
+            foreach (StudentSeatPair pair in pairs)
+                if (pair != null) snap.Assignments.Add(pair);
+            return snap;
+        }
+
+        SeatingSnapshot snap0 = MakeSnapshot("同布局", 4, 6, true, Groups3(), 10,
+            Pair("a", 0, 5), Pair("b", 0, 4), Pair("c", 1, 2), Pair("d", 3, 0), Pair("e", 2, 1),
+            Pair("a", 3, 3));
+        snap0.InactiveSeats = [3 * 6 + 1];
+        snap0.Assignments.Add(Pair("b", 3, 1)); // 第一条 b 有效；追加一条停在用座位记录
+        SeatingSnapshot snap1 = MakeSnapshot("旧记录回退", 0, 0, false, null, 9,
+            Pair("a", 2, 1), Pair("b", 2, 2), Pair("c", 2, 3), Pair("d", 0, 0), Pair("e", 0, 1));
+        SeatingSnapshot snap2 = MakeSnapshot("无同桌布局", 4, 6, false, null, 8,
+            Pair("a", 3, 1), Pair("b", 0, 2), Pair("c", 0, 1), Pair("d", 1, 5), Pair("f", 2, 0));
+        SeatingSnapshot snap3 = MakeSnapshot("不同行列", 3, 5, true, [[0, 1], [2, 3], [4]], 7,
+            Pair("a", 0, 1), Pair("b", 0, 2), Pair("c", 2, 4), Pair("d", 1, 0), Pair("e", 1, 1));
+        snap3.InactiveSeats = [1 * 5 + 1];
+        SeatingSnapshot snap4 = MakeSnapshot("空快照", 4, 6, true, null, 6);
+        SeatingSnapshot snap5 = MakeSnapshot("首条停用", 4, 6, true, Groups3(), 5,
+            Pair("a", 1, 2), Pair("c", 1, 3), Pair("d", 1, 4));
+        snap5.InactiveSeats = [1 * 6 + 2];
+        snap5.Assignments.Add(Pair("a", 0, 0));
+        var history = new List<SeatingSnapshot> { snap0, null, snap1, snap2, snap3, snap4, snap5 };
+
+        // 参考实现：逐项复刻优化前的逐学生/逐快照统计、GetSnapshotDeskmates 集合构造与 Streak 两次遍历。
+        Dictionary<string, Seat> currentSeats = new(StringComparer.Ordinal);
+        for (int r = 0; r < room.Rows; r++)
+            for (int col = 0; col < room.Columns; col++)
+            {
+                Seat seat = room.Seats[r, col];
+                if (seat == null || !seat.IsActive || seat.Student == null) continue;
+                if (!currentSeats.ContainsKey(seat.Student.Id)) currentSeats[seat.Student.Id] = seat;
+            }
+        List<StudentFairness> expected = [];
+        var snapshots = history.Where(x => x != null).ToList();
+        foreach (Student student in roster)
+        {
+            if (student == null) continue;
+            StudentFairness fairness = new() { StudentId = student.Id, Name = student.Name };
+            Seat current = currentSeats.TryGetValue(student.Id, out Seat found) ? found : null;
+            HashSet<string> currentMates = current != null ? RefCurrentDeskmates(room, current) : null;
+            int rowSum = 0;
+            foreach (SeatingSnapshot snap in snapshots)
+            {
+                StudentSeatPair pair = snap.GetStudentSeat(student.Id);
+                if (pair == null) continue;
+                if (snap.IsSeatInactive(pair.Row, pair.Column, room.Columns)) continue;
+                fairness.Samples++;
+                rowSum += pair.Row + 1;
+                int rows = snap.Rows > 0 ? snap.Rows : room.Rows;
+                int snapFront = FairnessAnalyzer.FrontRowCount(rows);
+                int snapBackStart = FairnessAnalyzer.BackRowStart(rows);
+                if (pair.Row < snapFront) fairness.FrontCount++;
+                if (pair.Row >= snapBackStart) fairness.BackCount++;
+                if (current != null && current.Row == pair.Row && current.Column == pair.Column)
+                    fairness.SeatRepeatCount++;
+                if (currentMates != null && currentMates.Count > 0
+                    && RefSameDeskmate(room, snap, student.Id, currentMates))
+                    fairness.DeskmateRepeatCount++;
+            }
+            fairness.AvgRow = fairness.Samples > 0 ? (double)rowSum / fairness.Samples
+                : (current != null ? current.Row + 1 : 0);
+            if (current != null)
+            {
+                fairness.ConsecutiveFront = RefStreak(snapshots, room, student.Id, current.Row, true);
+                fairness.ConsecutiveBack = RefStreak(snapshots, room, student.Id, current.Row, false);
+            }
+            expected.Add(fairness);
+        }
+
+        List<StudentFairness> actual = FairnessAnalyzer.Analyze(room, roster, history);
+        Assert(actual.Count == expected.Count, "公平统计输出人数应与名单一致");
+        for (int i = 0; i < actual.Count; i++)
+        {
+            StudentFairness x = actual[i];
+            StudentFairness y = expected[i];
+            Assert(x.StudentId == y.StudentId && x.Name == y.Name
+                && x.Samples == y.Samples && x.FrontCount == y.FrontCount && x.BackCount == y.BackCount
+                && BitConverter.DoubleToInt64Bits(x.AvgRow) == BitConverter.DoubleToInt64Bits(y.AvgRow)
+                && x.SeatRepeatCount == y.SeatRepeatCount
+                && x.DeskmateRepeatCount == y.DeskmateRepeatCount
+                && x.ConsecutiveFront == y.ConsecutiveFront && x.ConsecutiveBack == y.ConsecutiveBack,
+                "公平统计批量结果与参考口径不一致：" + x.StudentId);
+        }
+        FairnessAnalyzer.SortForDisplay(actual);
+        FairnessAnalyzer.SortForDisplay(expected);
+        Assert(string.Join(",", actual.Select(x => x.StudentId))
+            == string.Join(",", expected.Select(x => x.StudentId)),
+            "公平统计排序结果应与参考口径一致");
+    }
+
+    private static HashSet<string> RefCurrentDeskmates(Classroom room, Seat seat)
+    {
+        HashSet<string> ids = [];
+        if (room == null || seat == null || !seat.IsActive) return ids;
+        List<int> group = room.GetDeskmateGroup(seat.Column);
+        if (group.Count < 2) return ids;
+        foreach (int col in group)
+        {
+            if (col == seat.Column || col < 0 || col >= room.Columns) continue;
+            if (seat.Row < 0 || seat.Row >= room.Rows) continue;
+            Seat mate = room.Seats[seat.Row, col];
+            if (mate != null && mate.IsActive && mate.Student != null) ids.Add(mate.Student.Id);
+        }
+        return ids;
+    }
+
+    private static HashSet<string> RefSnapshotDeskmates(Classroom room, SeatingSnapshot snap, StudentSeatPair pair)
+    {
+        HashSet<string> ids = [];
+        if (room == null || snap == null || pair == null) return ids;
+        bool hasRecordedLayout = snap.Rows > 0 && snap.Columns > 0;
+        if (hasRecordedLayout && !snap.HasDeskmates) return ids;
+        if (!hasRecordedLayout && !room.HasDeskmates) return ids;
+        if (snap.IsSeatInactive(pair.Row, pair.Column, room.Columns)) return ids;
+        List<List<int>> groups = snap.DeskmateGroups ?? room.DeskmateGroups;
+        List<int> group = [];
+        if (groups != null)
+        {
+            foreach (List<int> candidate in groups)
+                if (candidate != null && candidate.Contains(pair.Column)) { group = candidate; break; }
+        }
+        if (group.Count < 2) return ids;
+        int columns = snap.Columns > 0 ? snap.Columns : room.Columns;
+        foreach (int col in group)
+        {
+            if (col == pair.Column || col < 0 || col >= columns) continue;
+            if (snap.IsSeatInactive(pair.Row, col, room.Columns)) continue;
+            StudentSeatPair mate = snap.FindStudentSeatAt(pair.Row, col);
+            if (mate != null && !string.IsNullOrEmpty(mate.StudentId)) ids.Add(mate.StudentId);
+        }
+        return ids;
+    }
+
+    private static bool RefSameDeskmate(Classroom room, SeatingSnapshot snap, string studentId,
+        HashSet<string> currentMates)
+    {
+        if (room == null || snap == null || currentMates == null || currentMates.Count == 0) return false;
+        StudentSeatPair before = snap.GetStudentSeat(studentId);
+        if (before == null) return false;
+        HashSet<string> prevMates = RefSnapshotDeskmates(room, snap, before);
+        if (prevMates.Count == 0) return false;
+        foreach (string mateId in currentMates)
+            if (prevMates.Contains(mateId)) return true;
+        return false;
+    }
+
+    private static int RefStreak(List<SeatingSnapshot> snapshots, Classroom room,
+        string studentId, int currentRow, bool front)
+    {
+        int frontRows = FairnessAnalyzer.FrontRowCount(room.Rows);
+        int backStart = FairnessAnalyzer.BackRowStart(room.Rows);
+        bool inBand = front ? currentRow < frontRows : currentRow >= backStart;
+        if (!inBand) return 0;
+        int streak = 1;
+        foreach (SeatingSnapshot snap in snapshots)
+        {
+            StudentSeatPair pair = snap.GetStudentSeat(studentId);
+            if (pair == null) break;
+            if (snap.IsSeatInactive(pair.Row, pair.Column, room.Columns)) break;
+            int rows = snap.Rows > 0 ? snap.Rows : room.Rows;
+            int snapFront = FairnessAnalyzer.FrontRowCount(rows);
+            int snapBackStart = FairnessAnalyzer.BackRowStart(rows);
+            bool sameBand = front ? pair.Row < snapFront : pair.Row >= snapBackStart;
+            if (!sameBand) break;
+            streak++;
+        }
+        return streak;
+    }
+
+    private static void CrossSnapshotBatchMatchesReference()
+    {
+        var a = Student("a", "甲"); var b = Student("b", "乙");
+        var c = Student("c", "丙"); var d = Student("d", "丁");
+        var students = new List<Student> { a, b, c, d, null };
+        var s0 = new SeatingSnapshot { Rows = 2, Columns = 3, InactiveSeats = [2] };
+        s0.Assignments.Add(Pair("a", 0, 0));
+        s0.Assignments.Add(Pair("b", 0, 1));
+        s0.Assignments.Add(Pair("c", 0, 2));
+        s0.Assignments.Add(Pair("d", 1, 1));
+        var s1 = new SeatingSnapshot { Rows = 2, Columns = 3 };
+        s1.Assignments.Add(Pair("a", 0, 1));
+        s1.Assignments.Add(Pair("b", 0, 2));
+        s1.Assignments.Add(Pair("b", 1, 0));
+        s1.Assignments.Add(Pair("d", 1, 2));
+        var s2 = new SeatingSnapshot { Rows = 2, Columns = 3, InactiveSeats = [0] };
+        s2.Assignments.Add(Pair("c", 0, 0));
+        var s3 = new SeatingSnapshot { Rows = 2, Columns = 3 };
+        s3.Assignments.Add(Pair("a", 1, 0));
+        s3.Assignments.Add(Pair("b", 1, 1));
+        s3.Assignments.Add(Pair("c", 1, 2));
+        s3.Assignments.Add(Pair("d", 0, 0));
+        var s4 = new SeatingSnapshot { Rows = 2, Columns = 3 };
+        var snapshots = new List<SeatingSnapshot> { s0, s1, null, s2, s3, s4 };
+
+        SnapshotMetricKind[] kinds =
+        [
+            SnapshotMetricKind.RowNo, SnapshotMetricKind.ColumnNo,
+            SnapshotMetricKind.DistanceTo, SnapshotMetricKind.RowGapTo, SnapshotMetricKind.ColumnGapTo
+        ];
+        string[] subjects = ["", "a", "b", "c", "d", "missing"];
+        string[] anchors = ["a", "b", "d", "", "missing"];
+        foreach (SnapshotMetricKind metric in kinds)
+        {
+            bool metricNeedsAnchor = metric != SnapshotMetricKind.RowNo && metric != SnapshotMetricKind.ColumnNo;
+            foreach (string anchorId in anchors)
+            {
+                foreach (string subjectId in subjects)
+                {
+                    double[] series = StatsSnapshotMetrics.ComputeSeries(snapshots, subjectId, anchorId, metric);
+                    Assert(series.Length == snapshots.Count, "批量序列长度应与快照数一致");
+                    for (int i = 0; i < snapshots.Count; i++)
+                    {
+                        double expectedValue = StatsSnapshotMetrics.Compute(
+                            snapshots[i], subjectId, anchorId, metric);
+                        bool same = double.IsNaN(expectedValue)
+                            ? double.IsNaN(series[i])
+                            : BitConverter.DoubleToInt64Bits(expectedValue)
+                                == BitConverter.DoubleToInt64Bits(series[i]);
+                        Assert(same, "跨快照批量序列与逐份 Compute 不一致：" + metric + "/"
+                            + subjectId + "/" + anchorId + "/" + i);
+                    }
+                }
+            }
+
+            foreach (string anchorId in anchors)
+            {
+                foreach (bool needsAnchor in new[] { false, metricNeedsAnchor })
+                {
+                    List<StatsSnapshotMetrics.StudentMetricSummary> actual =
+                        StatsSnapshotMetrics.BuildStudentSummaries(snapshots, students, anchorId, metric, needsAnchor);
+                    List<StatsSnapshotMetrics.StudentMetricSummary> expected = [];
+                    foreach (Student s in students)
+                    {
+                        if (s == null) continue;
+                        if (needsAnchor && s.Id == anchorId) continue;
+                        List<double> values = [];
+                        foreach (SeatingSnapshot snap in snapshots)
+                        {
+                            double value = StatsSnapshotMetrics.Compute(snap, s.Id, anchorId, metric);
+                            if (!double.IsNaN(value)) values.Add(value);
+                        }
+                        if (values.Count == 0) continue;
+                        double min = values[0], max = values[0];
+                        foreach (double v in values)
+                        {
+                            if (v < min) min = v;
+                            if (v > max) max = v;
+                        }
+                        double change = values.Count >= 2 ? values[values.Count - 1] - values[0] : 0;
+                        expected.Add(new StatsSnapshotMetrics.StudentMetricSummary
+                        {
+                            Student = s,
+                            Samples = values.Count,
+                            Mean = StatsSnapshotMetrics.Mean(values),
+                            Median = StatsSnapshotMetrics.Median(values),
+                            Min = min,
+                            Max = max,
+                            Change = change
+                        });
+                    }
+                    Assert(actual.Count == expected.Count,
+                        "跨快照批量汇总人数不一致：" + metric + "/" + anchorId + "/" + needsAnchor);
+                    for (int i = 0; i < actual.Count; i++)
+                    {
+                        Assert(ReferenceEquals(actual[i].Student, expected[i].Student)
+                            && actual[i].Samples == expected[i].Samples
+                            && BitConverter.DoubleToInt64Bits(actual[i].Mean) == BitConverter.DoubleToInt64Bits(expected[i].Mean)
+                            && BitConverter.DoubleToInt64Bits(actual[i].Median) == BitConverter.DoubleToInt64Bits(expected[i].Median)
+                            && BitConverter.DoubleToInt64Bits(actual[i].Min) == BitConverter.DoubleToInt64Bits(expected[i].Min)
+                            && BitConverter.DoubleToInt64Bits(actual[i].Max) == BitConverter.DoubleToInt64Bits(expected[i].Max)
+                            && BitConverter.DoubleToInt64Bits(actual[i].Change) == BitConverter.DoubleToInt64Bits(expected[i].Change),
+                            "跨快照批量汇总数值与逐学生参考口径不一致：" + metric + "/" + anchorId + "/" + needsAnchor
+                            + "/" + i);
+                    }
+                }
+            }
+        }
+        Assert(StatsSnapshotMetrics.ComputeSeries(null, "a", "a", SnapshotMetricKind.RowNo).Length == 0
+            && StatsSnapshotMetrics.BuildStudentSummaries(null, students, "a", SnapshotMetricKind.RowNo, false).Count == 0
+            && StatsSnapshotMetrics.BuildStudentSummaries(snapshots, null, "a", SnapshotMetricKind.RowNo, false).Count == 0,
+            "跨快照批量接口应对空快照/空名单返回空结果");
+    }
+
+    private static void SnapshotListSignatureTracksVisibleItems()
+    {
+        var s1 = new SeatingSnapshot
+        {
+            Id = "id1", Name = "快照一", Type = SnapshotType.Manual,
+            CreateTime = new DateTime(2026, 12, 1, 8, 0, 0), Description = "说明",
+            HardSatisfied = 2, HardTotal = 3, SoftSatisfied = 1, SoftTotal = 2, TotalScore = 12
+        };
+        s1.Assignments.Add(Pair("a", 0, 0));
+        var s2 = new SeatingSnapshot
+        {
+            Id = "id2", Name = "快照二", Type = SnapshotType.Auto,
+            CreateTime = new DateTime(2026, 12, 2, 9, 0, 0), Description = "说明二",
+            HardSatisfied = 3, HardTotal = 3, SoftSatisfied = 2, SoftTotal = 2, TotalScore = 0
+        };
+        s2.Assignments.Add(Pair("b", 0, 1));
+        var s3 = new SeatingSnapshot
+        {
+            Id = "id3", Name = "隐藏后仍不影响", Type = SnapshotType.Generated,
+            CreateTime = new DateTime(2026, 12, 3, 10, 0, 0)
+        };
+        var snapshots = new List<SeatingSnapshot> { s1, s2, s3 };
+        List<int> display = [0, 1];
+        string baseline = SeatingSnapshotQuery.ListSignature(snapshots, display, 0, true);
+        Assert(baseline == SeatingSnapshotQuery.ListSignature(snapshots, [0, 1], 0, true)
+            && baseline != SeatingSnapshotQuery.ListSignature(snapshots, [1, 0], 0, true)
+            && baseline != SeatingSnapshotQuery.ListSignature(snapshots, display, 1, true)
+            && baseline != SeatingSnapshotQuery.ListSignature(snapshots, display, 0, false),
+            "快照列表签名应区分显示顺序、当前快照与可编辑状态");
+        // 未显示的条目变化不应触发可见列表重建。
+        s3.Name = "隐藏条目改名";
+        Assert(SeatingSnapshotQuery.ListSignature(snapshots, display, 0, true) == baseline,
+            "未显示快照的内容变化不应改变可见列表签名");
+        s1.Name = "快照一改";
+        Assert(SeatingSnapshotQuery.ListSignature(snapshots, display, 0, true) != baseline,
+            "快照名称变化应改变列表签名");
+        s1.Name = "快照一";
+        s1.Description = "说明改";
+        Assert(SeatingSnapshotQuery.ListSignature(snapshots, display, 0, true) != baseline,
+            "快照说明变化应改变列表签名");
+        s1.Description = "说明";
+        s1.TotalScore = 13;
+        Assert(SeatingSnapshotQuery.ListSignature(snapshots, display, 0, true) != baseline,
+            "快照罚分变化应改变列表签名");
+        s1.TotalScore = 12;
+        s1.CreateTime = s1.CreateTime.AddMinutes(1);
+        Assert(SeatingSnapshotQuery.ListSignature(snapshots, display, 0, true) != baseline,
+            "快照时间变化应改变列表签名");
+        s1.CreateTime = new DateTime(2026, 12, 1, 8, 0, 0);
+        s1.Assignments.Add(Pair("c", 0, 2));
+        Assert(SeatingSnapshotQuery.ListSignature(snapshots, display, 0, true) != baseline,
+            "快照人数变化应改变列表签名");
+        s1.Assignments.RemoveAt(1);
+        s1.Type = SnapshotType.Generated;
+        Assert(SeatingSnapshotQuery.ListSignature(snapshots, display, 0, true) != baseline,
+            "快照类型变化应改变列表签名");
+        Assert(SeatingSnapshotQuery.ListSignature(null, null, 0, true) == "1|0|"
+            && SeatingSnapshotQuery.ListSignature(snapshots, [99], 0, true).Contains("invalid"),
+            "空输入/越界显示索引的签名应稳定且可区分");
     }
 
     private static void StatsRuleOrderAndReportExportConsistency()

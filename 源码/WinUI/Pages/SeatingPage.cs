@@ -50,6 +50,7 @@ namespace ClassSeating.WinUI.Pages
         // 列表项构建时的快照 Id：刷新前 State.Snapshots 已被增删/重排，
         // 旧索引不能再用来回查新列表，否则会选中另一份快照。
         private readonly Dictionary<ListViewItem, string> _snapshotItemIds = [];
+        private string _snapshotListSignature;
 
         public SeatingPage(AppState state, IntPtr hwnd, Action<string> navigate = null)
         {
@@ -71,7 +72,7 @@ namespace ClassSeating.WinUI.Pages
             ListSnapshots.KeyDown += ListSnapshots_KeyDown;
             this.ActualThemeChanged += (_, _) =>
             {
-                if (_refreshGate.CanRefreshNow()) RefreshSnapshots();
+                if (_refreshGate.CanRefreshNow()) RefreshSnapshots(true);
             };
 
             TxtClassName.LostFocus += TxtClassName_LostFocus;
@@ -203,7 +204,7 @@ namespace ClassSeating.WinUI.Pages
                 _suppressNameChange = false;
                 LblDirection.Text = "没有打开的班级";
                 RefreshChart();
-                RefreshSnapshots();
+                RefreshSnapshots(true);
                 UpdateSnapshotCount();
                 UpdateReportButton();
                 return;
@@ -218,7 +219,7 @@ namespace ClassSeating.WinUI.Pages
                 room.Rows, room.Columns);
 
             RefreshChart();
-            RefreshSnapshots();
+            RefreshSnapshots(true);
             UpdateSnapshotCount();
             UpdateReportButton();
         }
@@ -1280,7 +1281,7 @@ namespace ClassSeating.WinUI.Pages
 
         #region 快照
 
-        private void RefreshSnapshots()
+        private void RefreshSnapshots(bool force = false)
         {
             if (!HasClass)
             {
@@ -1288,25 +1289,38 @@ namespace ClassSeating.WinUI.Pages
                 _snapshotItemIds.Clear();
                 ListSnapshots.Items.Clear();
                 _suppressPreview = false;
+                _snapshotListSignature = null;
                 UpdateSnapshotUi(false);
                 UpdateSnapshotCount();
                 return;
             }
+            List<SeatingSnapshot> snapshots = _state.Class.Snapshots;
+            List<int> displayIndices = GetSnapshotDisplayIndices();
+            string signature = SeatingSnapshotQuery.ListSignature(snapshots, displayIndices,
+                _state.Class.CurrentSnapshotIndex, CanEditSnapshots);
+            // 座位交换/编辑只改当前布局时快照条目未变，跳过整表重建以保留滚动位置与悬停状态。
+            if (!force && string.Equals(signature, _snapshotListSignature, StringComparison.Ordinal))
+            {
+                UpdateSnapshotUi(_previewing);
+                UpdateSnapshotCount();
+                return;
+            }
+
             bool hadFocus = ListSnapshots.FocusState != FocusState.Unfocused;
             string selectedId = null;
             if (ListSnapshots.SelectedItem is ListViewItem selectedItem)
                 _snapshotItemIds.TryGetValue(selectedItem, out selectedId);
-            List<SeatingSnapshot> snapshots = _state.Class.Snapshots;
 
             _suppressPreview = true;
             _snapshotItemIds.Clear();
             ListSnapshots.Items.Clear();
-            foreach (int i in GetSnapshotDisplayIndices())
+            foreach (int i in displayIndices)
             {
                 ListViewItem item = BuildSnapshotItem(i, snapshots[i]);
                 _snapshotItemIds[item] = snapshots[i] == null ? null : snapshots[i].Id;
                 ListSnapshots.Items.Add(item);
             }
+            _snapshotListSignature = signature;
 
             // 新增/删除/排序会使索引变化，优先按快照 Id 找回原来选中的项。
             ListViewItem target = FindSnapshotItemById(selectedId);
@@ -1353,6 +1367,7 @@ namespace ClassSeating.WinUI.Pages
                 FontSize = 13,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
+            ToolTipService.SetToolTip(name, snap.Name ?? "");
             top.Children.Add(name);
 
             if (index == _state.Class.CurrentSnapshotIndex)
@@ -1408,6 +1423,7 @@ namespace ClassSeating.WinUI.Pages
                     Foreground = Visuals.Brush(palette.SeatSubText),
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
+                ToolTipService.SetToolTip(desc, snap.Description);
                 panel.Children.Add(desc);
             }
 
