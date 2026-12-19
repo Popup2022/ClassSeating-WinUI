@@ -26,6 +26,10 @@ namespace ClassSeating.WinUI.Pages
         private readonly Dictionary<string, FrameworkElement> _editors = [];
         private bool _loading;
         private bool _classSettingChanged;
+        // 排座中/演示模式下写不进班级设置，必须让“已保存”闭嘴，否则界面与状态栏各说一套。
+        private bool _classChangeBlocked;
+        // 配置文件写失败时，“本班设置未写入”不能盖掉真正的失败原因。
+        private bool _configSaveFailed;
         // 本轮提交里“被按边界生效/被联动改动”的说明，用于把静默钳制变成可见反馈。
         private readonly List<string> _clampNotes = [];
         private string _category = "全部";
@@ -150,10 +154,11 @@ namespace ClassSeating.WinUI.Pages
             List<SettingDescriptor> classItems = visible
                 .Where(d => d.Scope == SettingScope.Class).ToList();
 
+            bool hasClass = _state.Class != null;
             AddScopeSection(SettingsHost, "全局设置", "对所有班级生效，保存在本机配置中。", globalItems);
-            AddScopeSection(SettingsHost, "当前班级设置",
-                "仅对「" + (_state.Class == null ? "当前班级" : _state.Class.Name)
-                    + "」生效，随班级文件一起保存。", classItems);
+            AddScopeSection(SettingsHost, WorkflowText.ClassScopeSectionTitle(hasClass),
+                WorkflowText.ClassScopeSectionSubtitle(hasClass, hasClass ? _state.Class.Name : null),
+                classItems);
 
             bool showDataCard = (_category == "全部" || _category == SettingsCatalog.CatData)
                 && MatchesDataCard(keyword);
@@ -176,7 +181,7 @@ namespace ClassSeating.WinUI.Pages
             }
 
             LblScope.Text = (_category == "全部" ? "全部设置" : _category)
-                + " · 全局 " + globalItems.Count + " 项 · 本班 " + classItems.Count + " 项";
+                + " · " + WorkflowText.SettingsScopeSummary(hasClass, globalItems.Count, classItems.Count);
 
             _loading = wasLoading;
             if (showDataCard) RefreshPaths();
@@ -374,6 +379,17 @@ namespace ClassSeating.WinUI.Pages
             };
             panel.Children.Add(subtitle);
 
+            string groupNote = WorkflowText.SettingGroupNote(group);
+            if (!string.IsNullOrEmpty(groupNote))
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = groupNote,
+                    Style = QuietStyle(),
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+
             foreach (SettingDescriptor desc in items)
             {
                 panel.Children.Add(BuildRow(desc));
@@ -441,12 +457,16 @@ namespace ClassSeating.WinUI.Pages
                 };
                 follow.Click += (_, _) =>
                 {
-                    if (!_state.PushUndo("修改班级设置")) return;
+                    if (!_state.PushUndo("修改班级设置"))
+                    {
+                        LblSaved.Text = WorkflowText.SettingsClassChangeBlockedNote(false);
+                        return;
+                    }
                     _state.Class.SetSetting(desc.Key, null);
                     _classSettingChanged = true;
                     _state.MarkDirty();
                     SaveConfig();
-                    _state.RaiseSeatingChanged();
+                    _state.RaiseSeatingDisplayChanged();
                     _state.Settings.NotifyChanged();
                     Rebuild();
                 };
@@ -536,17 +556,30 @@ namespace ClassSeating.WinUI.Pages
         private void Commit()
         {
             _classSettingChanged = false;
-            ApplyEditors();
-            SaveConfig();
+            _classChangeBlocked = false;
+            bool changed = ApplyEditors();
+            // 没有改动就不重写配置文件、也不说“已保存”：数值框每敲一次都会触发提交，
+            // 空提交会让界面把没发生的事报告成写盘成功。
+            if (changed)
+            {
+                SaveConfig();
+                if (_classChangeBlocked && !_configSaveFailed) LblSaved.Text = WorkflowText.SettingsClassChangeBlockedNote(true);
+            }
+            else if (_classChangeBlocked)
+            {
+                LblSaved.Text = WorkflowText.SettingsClassChangeBlockedNote(false);
+            }
+            if (_classChangeBlocked) _clampNotes.Add("排座或演示进行中，本班设置没有写入");
             _state.ApplyAutoSaveSettings();
             _state.ApplyUndoSettings();
             _state.ApplyThemeSettings();
-            _state.RaiseSeatingChanged();
+            if (changed) _state.RaiseSeatingDisplayChanged();
             SyncClampedEditorValues();
             // 越界/留空/联动的改动会被按边界生效，界面数字框随即跳成另一个数；
             // 不在状态栏说明，用户只看到“我填的数字自己变了”。
             if (_clampNotes.Count > 0)
                 _state.RaiseStatus(string.Join("；", _clampNotes.ToArray()));
+            if (!changed) return;
             // 通知所有订阅方：本次批量修改结束，执行一次整体刷新。
             _state.Settings.NotifyChanged();
         }
@@ -573,8 +606,10 @@ namespace ClassSeating.WinUI.Pages
             }
         }
 
-        private void ApplyEditors()
+        /// <summary>把所有编辑框的值写回设置，返回是否有真正生效的改动。</summary>
+        private bool ApplyEditors()
         {
+            bool changed = false;
             _clampNotes.Clear();
             foreach (KeyValuePair<string, FrameworkElement> pair in _editors)
             {
@@ -584,7 +619,7 @@ namespace ClassSeating.WinUI.Pages
                 ToggleSwitch toggle = pair.Value as ToggleSwitch;
                 if (toggle != null)
                 {
-                    SetSetting(desc.Key, toggle.IsOn ? "True" : "False");
+                    if (SetSetting(desc.Key, toggle.IsOn ? "True" : "False")) changed = true;
                     continue;
                 }
 
@@ -605,7 +640,7 @@ namespace ClassSeating.WinUI.Pages
                         _clampNotes.Add(FormValidationPolicy.ClampedSettingHint(
                             desc.Title, value, desc.Min, desc.Max, applied));
                     }
-                    SetSetting(desc.Key, applied.ToString());
+                    if (SetSetting(desc.Key, applied.ToString())) changed = true;
                     continue;
                 }
 
@@ -613,8 +648,8 @@ namespace ClassSeating.WinUI.Pages
                 if (combo != null && desc.EnumValues != null)
                 {
                     int index = combo.SelectedIndex;
-                    if (index >= 0 && index < desc.EnumValues.Length)
-                        SetSetting(desc.Key, desc.EnumValues[index]);
+                    if (index >= 0 && index < desc.EnumValues.Length
+                        && SetSetting(desc.Key, desc.EnumValues[index])) changed = true;
                 }
             }
 
@@ -624,9 +659,11 @@ namespace ClassSeating.WinUI.Pages
                 // 抬高最大值是为了让两项自洽，但它改的是用户没碰过的那一项，必须说明。
                 int previousMax = s.MaxSeatWidth;
                 s.MaxSeatWidth = s.MinSeatWidth;
+                if (s.MaxSeatWidth != previousMax) changed = true;
                 _clampNotes.Add(FormValidationPolicy.SeatWidthPairHint(
                     s.MinSeatWidth, s.MaxSeatWidth, previousMax));
             }
+            return changed;
         }
 
         private static int Clamp(int value, int min, int max)
@@ -666,114 +703,36 @@ namespace ClassSeating.WinUI.Pages
         /// <summary>读取全局设置（班级设置未覆盖时的回退值）。</summary>
         private string GetGlobalSetting(string key)
         {
-            AppSettings s = _state.Settings;
-            return key switch
-            {
-                "ShowStudentNumber" => s.ShowStudentNumber ? "True" : "False",
-                "ShowGender" => s.ShowGender ? "True" : "False",
-                "ShowHeight" => s.ShowHeight ? "True" : "False",
-                "ShowVision" => s.ShowVision ? "True" : "False",
-                "ShowGroup" => s.ShowGroup ? "True" : "False",
-                "ShowLeader" => s.ShowLeader ? "True" : "False",
-                "ShowGrade" => s.ShowGrade ? "True" : "False",
-                "ShowNotes" => s.ShowNotes ? "True" : "False",
-                "ConfirmOnClear" => s.ConfirmOnClear ? "True" : "False",
-                "CloseLastTabAction" => s.CloseLastTabAction.ToString(),
-                "AutoSaveSnapshot" => s.AutoSaveSnapshot ? "True" : "False",
-                "MaxUndoSteps" => s.MaxUndoSteps.ToString(),
-                "ThemeMode" => s.ThemeMode,
-                "ShowLeaderOnSeat" => s.ShowLeaderOnSeat ? "True" : "False",
-                "ShowVisionIconOnSeat" => s.ShowVisionIconOnSeat ? "True" : "False",
-                "ShowHeightOnSeat" => s.ShowHeightOnSeat ? "True" : "False",
-                "ShowGradeOnSeat" => s.ShowGradeOnSeat ? "True" : "False",
-                "ShowGroupOnSeat" => s.ShowGroupOnSeat ? "True" : "False",
-                "ShowRowNumber" => s.ShowRowNumber ? "True" : "False",
-                "ShowColumnNumber" => s.ShowColumnNumber ? "True" : "False",
-                "ShowSeatHoverCard" => s.ShowSeatHoverCard ? "True" : "False",
-                "AutoZoomSeatingChart" => s.AutoZoomSeatingChart ? "True" : "False",
-                "MinSeatWidth" => s.MinSeatWidth.ToString(),
-                "MaxSeatWidth" => s.MaxSeatWidth.ToString(),
-                "AutoSaveEnabled" => s.AutoSaveEnabled ? "True" : "False",
-                "AutoSaveIntervalSeconds" => s.AutoSaveIntervalSeconds.ToString(),
-                "MaxBackups" => s.MaxBackups.ToString(),
-                "MaxRecentFiles" => s.MaxRecentFiles.ToString(),
-                "MaxSolveSeconds" => s.MaxSolveSeconds.ToString(),
-                "SolveStrength" => s.SolverStrength.ToString(),
-                "MaxSnapshots" => s.MaxSnapshots.ToString(),
-                "SolverSeed" => s.SolverSeed.ToString(),
-                "UseGeneticAlgorithm" => s.UseGeneticAlgorithm ? "True" : "False",
-                "UseParetoPopulation" => s.UseParetoPopulation ? "True" : "False",
-                "SearchRandomness" => s.SearchRandomness.ToString(),
-                _ => "",
-            };
+            return SettingsStore.Get(_state.Settings, key);
         }
 
-        private void SetSetting(string key, string value, bool pushClassUndo = true)
+        /// <summary>提交一项设置，返回是否真的改变了生效值。</summary>
+        private bool SetSetting(string key, string value)
         {
             SettingDescriptor desc = SettingsCatalog.Find(key);
             if (desc != null && desc.Scope == SettingScope.Class && _state.Class != null)
             {
                 string globalValue = GetGlobalSetting(key);
                 string current = _state.Class.GetSetting(key, globalValue);
-                if (current == value) return;
-                if (pushClassUndo && !_state.PushUndo("修改班级设置")) return;
+                if (current == value) return false;
+                if (!_state.PushUndo("修改班级设置"))
+                {
+                    _classChangeBlocked = true;
+                    return false;
+                }
                 // 与全局值一致时直接移除覆盖，之后全局调整仍能自动生效。
                 _state.Class.SetSetting(key, value == globalValue ? null : value);
                 _classSettingChanged = true;
                 _state.MarkDirty();
-                return;
+                return true;
             }
 
-            AppSettings s = _state.Settings;
-            bool flag = value == "True";
-            switch (key)
-            {
-                case "ShowStudentNumber": s.ShowStudentNumber = flag; break;
-                case "ShowGender": s.ShowGender = flag; break;
-                case "ShowHeight": s.ShowHeight = flag; break;
-                case "ShowVision": s.ShowVision = flag; break;
-                case "ShowGroup": s.ShowGroup = flag; break;
-                case "ShowLeader": s.ShowLeader = flag; break;
-                case "ShowGrade": s.ShowGrade = flag; break;
-                case "ShowNotes": s.ShowNotes = flag; break;
-                case "ConfirmOnClear": s.ConfirmOnClear = flag; break;
-                case "AutoSaveSnapshot": s.AutoSaveSnapshot = flag; break;
-                case "MaxUndoSteps": s.MaxUndoSteps = Clamp(ParseInt(value, s.MaxUndoSteps), 10, 200); break;
-                case "ThemeMode":
-                    if (value == "Light" || value == "Dark" || value == "System") s.ThemeMode = value;
-                    break;
-                case "ShowLeaderOnSeat": s.ShowLeaderOnSeat = flag; break;
-                case "ShowVisionIconOnSeat": s.ShowVisionIconOnSeat = flag; break;
-                case "ShowHeightOnSeat": s.ShowHeightOnSeat = flag; break;
-                case "ShowGradeOnSeat": s.ShowGradeOnSeat = flag; break;
-                case "ShowGroupOnSeat": s.ShowGroupOnSeat = flag; break;
-                case "ShowRowNumber": s.ShowRowNumber = flag; break;
-                case "ShowColumnNumber": s.ShowColumnNumber = flag; break;
-                case "ShowSeatHoverCard": s.ShowSeatHoverCard = flag; break;
-                case "AutoZoomSeatingChart": s.AutoZoomSeatingChart = flag; break;
-                case "AutoSaveEnabled": s.AutoSaveEnabled = flag; break;
-                case "MinSeatWidth": s.MinSeatWidth = Clamp(ParseInt(value, s.MinSeatWidth), 36, 120); break;
-                case "MaxSeatWidth": s.MaxSeatWidth = Clamp(ParseInt(value, s.MaxSeatWidth), 60, 200); break;
-                case "AutoSaveIntervalSeconds": s.AutoSaveIntervalSeconds = Clamp(ParseInt(value, s.AutoSaveIntervalSeconds), 1, 300); break;
-                case "MaxBackups": s.MaxBackups = Clamp(ParseInt(value, s.MaxBackups), 0, 50); break;
-                case "MaxRecentFiles": s.MaxRecentFiles = Clamp(ParseInt(value, s.MaxRecentFiles), 0, 50); break;
-                case "MaxSolveSeconds": s.MaxSolveSeconds = Clamp(ParseInt(value, s.MaxSolveSeconds), 1, 120); break;
-                case "SolveStrength": s.SolverStrength = SolveStrengthExtensions.Parse(value, s.SolverStrength); break;
-                case "MaxSnapshots": s.MaxSnapshots = Clamp(ParseInt(value, s.MaxSnapshots), 1, 100); break;
-                case "SolverSeed": s.SolverSeed = Clamp(ParseInt(value, s.SolverSeed), 0, 999999); break;
-                case "UseGeneticAlgorithm": s.UseGeneticAlgorithm = flag; break;
-                case "UseParetoPopulation": s.UseParetoPopulation = flag; break;
-                case "SearchRandomness": s.SearchRandomness = Clamp(ParseInt(value, s.SearchRandomness), 0, 100); break;
-                case "CloseLastTabAction":
-                    if (Enum.TryParse(value, true, out CloseLastTabAction action)
-                        && Enum.IsDefined(typeof(CloseLastTabAction), action))
-                        s.CloseLastTabAction = action;
-                    break;
-            }
+            return SettingsStore.Set(_state.Settings, key, value);
         }
 
         private void SaveConfig()
         {
+            _configSaveFailed = false;
             if (AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
             {
                 // 班级级设置写入的是班级对象，实时自动保存关闭时必须等用户保存 .seat 才会落盘。
@@ -785,6 +744,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 string reason = string.IsNullOrEmpty(error) ? "无法写入配置文件" : error;
                 LblSaved.Text = "保存失败：" + reason;
+                _configSaveFailed = true;
                 _state.RaiseStatus("设置保存失败：" + reason);
             }
         }
@@ -1300,21 +1260,10 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task ResetAllSettingsAsync()
         {
-            // 先算出本班是否有会被重置的覆盖项，确认框才能说实话：
+            // 先算出本次会动到什么，确认框与结果提示才能说实话：
             // 只有班级覆盖项会进撤销栈，全局设置项是直接写配置文件的。
-            bool classSettingsWillChange = false;
-            if (_state.Class != null)
-            {
-                foreach (SettingDescriptor desc in SettingsCatalog.All)
-                {
-                    if (desc.Scope != SettingScope.Class) continue;
-                    if (_state.Class.GetSetting(desc.Key, GetGlobalSetting(desc.Key)) != desc.DefaultValue)
-                    {
-                        classSettingsWillChange = true;
-                        break;
-                    }
-                }
-            }
+            SettingsStore.ResetPlan plan = SettingsStore.PlanReset(_state.Settings, _state.Class);
+            bool classSettingsWillChange = plan.ClassOverridesCleared;
             ConfirmResult reset = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, "恢复默认值",
                 ConfirmDialogText.RestoreDefaultsConfirm(classSettingsWillChange),
                 "恢复默认", true);
@@ -1327,22 +1276,33 @@ namespace ClassSeating.WinUI.Pages
             }
             if (!reset.Ok) return;
 
-            if (classSettingsWillChange && !_state.PushUndo("修改班级设置")) return;
-
-            foreach (SettingDescriptor desc in SettingsCatalog.All)
+            if (classSettingsWillChange && !_state.PushUndo("修改班级设置"))
             {
-                SetSetting(desc.Key, desc.DefaultValue, pushClassUndo: false);
+                LblSaved.Text = WorkflowText.SettingsClassChangeBlockedNote(false);
+                return;
             }
-            SettingsCatalog.ResetDataCardSettings(_state.Settings);
+
+            // 全局项一律写回目录默认值，班级覆盖项删除覆盖重新跟随全局：
+            // 只写班级覆盖会让按钮名不副实（本机配置里的默认值没动），也回不到“跟随全局”的状态。
+            SettingsStore.ResetPlan done = SettingsStore.ResetToDefaults(_state.Settings, _state.Class);
+            _classSettingChanged = done.ClassOverridesCleared;
 
             Rebuild();
-            SaveConfig();
+            if (done.GlobalChanges > 0 || done.ClassOverridesCleared)
+            {
+                // 班级覆盖项写在班级对象里，必须标脏，否则“恢复默认”只活在内存里、一关就没了。
+                if (done.ClassOverridesCleared) _state.MarkDirty();
+                SaveConfig();
+            }
+            else
+            {
+                LblSaved.Text = WorkflowText.SettingsResetNoChangeNote();
+            }
             _state.ApplyAutoSaveSettings();
             _state.ApplyUndoSettings();
             _state.ApplyThemeSettings();
-            _state.RaiseSeatingChanged();
-            _state.RaiseClassChanged();
-            _state.RaiseStatus("设置已恢复默认值");
+            _state.RaiseSeatingDisplayChanged();
+            _state.RaiseStatus(WorkflowText.SettingsResetResultNote(done.GlobalChanges, done.ClassOverridesCleared));
         }
     }
 }

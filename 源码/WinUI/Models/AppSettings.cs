@@ -602,8 +602,7 @@ namespace ClassSeating.Models
             if (settings.MaxRecentFiles > 50) settings.MaxRecentFiles = 50;
             if (settings.MaxUndoSteps < 10) settings.MaxUndoSteps = 10;
             if (settings.MaxUndoSteps > 200) settings.MaxUndoSteps = 200;
-            if (settings.ThemeMode != "Light" && settings.ThemeMode != "Dark")
-                settings.ThemeMode = "System";
+            settings.ThemeMode = NormalizeThemeMode(settings.ThemeMode);
             if (settings.WindowWidth < 0) settings.WindowWidth = 0;
             if (settings.WindowHeight < 0) settings.WindowHeight = 0;
             if (settings.WindowDpi < 72) settings.WindowDpi = 96;
@@ -611,6 +610,17 @@ namespace ClassSeating.Models
             if (settings.WindowState != "Maximized") settings.WindowState = "Normal";
             settings.NotifyChanged();
             return settings;
+        }
+
+        /// <summary>
+        /// 主题只有 System/Light/Dark 三种。手工编辑或旧版本可能写成 light、DARK，
+        /// 大小写不同不该让用户“跟随系统”的选择被静默改掉，按不区分大小写归一。
+        /// </summary>
+        private static string NormalizeThemeMode(string value)
+        {
+            if (string.Equals(value, "Light", StringComparison.OrdinalIgnoreCase)) return "Light";
+            if (string.Equals(value, "Dark", StringComparison.OrdinalIgnoreCase)) return "Dark";
+            return "System";
         }
 
         private static CloseLastTabAction ParseCloseAction(string val)
@@ -654,7 +664,27 @@ namespace ClassSeating.Models
 
         private static bool PBool(string val, bool fallback)
         {
-            return bool.TryParse(val, out bool r) ? r : fallback;
+            if (string.IsNullOrWhiteSpace(val)) return fallback;
+            string text = val.Trim();
+            if (bool.TryParse(text, out bool r)) return r;
+            // bool.TryParse 只认 True/False，而手工编辑或旧版本写下的 settings.ini
+            // 里 1/0、yes/no、on/off 与大小写混写都出现过，按等价含义解释；
+            // 认不出来的取值仍保留原值，不会静默变成“关”。
+            switch (text.ToLowerInvariant())
+            {
+                case "1":
+                case "yes":
+                case "on":
+                case "y":
+                    return true;
+                case "0":
+                case "no":
+                case "off":
+                case "n":
+                    return false;
+                default:
+                    return fallback;
+            }
         }
 
         private static int PInt(string val, int fallback)

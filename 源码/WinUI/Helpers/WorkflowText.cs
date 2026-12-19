@@ -261,5 +261,66 @@ namespace ClassSeating.WinUI.Helpers
                 return "当前没有独立生效的规则，本次排座未应用规则约束；可在“排座规则”添加规则后重新排座。";
             return "所有规则均已满足。";
         }
+
+        /// <summary>
+        /// 排座中或演示模式下 PushUndo 会拒绝写入班级设置，此时“已保存”是在说没发生的事。
+        /// </summary>
+        public static string SettingsClassChangeBlockedNote(bool configWritten)
+        {
+            return configWritten ? "已保存 · 本班设置未写入" : "本班设置未写入";
+        }
+
+        /// <summary>恢复默认值后按实际改动说明结果，本来就是默认值时不能说“已恢复”。</summary>
+        public static string SettingsResetResultNote(int globalChanges, bool classOverridesCleared)
+        {
+            if (globalChanges <= 0 && !classOverridesCleared) return SettingsResetNoChangeNote();
+            string globals = "全局设置已恢复默认（" + globalChanges + " 项）";
+            string overrides = "本班覆盖已清除，重新跟随全局";
+            if (globalChanges <= 0) return overrides;
+            if (!classOverridesCleared) return globals;
+            return globals + " · " + overrides;
+        }
+
+        public static string SettingsResetNoChangeNote()
+        {
+            return "所有设置本来就是默认值，未做改动";
+        }
+
+        /// <summary>
+        /// 没有打开班级时，班级作用域的设置其实写进了本机配置成为默认值，
+        /// 段落标题必须说清，否则用户以为改了某个班级。
+        /// </summary>
+        public static string ClassScopeSectionTitle(bool hasClass)
+        {
+            return hasClass ? "当前班级设置" : "班级设置（未打开班级）";
+        }
+
+        public static string ClassScopeSectionSubtitle(bool hasClass, string className)
+        {
+            return hasClass
+                ? "仅对「" + (string.IsNullOrEmpty(className) ? "当前班级" : className)
+                    + "」生效，随班级文件一起保存；下次自动排座时生效，不影响正在进行的排座。"
+                : "当前没有打开班级：这里的修改写入本机配置，作为新建或打开班级时的默认值；"
+                    + "打开班级后同名项目会变成“仅对本班生效”的覆盖。";
+        }
+
+        /// <summary>作用域计数说明：无班级时不能写“本班”。</summary>
+        public static string SettingsScopeSummary(bool hasClass, int globalCount, int classCount)
+        {
+            return "全局 " + globalCount + " 项 · " + (hasClass ? "本班 " : "班级默认 ") + classCount + " 项";
+        }
+
+        /// <summary>
+        /// 分组补充说明：某些开关只是别处的默认值，不写出来用户会以为设置页是唯一的开关。
+        /// </summary>
+        public static string SettingGroupNote(string group)
+        {
+            if (group == "学生属性显示")
+            {
+                // 学生属性开关只是名单页列的默认值，名单页的临时覆盖优先于设置页。
+                return "这些开关决定名单页各列的默认显示；名单页“列”菜单里改过的列以那里为准，点“恢复默认列”后回到这里的设置。";
+            }
+            return "";
+        }
     }
 }

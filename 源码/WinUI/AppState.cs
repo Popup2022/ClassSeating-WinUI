@@ -28,13 +28,17 @@ namespace ClassSeating.WinUI
             => Class == null ? Settings.AutoSaveSnapshot
                 : Class.GetSettingBool(ClassGroup.SettingKeys.AutoSaveSnapshot, Settings.AutoSaveSnapshot);
 
+        // 班级覆盖值一律按设置页声明的范围收敛：旧班级文件、其它写入方可能留下越界数值，
+        // 直接采信会让“均衡档计算时长”变成几十小时、快照无限增长，与界面上的取值对不上。
         public int EffectiveMaxSnapshots
             => Class == null ? Settings.MaxSnapshots
-                : Class.GetSettingInt(ClassGroup.SettingKeys.MaxSnapshots, Settings.MaxSnapshots);
+                : SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSnapshots,
+                    Class.GetSetting(ClassGroup.SettingKeys.MaxSnapshots, null), Settings.MaxSnapshots);
 
         public int EffectiveBaseMaxSolveSeconds
             => Class == null ? Settings.MaxSolveSeconds
-                : Class.GetSettingInt(ClassGroup.SettingKeys.MaxSolveSeconds, Settings.MaxSolveSeconds);
+                : SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSolveSeconds,
+                    Class.GetSetting(ClassGroup.SettingKeys.MaxSolveSeconds, null), Settings.MaxSolveSeconds);
 
         public SolveStrength EffectiveSolveStrength
             => Class == null ? Settings.SolverStrength
@@ -43,7 +47,8 @@ namespace ClassSeating.WinUI
 
         public int EffectiveSolverSeed
             => Class == null ? Settings.SolverSeed
-                : Class.GetSettingInt(ClassGroup.SettingKeys.SolverSeed, Settings.SolverSeed);
+                : SettingsStore.EffectiveInt(ClassGroup.SettingKeys.SolverSeed,
+                    Class.GetSetting(ClassGroup.SettingKeys.SolverSeed, null), Settings.SolverSeed);
 
         public bool EffectiveUseGeneticAlgorithm
             => Class == null ? Settings.UseGeneticAlgorithm
@@ -550,8 +555,29 @@ namespace ClassSeating.WinUI
 
         public void RaiseSeatingChanged()
         {
+            IsDisplayOnlyRefresh = false;
             SeatingChanged?.Invoke();
         }
+
+        /// <summary>
+        /// 只是显示口径变了（座位图尺寸、学生属性显示等偏好），座位与规则没有任何改动。
+        /// 订阅方据此避免把“改个设置”当成“换了结果”，例如快照预览不该因此退出。
+        /// </summary>
+        public void RaiseSeatingDisplayChanged()
+        {
+            IsDisplayOnlyRefresh = true;
+            try
+            {
+                SeatingChanged?.Invoke();
+            }
+            finally
+            {
+                IsDisplayOnlyRefresh = false;
+            }
+        }
+
+        /// <summary>本次 SeatingChanged 是否只由显示偏好触发（仅 RaiseSeatingDisplayChanged 期间为 true）。</summary>
+        public bool IsDisplayOnlyRefresh { get; private set; }
 
         public void RaiseClassChanged()
         {

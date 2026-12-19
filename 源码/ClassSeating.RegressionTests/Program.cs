@@ -419,7 +419,14 @@ internal static class Program
             Test("自动缩放在最小窗口下不再多出横向滚动条", SeatChartAutoZoomFitsViewportPerDirection),
             Test("座位图讲台长度与打印分页讲台一致", SeatChartPodiumLengthMatchesPrintLayout),
             Test("空白取消选中与详情卡提示条件一致", SeatChartBlankClickAndHoverHintPolicyMatch),
-            Test("同桌底板宽度按每桌人数覆盖连续列", SeatChartDeskmateBackdropCoversGroupColumns)
+            Test("同桌底板宽度按每桌人数覆盖连续列", SeatChartDeskmateBackdropCoversGroupColumns),
+            Test("设置目录与实际默认值逐项一致", SettingsStoreCoversCatalogAndDefaults),
+            Test("每项设置存盘读回都一致", SettingsStoreRoundTripsEverySettingThroughConfigFile),
+            Test("设置越界值在写入与载入两侧同口径收敛", SettingsClampsMatchCatalogForStoreAndLoader),
+            Test("班级设置覆盖值按界面上限生效", SettingsClassOverridesConvergeToUiRanges),
+            Test("恢复默认值复位全局并清除本班覆盖", SettingsResetToDefaultsRestoresGlobalsAndFollowGlobal),
+            Test("手工编辑的配置取值按等价含义解释", SettingsIniToleratesHandWrittenValues),
+            Test("设置生效范围与结果文案说清落点", SettingsScopeTextsTellWhereChangesLand)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -21327,6 +21334,321 @@ internal static class Program
                     "转置方向多列底板与单人桌等高，底板失去分组含义");
             }
         }
+    }
+
+    private static void SettingsStoreCoversCatalogAndDefaults()
+    {
+        var defaults = new AppSettings();
+        string[] classKeys =
+        [
+            ClassGroup.SettingKeys.AutoSaveSnapshot, ClassGroup.SettingKeys.MaxSolveSeconds,
+            ClassGroup.SettingKeys.SolveStrength, ClassGroup.SettingKeys.MaxSnapshots,
+            ClassGroup.SettingKeys.SolverSeed, ClassGroup.SettingKeys.UseGeneticAlgorithm,
+            ClassGroup.SettingKeys.UseParetoPopulation, ClassGroup.SettingKeys.SearchRandomness
+        ];
+        List<string> scopedKeys = [];
+        foreach (SettingDescriptor desc in SettingsCatalog.All)
+        {
+            Assert(!string.IsNullOrEmpty(desc.Key) && !string.IsNullOrEmpty(desc.Title),
+                "设置项缺少键名或标题：" + desc.Key);
+            Assert(SettingsCatalog.Find(desc.Key) == desc, "设置项按键名查不到自己：" + desc.Key);
+            string current = SettingsStore.Get(defaults, desc.Key);
+            // 界面上显示的默认值必须等于程序真实默认值，否则“恢复默认值”会写错东西。
+            Assert(current == desc.DefaultValue,
+                "目录默认值与实际默认值不一致：" + desc.Key + " 目录=" + desc.DefaultValue + " 实际=" + current);
+            Assert(!string.IsNullOrEmpty(desc.Description), "设置项缺少说明文字：" + desc.Key);
+            if (desc.Kind == SettingKind.Bool)
+            {
+                Assert(current == "True" || current == "False", "开关项默认值不是 True/False：" + desc.Key);
+                Assert(SettingsStore.RangeOf(desc.Key) == null, "开关项不应声明数值范围：" + desc.Key);
+            }
+            else if (desc.Kind == SettingKind.Int)
+            {
+                int[] range = SettingsStore.RangeOf(desc.Key);
+                Assert(range != null && range[0] <= range[1], "数值项缺少有效范围：" + desc.Key);
+                int value = int.Parse(current);
+                Assert(value >= range[0] && value <= range[1], "数值项默认值越出自身范围：" + desc.Key);
+            }
+            else
+            {
+                Assert(desc.EnumValues != null && desc.EnumLabels != null
+                    && desc.EnumValues.Length == desc.EnumLabels.Length
+                    && Array.IndexOf(desc.EnumValues, current) >= 0,
+                    "枚举项标签/取值不完整或默认值不在候选里：" + desc.Key);
+            }
+
+            if (desc.Scope == SettingScope.Class) scopedKeys.Add(desc.Key);
+        }
+        // 班级作用域必须与班级文件真正保存的键名一致，否则界面上的“仅对本班生效”是假的。
+        foreach (string key in classKeys)
+        {
+            SettingDescriptor desc = SettingsCatalog.Find(key);
+            Assert(desc != null && desc.Scope == SettingScope.Class, "班级设置键未出现在目录的班级作用域里：" + key);
+        }
+        Assert(scopedKeys.Count == classKeys.Length,
+            "目录声明的班级作用域项数量与班级文件键不一致：" + string.Join("/", scopedKeys.ToArray()));
+    }
+
+    private static void SettingsStoreRoundTripsEverySettingThroughConfigFile()
+    {
+        var settings = new AppSettings();
+        foreach (SettingDescriptor desc in SettingsCatalog.All)
+        {
+            string wanted = SampleAlternativeSettingValue(settings, desc);
+            Assert(SettingsStore.Set(settings, desc.Key, wanted), "提交不同取值后设置项未变化：" + desc.Key);
+            Assert(SettingsStore.Get(settings, desc.Key) == wanted,
+                "设置项写入后读回的值不同：" + desc.Key + " 期望=" + wanted + " 实际=" + SettingsStore.Get(settings, desc.Key));
+            Assert(!SettingsStore.Set(settings, desc.Key, wanted),
+                "相同取值重复提交被当成改动，界面会把空操作说成已保存：" + desc.Key);
+        }
+
+        string path = TempFile("settings-all-keys.ini");
+        Assert(AppSettings.SaveWithError(settings, path, out string saveError), "写入全部设置项失败：" + saveError);
+        AppSettings reloaded = AppSettings.Load(path);
+        Assert(!reloaded.LoadFailed, "写入全部设置项后读取报错：" + reloaded.LoadError);
+        foreach (SettingDescriptor desc in SettingsCatalog.All)
+        {
+            Assert(SettingsStore.Get(reloaded, desc.Key) == SettingsStore.Get(settings, desc.Key),
+                "设置项存盘后读回不一致：" + desc.Key
+                    + " 写入=" + SettingsStore.Get(settings, desc.Key)
+                    + " 读回=" + SettingsStore.Get(reloaded, desc.Key));
+        }
+    }
+
+    private static void SettingsClampsMatchCatalogForStoreAndLoader()
+    {
+        // 设置页按目录边界收敛，配置文件载入按自己的边界收敛；两处口径必须一致。
+        foreach (SettingDescriptor desc in SettingsCatalog.All)
+        {
+            if (desc.Kind != SettingKind.Int) continue;
+            var probe = new AppSettings();
+            string keep = SettingsStore.Get(probe, desc.Key);
+            SettingsStore.Set(probe, desc.Key, (desc.Min - 500).ToString());
+            Assert(SettingsStore.Get(probe, desc.Key) == desc.Min.ToString(),
+                "数值项低于下限未按下限生效：" + desc.Key + " 实际=" + SettingsStore.Get(probe, desc.Key));
+            SettingsStore.Set(probe, desc.Key, (desc.Max + 500).ToString());
+            Assert(SettingsStore.Get(probe, desc.Key) == desc.Max.ToString(),
+                "数值项超过上限未按上限生效：" + desc.Key + " 实际=" + SettingsStore.Get(probe, desc.Key));
+            Assert(!SettingsStore.Set(probe, desc.Key, "abc")
+                && SettingsStore.Get(probe, desc.Key) == desc.Max.ToString(),
+                "数值项被非数字取值覆盖，应保留当前值：" + desc.Key);
+            Assert(!SettingsStore.Set(probe, desc.Key, "")
+                && SettingsStore.Get(probe, desc.Key) == desc.Max.ToString(),
+                "数值项留空被清空，应保留当前值：" + desc.Key);
+            Assert(keep != null, "数值项初始读取异常：" + desc.Key);
+        }
+
+        // 手工编辑或旧版本留下的越界值，载入时必须收敛到目录声明的同一批边界。
+        string lowPath = TempFile("settings-clamp-low.ini");
+        string highPath = TempFile("settings-clamp-high.ini");
+        var low = new List<string>();
+        var high = new List<string>();
+        foreach (SettingDescriptor desc in SettingsCatalog.All)
+        {
+            if (desc.Kind != SettingKind.Int) continue;
+            string section = desc.Key == "MinSeatWidth" || desc.Key == "MaxSeatWidth"
+                ? "SeatingChart"
+                : desc.Key == "MaxSolveSeconds" || desc.Key == "MaxSnapshots" ? "Seating"
+                : desc.Key == "AutoSaveIntervalSeconds" || desc.Key == "MaxBackups" ? "AutoSave"
+                : desc.Key == "SolverSeed" || desc.Key == "SearchRandomness" ? "Solver"
+                : "General";
+            low.Add(section + "|" + desc.Key + "=" + (desc.Min - 500));
+            high.Add(section + "|" + desc.Key + "=" + (desc.Max + 500));
+        }
+        WriteSectionedIni(lowPath, low);
+        WriteSectionedIni(highPath, high);
+        AppSettings lowLoaded = AppSettings.Load(lowPath);
+        AppSettings highLoaded = AppSettings.Load(highPath);
+        foreach (SettingDescriptor desc in SettingsCatalog.All)
+        {
+            if (desc.Kind != SettingKind.Int) continue;
+            Assert(SettingsStore.Get(lowLoaded, desc.Key) == desc.Min.ToString(),
+                "配置文件低于下限的值载入后未收敛到下限：" + desc.Key
+                    + " 实际=" + SettingsStore.Get(lowLoaded, desc.Key));
+            // 座位最大宽度有“不小于最小宽度”的联动，只可能高于目录下限。
+            if (desc.Key != "MaxSeatWidth")
+            {
+                Assert(SettingsStore.Get(highLoaded, desc.Key) == desc.Max.ToString(),
+                    "配置文件高于上限的值载入后未收敛到上限：" + desc.Key
+                        + " 实际=" + SettingsStore.Get(highLoaded, desc.Key));
+            }
+        }
+        Assert(highLoaded.MaxSeatWidth >= highLoaded.MinSeatWidth,
+            "座位最大/最小宽度载入后不自洽：最小 " + highLoaded.MinSeatWidth + " 最大 " + highLoaded.MaxSeatWidth);
+    }
+
+    private static void SettingsClassOverridesConvergeToUiRanges()
+    {
+        // 班级文件里的覆盖值可以越过界面允许的范围（旧版本/手工编辑），生效前必须收敛。
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSolveSeconds, null, 10) == 10,
+            "班级未覆盖时应回落到全局值");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSolveSeconds, "   ", 10) == 10,
+            "班级覆盖为空串时应回落到全局值");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSolveSeconds, "abc", 10) == 10,
+            "班级覆盖不是数字时应回落到全局值");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSolveSeconds, " 45 ", 10) == 45,
+            "班级覆盖的合法数值读取异常");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSolveSeconds, "100000", 10) == 120,
+            "班级覆盖的求解时长超过界面上限未收敛，会让一次排座等上几十小时");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSolveSeconds, "-3", 10) == 1,
+            "班级覆盖的求解时长为负未收敛到下限");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.MaxSnapshots, "99999", 20) == 100,
+            "班级覆盖的快照上限超过界面上限未收敛");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.SolverSeed, "1234567", 7) == 999999,
+            "班级覆盖的随机种子超出界面范围未收敛");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.SearchRandomness, "-5", 100) == 0,
+            "班级覆盖的搜索随机程度为负未收敛到下限");
+        Assert(SettingsStore.EffectiveInt(ClassGroup.SettingKeys.SearchRandomness, "60", 100) == 60,
+            "班级覆盖的搜索随机程度合法值被改写");
+    }
+
+    private static void SettingsResetToDefaultsRestoresGlobalsAndFollowGlobal()
+    {
+        var settings = new AppSettings();
+        // 先按目录逐项写成一个非默认值，并给班级留下覆盖。
+        foreach (SettingDescriptor desc in SettingsCatalog.All)
+            SettingsStore.Set(settings, desc.Key, SampleAlternativeSettingValue(settings, desc));
+        settings.DataDirectory = @"D:\自定义数据";
+        settings.AutoCreateFileOnNewClass = false;
+        var cls = new ClassGroup { Name = "重置测试" };
+        cls.SetSetting(ClassGroup.SettingKeys.MaxSnapshots, 3);
+        cls.SetSetting(ClassGroup.SettingKeys.UseGeneticAlgorithm, true);
+
+        SettingsStore.ResetPlan plan = SettingsStore.PlanReset(settings, cls);
+        Assert(plan.GlobalChanges > 0 && plan.ClassOverridesCleared,
+            "恢复默认值前的预演没有识别出改动：全局 " + plan.GlobalChanges + " 项、班级覆盖 " + plan.ClassOverridesCleared);
+        Assert(cls.GetSetting(ClassGroup.SettingKeys.MaxSnapshots, null) == "3", "预演阶段不该改动班级设置");
+
+        SettingsStore.ResetPlan done = SettingsStore.ResetToDefaults(settings, cls);
+        var defaults = new AppSettings();
+        foreach (SettingDescriptor desc in SettingsCatalog.All)
+        {
+            Assert(SettingsStore.Get(settings, desc.Key) == desc.DefaultValue,
+                "恢复默认值后仍不是默认值：" + desc.Key + " 实际=" + SettingsStore.Get(settings, desc.Key)
+                    + " 期望=" + desc.DefaultValue + "（程序默认 " + SettingsStore.Get(defaults, desc.Key) + "）");
+            // 班级覆盖必须删掉，否则本班仍锁在默认值上、不再跟随全局。
+            Assert(cls.GetSetting(desc.Key, null) == null, "恢复默认值后班级覆盖仍未清除：" + desc.Key);
+        }
+        Assert(done.GlobalChanges == plan.GlobalChanges && done.ClassOverridesCleared,
+            "恢复默认值的实际改动数量与预演不一致");
+        Assert(settings.AutoCreateFileOnNewClass, "数据卡“新建班级时自动创建班级文件”未复位");
+        Assert(settings.DataDirectory == @"D:\自定义数据", "恢复默认值不得改动自动保存目录");
+        // 已经是默认值时不能再报告“已恢复”，否则界面把空操作说成改过东西。
+        SettingsStore.ResetPlan again = SettingsStore.ResetToDefaults(settings, cls);
+        Assert(again.GlobalChanges == 0 && !again.ClassOverridesCleared,
+            "已是默认值时恢复默认值仍报告有改动：" + again.GlobalChanges);
+    }
+
+    private static void SettingsIniToleratesHandWrittenValues()
+    {
+        string path = TempFile("settings-hand-written.ini");
+        File.WriteAllText(path,
+            "[StudentAttributes]\nShowGroup=1\nShowLeader=0\nShowNotes=Yes\n"
+            + "[General]\nThemeMode=light\nMaxUndoSteps= 40 \n"
+            + "[AutoSave]\nAutoSaveEnabled=On\n");
+        AppSettings loaded = AppSettings.Load(path);
+        Assert(!loaded.LoadFailed, "手工编辑的配置读取报错：" + loaded.LoadError);
+        Assert(loaded.ShowGroup && !loaded.ShowLeader,
+            "手工写的 1/0 布尔值未被按开/关解释");
+        Assert(loaded.ShowNotes, "手工写的 yes 未被按“开”解释");
+        Assert(loaded.ThemeMode == "Light", "大小写混写的主题未被归一：" + loaded.ThemeMode);
+        Assert(loaded.MaxUndoSteps == 40, "带空格的数值未被读取：" + loaded.MaxUndoSteps);
+        Assert(loaded.AutoSaveEnabled, "手工写的 on 未被按“开”解释");
+        // 认不出的取值保持原值，不能被静默当成“关”或改掉主题。
+        string weird = TempFile("settings-weird-values.ini");
+        var baseline = new AppSettings();
+        File.WriteAllText(weird, "[StudentAttributes]\nShowNotes=maybe\n[General]\nThemeMode=sunny\n");
+        AppSettings kept = AppSettings.Load(weird);
+        Assert(kept.ShowNotes == baseline.ShowNotes, "无法识别的布尔取值改动了原有设置");
+        Assert(kept.ThemeMode == "System", "无法识别的主题取值应回落到跟随系统：" + kept.ThemeMode);
+    }
+
+    private static void SettingsScopeTextsTellWhereChangesLand()
+    {
+        // 没有打开班级时，班级作用域其实写进本机配置，界面不能还说“仅对本班生效”。
+        Assert(!WorkflowText.ClassScopeSectionTitle(true).Contains("未打开")
+            && WorkflowText.ClassScopeSectionTitle(false).Contains("未打开班级"),
+            "班级设置段落标题没有区分是否打开班级");
+        Assert(WorkflowText.ClassScopeSectionSubtitle(true, "三年二班").Contains("三年二班")
+            && WorkflowText.ClassScopeSectionSubtitle(true, "三年二班").Contains("下次自动排座"),
+            "班级设置段落说明缺少生效范围或生效时机");
+        Assert(WorkflowText.ClassScopeSectionSubtitle(false, null).Contains("本机配置")
+            && WorkflowText.ClassScopeSectionSubtitle(false, null).Contains("默认值"),
+            "未打开班级时没有说明修改会写入本机配置成为默认值");
+        Assert(WorkflowText.ClassScopeSectionSubtitle(true, null).Contains("当前班级"),
+            "班级名为空时说明文案缺少兜底称呼");
+        Assert(!WorkflowText.SettingsScopeSummary(false, 27, 8).Contains("本班")
+            && WorkflowText.SettingsScopeSummary(true, 27, 8).Contains("本班 8 项"),
+            "设置数量说明在未打开班级时仍写“本班”");
+        Assert(WorkflowText.SettingGroupNote("学生属性显示").Contains("恢复默认列"),
+            "学生属性分组没有说明名单页“列”菜单的覆盖关系");
+        Assert(WorkflowText.SettingGroupNote("座位卡片") == ""
+            && WorkflowText.SettingGroupNote(null) == "",
+            "没有额外说明的分组不应出现补充文案");
+        // 班级设置写不进去时（排座中/演示模式），界面不能照旧显示“已保存”。
+        Assert(!WorkflowText.SettingsClassChangeBlockedNote(true).EndsWith("已保存")
+            && WorkflowText.SettingsClassChangeBlockedNote(true).Contains("已保存")
+            && WorkflowText.SettingsClassChangeBlockedNote(false).Contains("本班设置未写入"),
+            "班级设置写入被拒绝时的提示不准确");
+        Assert(WorkflowText.SettingsResetResultNote(0, false).Contains("本来就是默认值"),
+            "无改动的恢复默认值被报告成已恢复");
+        Assert(WorkflowText.SettingsResetResultNote(3, false).Contains("3 项")
+            && WorkflowText.SettingsResetResultNote(0, true).Contains("跟随全局"),
+            "恢复默认值的结果说明没有按实际改动区分");
+    }
+
+    /// <summary>为目录里的每一项挑一个合法且与当前值不同的取值。</summary>
+    private static string SampleAlternativeSettingValue(AppSettings settings, SettingDescriptor desc)
+    {
+        string current = SettingsStore.Get(settings, desc.Key);
+        if (desc.Kind == SettingKind.Bool) return current == "True" ? "False" : "True";
+        if (desc.Kind == SettingKind.Enum)
+        {
+            foreach (string candidate in desc.EnumValues)
+            {
+                if (candidate != current) return candidate;
+            }
+            return current;
+        }
+        string min = desc.Min.ToString();
+        string max = desc.Max.ToString();
+        if (current == min) return max;
+        // 座位最小/最大宽度有“最大不小于最小”的联动，取样时保持自洽。
+        if (desc.Key == "MinSeatWidth")
+        {
+            int currentMax = int.Parse(SettingsStore.Get(settings, "MaxSeatWidth"));
+            return int.Parse(min) <= currentMax ? min : max;
+        }
+        if (desc.Key == "MaxSeatWidth")
+        {
+            int currentMin = int.Parse(SettingsStore.Get(settings, "MinSeatWidth"));
+            return int.Parse(min) >= currentMin ? min : max;
+        }
+        return min;
+    }
+
+    private static void WriteSectionedIni(string path, List<string> entries)
+    {
+        Dictionary<string, List<string>> bySection = [];
+        foreach (string entry in entries)
+        {
+            int bar = entry.IndexOf('|');
+            string section = bar < 0 ? "General" : entry[..bar];
+            string line = bar < 0 ? entry : entry[(bar + 1)..];
+            if (!bySection.TryGetValue(section, out List<string> lines))
+            {
+                lines = [];
+                bySection[section] = lines;
+            }
+            lines.Add(line);
+        }
+        List<string> text = [];
+        foreach (KeyValuePair<string, List<string>> pair in bySection)
+        {
+            text.Add("[" + pair.Key + "]");
+            text.AddRange(pair.Value);
+        }
+        File.WriteAllText(path, string.Join(Environment.NewLine, text.ToArray()) + Environment.NewLine);
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

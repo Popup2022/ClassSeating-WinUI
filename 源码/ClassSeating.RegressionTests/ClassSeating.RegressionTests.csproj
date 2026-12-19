@@ -75,6 +75,7 @@
     <Compile Include="..\WinUI\Models\SettingsCatalog.cs" Link="Models\SettingsCatalog.cs" />
     <Compile Include="..\WinUI\Helpers\StatsSnapshotMetrics.cs" Link="Helpers\StatsSnapshotMetrics.cs" />
     <Compile Include="..\WinUI\Helpers\WorkflowText.cs" Link="Helpers\WorkflowText.cs" />
+    <Compile Include="..\WinUI\Helpers\SettingsStore.cs" Link="Helpers\SettingsStore.cs" />
     <Compile Include="..\WinUI\Services\ClassLibraryService.cs" Link="Services\ClassLibraryService.cs" />
     <Compile Include="..\WinUI\Models\AppSettings.cs" Link="Models\AppSettings.cs" />
     <Compile Include="..\WinUI\Services\FairnessAnalyzer.cs" Link="Services\FairnessAnalyzer.cs" />

@@ -150,8 +150,13 @@ namespace ClassSeating.WinUI.Pages
 
         private void ApplySeatingChanged()
         {
-            EndSnapshotPreview(false);
-            _chart.ResetViolationOverlay();
+            // 只改显示偏好（座位图大小、学生属性显示等）时座位与规则都没变，
+            // 不该因此丢掉正在查看的快照预览，也不该把用户关掉的违规高亮重新打开。
+            if (!_state.IsDisplayOnlyRefresh)
+            {
+                EndSnapshotPreview(false);
+                _chart.ResetViolationOverlay();
+            }
             RefreshChart();
             RefreshSnapshots();
             UpdateSnapshotCount();
