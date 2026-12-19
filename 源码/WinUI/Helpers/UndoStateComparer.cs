@@ -191,6 +191,15 @@ namespace ClassSeating.WinUI.Helpers
             return true;
         }
 
+        /// <summary>
+        /// 规则编辑器草稿与当前活规则是否逐项一致（与撤销状态同一字段口径，含规则架归属）。
+        /// 供“保存无变化则不压撤销栈”复用，避免两处比较标准漂移。
+        /// </summary>
+        public static bool SameRuleContent(SeatingRule left, SeatingRule right)
+        {
+            return SameRule(left, right);
+        }
+
         private static bool SameRule(SeatingRule left, SeatingRule right)
         {
             if (ReferenceEquals(left, right)) return true;

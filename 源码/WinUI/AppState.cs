@@ -1451,6 +1451,10 @@ namespace ClassSeating.WinUI
                 return null;
             }
 
+            // 内联班级改名可能尚未提交（F5 直接排座不会让输入框失焦）。先按“更早的一步”压入改名撤销点，
+            // 再捕获排座起点；否则改名的撤销点会晚于“自动排座”，两步互相污染且可能整步丢失。
+            CommitInlineRenameEdit();
+
             ClassGroup classAtStart = Class;
             long revisionAtStart = Revision;
             UiState before = CaptureState();

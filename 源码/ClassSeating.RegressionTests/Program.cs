@@ -377,7 +377,8 @@ internal static class Program
             Test("保存替换失败错误映射准确", ReplaceFailureErrorMappingIsAccurate),
             Test("配置损坏备份失败与关闭动作枚举校验", SettingsCorruptBackupAndCloseActionValidation),
             Test("数据目录目标占用检测与孤儿临时文件前缀清理", DataDirectoryTargetAndTabTempCleanup),
-            Test("导入超长字段提示与重复学号空行边界", ImportLongFieldsAndDuplicateNumberBoundaries)
+            Test("导入超长字段提示与重复学号空行边界", ImportLongFieldsAndDuplicateNumberBoundaries),
+            Test("规则保存无变化判定含规则架归属", RuleSaveUnchangedGuardMatchesEditorSemantics)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -8717,6 +8718,79 @@ internal static class Program
             && !UndoChangeGuard.AnyGroupChange(groupStudents, "一组")
             && UndoChangeGuard.AnyGroupChange(groupStudents, "二组"),
             "班干部与小组批量操作无变化判定错误");
+    }
+
+    private static void RuleSaveUnchangedGuardMatchesEditorSemantics()
+    {
+        SeatingRule child = new(RuleType.SameRowRequired, "子规则")
+        {
+            Id = "rule-child",
+            Usage = RuleUsage.SubRuleOnly,
+            FolderId = "folder-1"
+        };
+        SeatingRule standalone = new(RuleType.SameRowRequired, "独立规则") { Id = "rule-alone" };
+        SeatingRule outsider = new(RuleType.SameDeskmateAsPrev, "同桌规则") { Id = "rule-outsider" };
+        SeatingRule parent = new(RuleType.CompositeAnd, "上级规则组")
+        {
+            Id = "rule-parent",
+            IsComposite = true,
+            ChildRuleIds = [child.Id]
+        };
+        List<SeatingRule> rules = [child, standalone, outsider, parent];
+        List<SeatingRule> noParents = [];
+        List<SeatingRule> parentList = [parent];
+
+        Assert(UndoChangeGuard.RuleSaveUnchanged(rules, child, RuleTree.CloneRule(child), noParents),
+            "字段完全一致的规则保存应判定为无变化，不压空撤销步");
+
+        SeatingRule lostFolder = RuleTree.CloneRule(child);
+        lostFolder.FolderId = null;
+        Assert(!UndoChangeGuard.RuleSaveUnchanged(rules, child, lostFolder, noParents),
+            "草稿丢失规则架归属会把规则甩回根目录，必须按有变化处理");
+
+        SeatingRule renamed = RuleTree.CloneRule(child);
+        renamed.Name = "改了名称";
+        SeatingRule reprioritized = RuleTree.CloneRule(child);
+        reprioritized.Priority = RulePriority.High;
+        SeatingRule reparametrized = RuleTree.CloneRule(child);
+        reparametrized.Parameters["guardKey"] = "1";
+        SeatingRule reorderedStudents = RuleTree.CloneRule(child);
+        reorderedStudents.StudentIds = ["s2", "s1"];
+        SeatingRule flipped = RuleTree.CloneRule(child);
+        flipped.IsEnabled = false;
+        Assert(!UndoChangeGuard.RuleSaveUnchanged(rules, child, renamed, noParents)
+            && !UndoChangeGuard.RuleSaveUnchanged(rules, child, reprioritized, noParents)
+            && !UndoChangeGuard.RuleSaveUnchanged(rules, child, reparametrized, noParents)
+            && !UndoChangeGuard.RuleSaveUnchanged(rules, child, reorderedStudents, noParents)
+            && !UndoChangeGuard.RuleSaveUnchanged(rules, child, flipped, noParents),
+            "名称/优先级/参数/名单顺序/启停变化都应判定为有变化");
+
+        SeatingRule aloneClone = RuleTree.CloneRule(standalone);
+        Assert(!UndoChangeGuard.RuleSaveUnchanged(rules, standalone, aloneClone, parentList),
+            "独立生效仍挂在上级规则组下时保存会摘除引用，不能按无变化处理");
+        Assert(UndoChangeGuard.RuleSaveUnchanged(rules, standalone, RuleTree.CloneRule(standalone), noParents),
+            "已独立且确无上级引用时应判定为无变化");
+
+        SeatingRule cleanGroup = new(RuleType.CompositeAnd, "规则组")
+        {
+            Id = "group-clean",
+            IsComposite = true,
+            ChildRuleIds = [child.Id]
+        };
+        SeatingRule dirtyGroup = new(RuleType.CompositeAnd, "规则组")
+        {
+            Id = "group-dirty",
+            IsComposite = true,
+            ChildRuleIds = [child.Id, outsider.Id]
+        };
+        Assert(UndoChangeGuard.RuleSaveUnchanged(rules, cleanGroup, RuleTree.CloneRule(cleanGroup), noParents),
+            "子规则参与方式已一致时规则组保存应判定为无变化");
+        Assert(!UndoChangeGuard.RuleSaveUnchanged(rules, dirtyGroup, RuleTree.CloneRule(dirtyGroup), noParents),
+            "子规则仍需改为“仅作为子规则生效”时应判定为有变化");
+
+        Assert(!UndoChangeGuard.RuleSaveUnchanged(rules, null, RuleTree.CloneRule(child), noParents)
+            && !UndoChangeGuard.RuleSaveUnchanged(rules, child, null, noParents),
+            "缺少活规则或草稿（新建规则）必须按有变化处理，不能漏压撤销");
     }
 
     private static void LayoutInputFallbackMatchesCurrent()

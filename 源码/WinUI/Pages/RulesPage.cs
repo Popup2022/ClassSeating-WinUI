@@ -2814,6 +2814,9 @@ namespace ClassSeating.WinUI.Pages
                 RuleType = info.Type,
                 IsEnabled = _editing == null || _editing.IsEnabled
             };
+            // 规则架归属只由“移动规则到规则架/批量移动”维护：编辑器保存必须沿用原归属，
+            // 否则在规则架里改一处内容就会让整条规则跳回根目录并写进文件。
+            if (_editing != null) rule.FolderId = _editing.FolderId;
 
             // 未知规则在编辑器里用回退类型展示；未改变类型时保留原始文本，
             // 一旦用户选择其他已知类型，就清除未知标记并按新类型保存。
@@ -3118,6 +3121,16 @@ namespace ClassSeating.WinUI.Pages
             parentsBefore = liveEditing == null ? [] : RuleTree.GetParentGroups(rules, rule.Id);
             List<string> oldChildIds = liveEditing != null && liveEditing.ChildRuleIds != null
                 ? [.. liveEditing.ChildRuleIds] : [];
+
+            // 内容、规则架归属与子规则参与方式都没有变化时不压栈：否则会多出一个看不出效果的
+            // 空撤销步骤、清掉重做栈，还会把仍然有效的最近排座结果误判为过期。
+            if (liveEditing != null
+                && UndoChangeGuard.RuleSaveUnchanged(rules, liveEditing, rule, parentsBefore))
+            {
+                LoadRuleToEditor(liveEditing);
+                _state.RaiseStatus("规则内容没有变化");
+                return;
+            }
 
             // 按 Id 查找原规则：上移/下移/增删之后下标会失效，不能直接用它定位
             if (!_state.PushUndo(_editing == null ? "新建规则" : "保存规则")) return;

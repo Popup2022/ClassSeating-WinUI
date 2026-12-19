@@ -182,6 +182,29 @@ namespace ClassSeating.WinUI.Helpers
             return RuleTree.GetParentGroups(group.Rules, rule.Id).Count == 0;
         }
 
+        /// <summary>
+        /// 规则编辑器“保存”是否没有任何实际效果：草稿与当前活规则逐项一致，且不会产生副作用
+        /// （“独立生效”不会把规则从上级规则组摘出、组合规则的子规则参与方式无需回改）。
+        /// 命中时调用方应跳过压栈，否则会留下一个看不出效果的空撤销步骤并误清空重做栈。
+        /// </summary>
+        public static bool RuleSaveUnchanged(List<SeatingRule> rules, SeatingRule live,
+            SeatingRule draft, List<SeatingRule> parentsBefore)
+        {
+            if (live == null || draft == null) return false;
+            if (!UndoStateComparer.SameRuleContent(live, draft)) return false;
+            if (draft.Usage == RuleUsage.Standalone && parentsBefore != null
+                && parentsBefore.Count > 0) return false;
+            if (!draft.IsComposite || draft.ChildRuleIds == null) return true;
+            foreach (string id in draft.ChildRuleIds)
+            {
+                SeatingRule child = RuleTree.Find(rules, id);
+                // 子规则缺失时保存会改写引用，属于实际变化；参与方式尚未标记为子规则也要改写。
+                if (child == null) return false;
+                if (child.Usage != RuleUsage.SubRuleOnly) return false;
+            }
+            return true;
+        }
+
         public static bool AnyLeaderStateChange(IEnumerable<Student> students, bool leader)
         {
             if (students == null) return false;
