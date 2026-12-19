@@ -113,7 +113,7 @@ namespace ClassSeating.WinUI.Services
 
         public static List<LibraryItem> ScanFolder(string folder, List<string> favorites,
             string search, string source, CancellationToken token = default(CancellationToken),
-            IList<string> warnings = null)
+            IList<string> warnings = null, IList<string> notices = null)
         {
             List<LibraryItem> result = [];
             if (string.IsNullOrEmpty(folder)) return result;
@@ -144,7 +144,13 @@ namespace ClassSeating.WinUI.Services
                 foreach (FileInfo info in infos)
                 {
                     if (token.IsCancellationRequested) return result;
-                    if (count >= MaxScanPerFolder) break;
+                    if (count >= MaxScanPerFolder)
+                    {
+                        // 每目录只列最近 MaxScanPerFolder 条：静默截断会让“共 N 个”看起来像全部，需要提示。
+                        notices?.Add(FolderLabel(folder) + " 的班级文件多于 " + MaxScanPerFolder
+                            + " 个，仅列出最近 " + MaxScanPerFolder + " 个");
+                        break;
+                    }
                     LibraryItem item = ReadInfo(info.FullName, IsFavorite(favorites, info.FullName), token);
                     if (token.IsCancellationRequested) return result;
                     item.Source = source;
@@ -173,10 +179,11 @@ namespace ClassSeating.WinUI.Services
         /// <summary>
         /// 与班级库页面一致的条目构建路径：合并收藏、最近打开与目录扫描结果。
         /// 搜索词会传入每个目录的扫描，使超出单目录 300 条上限的旧文件也能按关键词命中。
+        /// <paramref name="warnings"/> 记录扫不了的目录，<paramref name="notices"/> 记录被 300 条上限截断的目录。
         /// </summary>
         public static List<LibraryItem> BuildItems(List<string> favorites, List<string> recents,
             List<string> folders, string search, CancellationToken token = default(CancellationToken),
-            IList<string> warnings = null)
+            IList<string> warnings = null, IList<string> notices = null)
         {
             List<LibraryItem> items = [];
             Dictionary<string, LibraryItem> seen = new(StringComparer.OrdinalIgnoreCase);
@@ -233,7 +240,7 @@ namespace ClassSeating.WinUI.Services
                 if (string.IsNullOrEmpty(folderPath) || !seenFolders.Add(folderPath)) continue;
                 List<LibraryItem> scanned = ScanFolder(
                     folderPath, favoriteList, search, "目录 · " + FolderLabel(folderPath), token,
-                    warnings);
+                    warnings, notices);
                 foreach (LibraryItem item in scanned)
                 {
                     string key = PathIdentity.NormalizePath(item.Path) ?? item.Path;

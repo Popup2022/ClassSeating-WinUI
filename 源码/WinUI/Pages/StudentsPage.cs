@@ -1244,6 +1244,8 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task BulkEditSelectedAsync()
         {
+            // 与添加/编辑/删除一致：菜单打开后到点击之间可能已进入排座或演示模式，动作前再确认一次。
+            if (!EnsureCanModifyStudents()) return;
             ClassGroup group = _state.Class;
             List<Student> selected = GetSelectedStudents();
             if (selected.Count == 0 || group == null)
@@ -1690,7 +1692,7 @@ namespace ClassSeating.WinUI.Pages
             _maxHeight = double.NaN;
             _minGrade = double.NaN;
             _maxVision = double.NaN;
-            _secondarySort.Clear();
+            // 排序（含表头叠加的次要排序键）不属于筛选条件：与按钮“清空搜索与所有筛选条件”同口径，清除筛选不改排序。
             _suppressFilters = false;
             UpdateSortUi();
             RefreshList();
@@ -1904,7 +1906,7 @@ namespace ClassSeating.WinUI.Pages
 
             MenuFlyoutItem selectAll = new()
             {
-                Text = "全选",
+                Text = "全选当前列表",
                 IsEnabled = hasRows && !allSelected,
                 KeyboardAcceleratorTextOverride = "Ctrl+A"
             };

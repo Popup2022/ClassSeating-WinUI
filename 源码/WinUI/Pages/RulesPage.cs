@@ -564,6 +564,15 @@ namespace ClassSeating.WinUI.Pages
                 }
 
                 List<object> entries = BuildListEntries();
+                // 批量操作与“全选当前显示的规则”同口径：被筛选/折叠隐藏的规则不再保留勾选，
+                // 避免启用、停用、移动或删除作用在列表里看不到的规则上。
+                if (_multiChecked.Count > 0)
+                {
+                    HashSet<string> visibleIds = [];
+                    foreach (SeatingRule visible in _flatRules)
+                        if (visible != null) visibleIds.Add(visible.Id);
+                    _multiChecked.RemoveWhere(id => !visibleIds.Contains(id));
+                }
                 CollectViolationCounts();
                 int enabled = 0;
                 // 统计全量规则而非仅当前可见的 _flatRules：折叠的规则组内子规则、筛选隐藏项也属于文档规则。
@@ -616,6 +625,20 @@ namespace ClassSeating.WinUI.Pages
             return RuleTree.GetSiblings(_state.Class.Rules, _state.Class.RuleFolders, rule);
         }
 
+        /// <summary>
+        /// 要交换位置的那条同级规则此刻是否显示在列表里：搜索/启用状态/类型筛选会把相邻同级规则隐藏，
+        /// 此时交换只改到底层顺序，界面看上去毫无变化，还会留下一条“看不出效果”的撤销步骤。
+        /// </summary>
+        private bool IsMoveNeighbourVisible(List<SeatingRule> siblings, int index, int offset)
+        {
+            if (siblings == null || index < 0 || index >= siblings.Count) return false;
+            int target = index + offset;
+            if (target < 0 || target >= siblings.Count) return false;
+            SeatingRule neighbour = siblings[target];
+            if (neighbour == null) return false;
+            return _flatRules.Exists(r => r != null && r.Id == neighbour.Id);
+        }
+
         private void UpdateRuleActionButtons()
         {
             SeatingRule rule = GetSelectedRule();
@@ -625,10 +648,14 @@ namespace ClassSeating.WinUI.Pages
             int count = siblings.Count;
             bool hasRule = rule != null && group != null;
             bool sortedView = CboSortRules.SelectedIndex != 0;
+            bool upVisible = IsMoveNeighbourVisible(siblings, index, -1);
+            bool downVisible = IsMoveNeighbourVisible(siblings, index, 1);
+            bool canUp = hasRule && InteractionPolicy.CanMoveRuleUp(index, sortedView, upVisible);
+            bool canDown = hasRule && InteractionPolicy.CanMoveRuleDown(index, count, sortedView, downVisible);
             BtnDuplicateRule.IsEnabled = hasRule;
             BtnDeleteRule.IsEnabled = hasRule;
-            BtnMoveUp.IsEnabled = hasRule && InteractionPolicy.CanMoveRuleUp(index, sortedView);
-            BtnMoveDown.IsEnabled = hasRule && InteractionPolicy.CanMoveRuleDown(index, count, sortedView);
+            BtnMoveUp.IsEnabled = canUp;
+            BtnMoveDown.IsEnabled = canDown;
             bool alreadyStandalone = hasRule && UndoChangeGuard.RuleAlreadyStandalone(group, rule);
             BtnMakeStandalone.IsEnabled = hasRule && !alreadyStandalone;
             string sortMode = CboSortRules.SelectedIndex == 1 ? "按优先级"
@@ -641,11 +668,15 @@ namespace ClassSeating.WinUI.Pages
             ToolTipService.SetToolTip(BtnMoveUp,
                 !hasRule ? "请先选择一条规则"
                 : sortedView ? "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再上移"
-                : index <= 0 ? "已在同级规则最上方" : "上移（与同级上一条规则交换顺序）");
+                : index <= 0 ? "已在同级规则最上方"
+                : !upVisible ? "上一条同级规则已被当前筛选隐藏，上移不会改变可见顺序；请先清除筛选再调整顺序"
+                : "上移（与同级上一条规则交换顺序）");
             ToolTipService.SetToolTip(BtnMoveDown,
                 !hasRule ? "请先选择一条规则"
                 : sortedView ? "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再下移"
-                : index < 0 || index >= count - 1 ? "已在同级规则最下方" : "下移（与同级下一条规则交换顺序）");
+                : index < 0 || index >= count - 1 ? "已在同级规则最下方"
+                : !downVisible ? "下一条同级规则已被当前筛选隐藏，下移不会改变可见顺序；请先清除筛选再调整顺序"
+                : "下移（与同级下一条规则交换顺序）");
             ToolTipService.SetToolTip(BtnMakeStandalone,
                 !hasRule ? "请先选择一条规则"
                 : alreadyStandalone ? "当前规则已独立生效" : "把当前规则移出所属规则组，单独生效");
@@ -3440,7 +3471,17 @@ namespace ClassSeating.WinUI.Pages
         private void MoveRuleToFolder(SeatingRule rule, string folderId)
         {
             folderId ??= "";
-            if (rule == null || string.Equals(rule.FolderId ?? "", folderId, StringComparison.Ordinal)) return;
+            if (rule == null) return;
+            // 子规则在列表里跟随所属规则组显示，规则架只作用于顶层规则；
+            // 直接写 FolderId 界面毫无变化，还会谎报“已移动”。
+            if (rule.Id != null && _state.Class != null
+                && RuleTree.GetParentGroups(_state.Class.Rules, rule.Id).Count > 0)
+            {
+                _state.RaiseStatus("“" + RuleTree.DisplayName(rule)
+                    + "”是规则组内的子规则，位置跟随所属规则组；如需单独归类，请先设为独立生效");
+                return;
+            }
+            if (string.Equals(rule.FolderId ?? "", folderId, StringComparison.Ordinal)) return;
             string targetName = string.IsNullOrEmpty(folderId)
                 ? "根目录"
                 : _state.Class?.RuleFolders?.Find(f => f.Id == folderId)?.Name ?? "规则架";
@@ -3615,13 +3656,30 @@ namespace ClassSeating.WinUI.Pages
             batch.Items.Add(disable);
 
             MenuFlyoutSubItem move = new() { Text = "批量移入规则架" };
-            string currentFolder = checkedRules.Count > 0 ? checkedRules[0].FolderId : "";
+            // 只有勾选的规则全都在同一位置时才标“当前位置”，跨规则架勾选时不误导单一归属。
+            string currentFolder = null;
+            if (checkedRules.Count > 0)
+            {
+                string first = checkedRules[0].FolderId ?? "";
+                bool uniform = true;
+                foreach (SeatingRule checkedRule in checkedRules)
+                {
+                    if (checkedRule != null
+                        && !string.Equals(checkedRule.FolderId ?? "", first, StringComparison.Ordinal))
+                    {
+                        uniform = false;
+                        break;
+                    }
+                }
+                if (uniform) currentFolder = first;
+            }
+            bool atRoot = currentFolder != null && currentFolder.Length == 0;
             move.Tag = checkedRules;
             List<RuleFolder> folders = GetSortedFolders();
             MenuFlyoutItem root = new()
             {
-                Text = string.IsNullOrEmpty(currentFolder) ? "根目录（当前位置）" : "根目录",
-                IsEnabled = !string.IsNullOrEmpty(currentFolder)
+                Text = atRoot ? "根目录（当前位置）" : "根目录",
+                IsEnabled = !atRoot
             };
             root.Click += (_, _) => { BatchMoveCheckedToFolder(null); };
             move.Items.Add(root);
@@ -3630,7 +3688,8 @@ namespace ClassSeating.WinUI.Pages
             {
                 int depth = GetFolderDepth(folder);
                 string indent = new('　', Math.Min(depth, 6));
-                bool current = string.Equals(folder.Id, currentFolder, StringComparison.Ordinal);
+                bool current = currentFolder != null
+                    && string.Equals(folder.Id, currentFolder, StringComparison.Ordinal);
                 MenuFlyoutItem item = new()
                 {
                     Text = indent + folder.Name + (current ? "（当前位置）" : ""),
@@ -3651,10 +3710,33 @@ namespace ClassSeating.WinUI.Pages
 
         private void BatchMoveCheckedToFolder(string folderId)
         {
-            List<SeatingRule> rules = GetCheckedRules();
-            if (rules.Count == 0) return;
+            List<SeatingRule> checkedRules = GetCheckedRules();
+            if (checkedRules.Count == 0) return;
             folderId ??= "";
-            if (rules.TrueForAll(r => string.Equals(r.FolderId ?? "", folderId, StringComparison.Ordinal))) return;
+            if (_state.Class == null) return;
+            // 规则架只决定顶层规则的位置，子规则跟随所属规则组显示，跳过以免写入无效的归属并谎报数量。
+            List<SeatingRule> rules = [];
+            int skipped = 0;
+            foreach (SeatingRule rule in checkedRules)
+            {
+                if (rule == null) continue;
+                if (rule.Id != null && RuleTree.GetParentGroups(_state.Class.Rules, rule.Id).Count > 0)
+                {
+                    skipped++;
+                    continue;
+                }
+                rules.Add(rule);
+            }
+            if (rules.Count == 0)
+            {
+                _state.RaiseStatus("已勾选的规则都是规则组内的子规则，位置跟随所属规则组；如需单独归类，请先设为独立生效");
+                return;
+            }
+            if (rules.TrueForAll(r => string.Equals(r.FolderId ?? "", folderId, StringComparison.Ordinal)))
+            {
+                _state.RaiseStatus("已勾选的规则已经在该位置");
+                return;
+            }
             if (!_state.PushUndo("批量移动规则")) return;
             foreach (SeatingRule rule in rules) rule.FolderId = folderId;
             if (!string.IsNullOrEmpty(folderId)) _collapsedFolders.Remove(folderId);
@@ -3664,7 +3746,8 @@ namespace ClassSeating.WinUI.Pages
             string targetName = string.IsNullOrEmpty(folderId)
                 ? "根目录"
                 : _state.Class?.RuleFolders?.Find(f => f.Id == folderId)?.Name ?? "规则架";
-            _state.RaiseStatus("已将 " + rules.Count + " 条规则移动到" + targetName);
+            _state.RaiseStatus("已将 " + rules.Count + " 条规则移动到" + targetName
+                + (skipped > 0 ? "（另有 " + skipped + " 条子规则跟随所属规则组，未移动）" : ""));
         }
 
         private void FolderItem_RightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -4092,7 +4175,13 @@ namespace ClassSeating.WinUI.Pages
             if (rule == null || _state.Class == null) return;
             List<SeatingRule> siblings = GetRuleSiblings(rule);
             int index = siblings.IndexOf(rule);
-            if (!InteractionPolicy.CanMoveRuleUp(index, false)) return;
+            bool neighbourVisible = IsMoveNeighbourVisible(siblings, index, -1);
+            if (!InteractionPolicy.CanMoveRuleUp(index, false, neighbourVisible))
+            {
+                if (index > 0 && !neighbourVisible)
+                    _state.RaiseStatus("上一条同级规则已被当前筛选隐藏，上移不会改变可见顺序；请先清除筛选再调整顺序");
+                return;
+            }
             if (!RuleTree.CanMoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, -1)) return;
             if (!_state.PushUndo("上移规则")) return;
             if (!RuleTree.MoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, -1)) return;
@@ -4113,7 +4202,13 @@ namespace ClassSeating.WinUI.Pages
             if (rule == null || _state.Class == null) return;
             List<SeatingRule> siblings = GetRuleSiblings(rule);
             int index = siblings.IndexOf(rule);
-            if (!InteractionPolicy.CanMoveRuleDown(index, siblings.Count, false)) return;
+            bool neighbourVisible = IsMoveNeighbourVisible(siblings, index, 1);
+            if (!InteractionPolicy.CanMoveRuleDown(index, siblings.Count, false, neighbourVisible))
+            {
+                if (index >= 0 && index < siblings.Count - 1 && !neighbourVisible)
+                    _state.RaiseStatus("下一条同级规则已被当前筛选隐藏，下移不会改变可见顺序；请先清除筛选再调整顺序");
+                return;
+            }
             if (!RuleTree.CanMoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, 1)) return;
             if (!_state.PushUndo("下移规则")) return;
             if (!RuleTree.MoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, 1)) return;
@@ -4273,25 +4368,31 @@ namespace ClassSeating.WinUI.Pages
             flyout.Items.Add(presets);
 
             bool sortedView = CboSortRules.SelectedIndex != 0;
+            bool upVisible = IsMoveNeighbourVisible(siblings, ruleIndex, -1);
+            bool downVisible = IsMoveNeighbourVisible(siblings, ruleIndex, 1);
             string sortMode = CboSortRules.SelectedIndex == 1 ? "按优先级"
                 : (CboSortRules.SelectedIndex == 2 ? "按名称" : "");
             MenuFlyoutItem moveUp = new()
             {
                 Text = "上移",
-                IsEnabled = InteractionPolicy.CanMoveRuleUp(ruleIndex, sortedView)
+                IsEnabled = InteractionPolicy.CanMoveRuleUp(ruleIndex, sortedView, upVisible)
             };
             if (sortedView)
                 ToolTipService.SetToolTip(moveUp, "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再上移");
+            else if (ruleIndex > 0 && !upVisible)
+                ToolTipService.SetToolTip(moveUp, "上一条同级规则已被当前筛选隐藏，上移不会改变可见顺序");
             moveUp.Click += (_, _) => { BtnMoveUp_Click(null, null); };
             flyout.Items.Add(moveUp);
 
             MenuFlyoutItem moveDown = new()
             {
                 Text = "下移",
-                IsEnabled = InteractionPolicy.CanMoveRuleDown(ruleIndex, ruleCount, sortedView)
+                IsEnabled = InteractionPolicy.CanMoveRuleDown(ruleIndex, ruleCount, sortedView, downVisible)
             };
             if (sortedView)
                 ToolTipService.SetToolTip(moveDown, "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再下移");
+            else if (ruleIndex >= 0 && ruleIndex < ruleCount - 1 && !downVisible)
+                ToolTipService.SetToolTip(moveDown, "下一条同级规则已被当前筛选隐藏，下移不会改变可见顺序");
             moveDown.Click += (_, _) => { BtnMoveDown_Click(null, null); };
             flyout.Items.Add(moveDown);
 
@@ -4318,7 +4419,15 @@ namespace ClassSeating.WinUI.Pages
             delete.Click += (_, _) => { BtnDeleteRule_Click(null, null); };
             flyout.Items.Add(delete);
 
-            MenuFlyoutSubItem moveToFolder = new() { Text = "移入规则架", Tag = rule };
+            MenuFlyoutSubItem moveToFolder = new()
+            {
+                Text = "移入规则架",
+                Tag = rule,
+                IsEnabled = parents.Count == 0
+            };
+            if (parents.Count > 0)
+                ToolTipService.SetToolTip(moveToFolder,
+                    "子规则的位置跟随所属规则组；请先设为独立生效，再移入规则架");
             FillMoveToFolderMenu(moveToFolder, rule.FolderId ?? "");
             flyout.Items.Add(moveToFolder);
 

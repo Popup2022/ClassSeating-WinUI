@@ -88,11 +88,13 @@ namespace ClassSeating.WinUI.Pages
             string focus = _pendingFocusPath;
             if (string.IsNullOrEmpty(focus)) return;
             string focusSearch = Path.GetFileNameWithoutExtension(focus);
-            if (string.IsNullOrEmpty(_searchBox.Text)) _searchBox.Text = focusSearch;
+            // 扫描期间用户可能已用 ✕ 或手删清空搜索词：尊重用户的清空，不再把定位词写回搜索框
+            // （否则清空动作被旧扫描结果复活，还会再触发一次多余的防抖刷新）。
+            if (!string.IsNullOrEmpty(_searchBox.Text)) focusSearch = _searchBox.Text;
             ApplyFilter(focus);
             bool refreshRunning = _refreshCts != null;
             bool refreshUsesSearch = refreshRunning && string.Equals(
-                (_refreshSearch ?? "").Trim(), (_searchBox.Text ?? "").Trim(),
+                (_refreshSearch ?? "").Trim(), focusSearch.Trim(),
                 StringComparison.OrdinalIgnoreCase);
             LibraryFocusAction action = LibraryFocusPolicy.Resolve(true, SelectedItem != null,
                 scanCompleted, refreshRunning, refreshUsesSearch);
@@ -164,7 +166,7 @@ namespace ClassSeating.WinUI.Pages
             _lblHint = new TextBlock
             {
                 Style = StyleOf("QuietTextStyle"),
-                Text = "目录扫描仅限单层 *.seat 文件；自动保存与备份文件已自动纳入。"
+                Text = "目录扫描仅限单层 *.seat 文件，每目录最多列出最近 300 个；自动保存与备份文件已自动纳入。"
             };
             AutomationProperties.SetLiveSetting(_lblHint, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
             host.Children.Add(_lblHint);
@@ -419,9 +421,10 @@ namespace ClassSeating.WinUI.Pages
             try
             {
                 List<string> scanWarnings = [];
+                List<string> scanNotices = [];
                 List<LibraryItem> items = await Task.Run(
                     () => ClassLibraryService.BuildItems(favorites, recents, folders, search, cts.Token,
-                        scanWarnings));
+                        scanWarnings, scanNotices));
                 if (cts.IsCancellationRequested || generation != _refreshGeneration) return;
                 string currentSearch = _searchBox.Text ?? "";
                 if (LibraryFocusPolicy.ShouldRescheduleStaleSearch(true, search, currentSearch))
@@ -437,11 +440,17 @@ namespace ClassSeating.WinUI.Pages
                 string warningText = scanWarnings.Count == 0 ? ""
                     : "；另有 " + scanWarnings.Count + " 个目录未能扫描：" + scanWarnings[0]
                         + (scanWarnings.Count > 1 ? " 等" : "");
+                string noticeText = scanNotices.Count == 0 ? ""
+                    : "；" + scanNotices.Count + " 个目录文件较多已截断：" + scanNotices[0]
+                        + (scanNotices.Count > 1 ? " 等" : "");
                 _lblHint.Text = countPrefix + _items.Count + " 个文件 · 已扫描 " + folders.Count
                     + " 个目录（单层 *.seat）；收藏、最近打开、当前文件/自动保存/自动备份目录均已纳入。"
-                    + warningText;
-                ToolTipService.SetToolTip(_lblHint, scanWarnings.Count == 0 ? null
-                    : string.Join("\n", scanWarnings));
+                    + warningText + noticeText;
+                List<string> hintDetails = [];
+                hintDetails.AddRange(scanWarnings);
+                hintDetails.AddRange(scanNotices);
+                ToolTipService.SetToolTip(_lblHint, hintDetails.Count == 0 ? null
+                    : string.Join("\n", hintDetails));
                 if (!string.IsNullOrEmpty(_pendingFocusPath)) ApplyPendingFocus(true);
                 else ApplyFilter(selectedPath);
             }

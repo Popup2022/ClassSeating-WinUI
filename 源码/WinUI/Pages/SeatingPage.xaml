@@ -189,7 +189,7 @@
                     <Grid>
                         <TextBox x:Name="TxtSnapshotSearch" PlaceholderText="搜索快照…"
                                  AutomationProperties.Name="搜索快照"
-                                 ToolTipService.ToolTip="按名称或时间搜索，支持正则表达式"
+                                 ToolTipService.ToolTip="按快照名称或说明搜索，支持正则表达式"
                                  TextChanged="SnapshotSearch_TextChanged" />
                         <Button x:Name="BtnClearSnapshotSearch" Content="✕" Width="28" Height="28" Padding="0"
                                 FontSize="11" Style="{StaticResource QuietButtonStyle}"

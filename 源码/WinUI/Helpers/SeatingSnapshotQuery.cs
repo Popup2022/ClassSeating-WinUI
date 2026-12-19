@@ -48,8 +48,9 @@ namespace ClassSeating.WinUI.Helpers
                 SeatingSnapshot sb = snapshots[b];
                 if (sortMode == 0)
                 {
-                    // 快照按新→旧存储：降序保持最新在前，升序反过来。
-                    int cmpTime = a.CompareTo(b);
+                    // “按时间”按创建时间比较：快照列表通常已按新→旧存储，但旧文件或被外部改写的列表
+                    // 未必如此（与 OrderNewestFirst 同一口径），只按列表下标排序会让标签与顺序矛盾。
+                    int cmpTime = CompareByCreateTimeDesc(sa, sb, a, b);
                     return descending ? cmpTime : -cmpTime;
                 }
                 if (sortMode == 1)
@@ -125,6 +126,18 @@ namespace ClassSeating.WinUI.Helpers
                     .Append(snap.Description ?? "").Append('\u001e');
             }
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// 按“创建时间新→旧”比较两份快照：空快照或缺创建时间视为最旧，时间相同保持列表原有先后，
+        /// 与 OrderNewestFirst 同口径，使“按时间”排序不再依赖“列表一定新在前”的存储假设。
+        /// </summary>
+        private static int CompareByCreateTimeDesc(SeatingSnapshot a, SeatingSnapshot b, int indexA, int indexB)
+        {
+            DateTime timeA = a?.CreateTime ?? DateTime.MinValue;
+            DateTime timeB = b?.CreateTime ?? DateTime.MinValue;
+            int cmp = timeB.CompareTo(timeA);
+            return cmp != 0 ? cmp : indexA.CompareTo(indexB);
         }
 
         public static bool HasStats(SeatingSnapshot snap)

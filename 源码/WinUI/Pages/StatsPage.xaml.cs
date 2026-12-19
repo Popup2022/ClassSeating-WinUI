@@ -762,11 +762,18 @@ namespace ClassSeating.WinUI.Pages
 
             if (_metricSnapshots.Count == 0)
             {
-                LblMetricSummary.Text = prefix + " · 还没有快照可供统计";
-                const string noSnapshotHint = "保存几次快照后即可查看变化趋势";
+                // 班级里有快照、但每份快照都没有停在在用座位上的学生时，不能说“还没有快照”。
+                int totalSnapshots = _state.Class?.Snapshots?.Count ?? 0;
+                string emptyText = totalSnapshots > 0
+                    ? totalSnapshots + " 份快照里都没有停在在用座位上的学生，暂无可统计的快照"
+                    : "还没有快照可供统计";
+                string noSnapshotHint = totalSnapshots > 0
+                    ? "先排座并保存快照，再回来查看变化趋势"
+                    : "保存几次快照后即可查看变化趋势";
+                LblMetricSummary.Text = prefix + " · " + emptyText;
                 AddPlaceholder(MetricTableHost, noSnapshotHint);
                 ShowChartPlaceholder(noSnapshotHint);
-                _report.AppendLine(prefix + "：暂无快照数据。");
+                _report.AppendLine(prefix + "：" + emptyText + "。");
                 return;
             }
 
@@ -1226,9 +1233,10 @@ namespace ClassSeating.WinUI.Pages
             for (int i = 0; i < _metricSamples.Count; i++)
             {
                 MetricSample sample = _metricSamples[i];
-                string time = sample.Snapshot?.CreateTime == null || sample.Snapshot.CreateTime == DateTime.MinValue
-                    ? "" : sample.Snapshot.CreateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
                 bool sampleValid = sample != null && !double.IsNaN(sample.Value);
+                DateTime sampleTime = sample?.Snapshot?.CreateTime ?? DateTime.MinValue;
+                string time = sampleTime == DateTime.MinValue
+                    ? "" : sampleTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
                 sb.Append('#').Append(i + 1).Append(',')
                     .Append(ClipboardText.CsvField(time)).Append(',')
                     .Append(StatsDisplayFormatter.MetricValue(sampleValid ? sample.Value : double.NaN)).Append(',')

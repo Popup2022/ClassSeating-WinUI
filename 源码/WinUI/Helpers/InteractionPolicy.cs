@@ -37,16 +37,18 @@ namespace ClassSeating.WinUI.Helpers
         /// <summary>
         /// 规则列表“按优先级/按名称”只是视图排序，底层顺序与显示顺序不一致；
         /// 此时禁止上移/下移，避免点击后界面看似无变化或跨层级交换。
+        /// <paramref name="neighbourVisible"/> 为“要交换的那条同级规则当前是否显示在列表里”：
+        /// 搜索/筛选把相邻同级规则隐藏时，交换只会改到底层顺序，界面毫无变化，同样应当禁用。
         /// </summary>
-        public static bool CanMoveRuleUp(int index, bool sortedView)
+        public static bool CanMoveRuleUp(int index, bool sortedView, bool neighbourVisible = true)
         {
-            return !sortedView && index > 0;
+            return !sortedView && index > 0 && neighbourVisible;
         }
 
-        /// <summary>规则列表中下移可用性：仅在“按层级”视图且未处于末尾时可下移。</summary>
-        public static bool CanMoveRuleDown(int index, int totalCount, bool sortedView)
+        /// <summary>规则列表中下移可用性：仅在“按层级”视图、未处于末尾且要交换的同级规则可见时可下移。</summary>
+        public static bool CanMoveRuleDown(int index, int totalCount, bool sortedView, bool neighbourVisible = true)
         {
-            return !sortedView && index >= 0 && index < totalCount - 1;
+            return !sortedView && index >= 0 && index < totalCount - 1 && neighbourVisible;
         }
 
         /// <summary>导入预览的主按钮门槛：没有任何新增或覆盖动作时不允许点击“导入”，避免确认后才提示无事可做。</summary>

@@ -379,7 +379,8 @@ internal static class Program
             Test("数据目录目标占用检测与孤儿临时文件前缀清理", DataDirectoryTargetAndTabTempCleanup),
             Test("导入超长字段提示与重复学号空行边界", ImportLongFieldsAndDuplicateNumberBoundaries),
             Test("规则保存无变化判定含规则架归属", RuleSaveUnchangedGuardMatchesEditorSemantics),
-            Test("历史快照标注口径与快照顺序归一", SnapshotHistoryUsageAndOrderingProbe)
+            Test("历史快照标注口径与快照顺序归一", SnapshotHistoryUsageAndOrderingProbe),
+            Test("筛选下规则移动与快照时间排序口径", SearchFilterSortInteractionProbe)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -7558,6 +7559,11 @@ internal static class Program
         List<LibraryItem> found = ClassLibraryService.ScanFolder(dir, null, "目标班级", "测试");
         Assert(found.Count == 1 && found[0].ClassName == "目标班级",
             "按名称搜索时目标文件排在第 301 位被漏掉，命中数：" + found.Count);
+        List<string> searchNotices = [];
+        List<string> searchWarnings = [];
+        ClassLibraryService.ScanFolder(dir, null, "目标班级", "测试", default, searchWarnings, searchNotices);
+        Assert(searchNotices.Count == 0,
+            "命中数未达上限时不应报截断提示，实际：" + searchNotices.Count);
 
         // UI 同款构建路径：BuildItems 必须把搜索词传入目录扫描，才能命中超出旧 300 上限的最旧文件。
         List<LibraryItem> builtFound = ClassLibraryService.BuildItems(null, null, [dir], "目标班级");
@@ -7566,13 +7572,18 @@ internal static class Program
             "班级库 UI 构建路径按名称搜索未命中第 301 个旧文件，命中数：" + builtFound.Count);
 
         // 空搜索仍限制为每个目录最多 300 条，按修改时间倒序，不包含更旧的目标文件。
-        List<LibraryItem> builtAll = ClassLibraryService.BuildItems(null, null, [dir], "");
+        List<string> allNotices = [];
+        List<LibraryItem> builtAll = ClassLibraryService.BuildItems(null, null, [dir], "",
+            default, null, allNotices);
         Assert(builtAll.Count == 300, "空搜索应限制为 300 条，实际：" + builtAll.Count);
         Assert(!builtAll.Any(item => item.ClassName == "目标班级"),
             "空搜索不应越过 300 条上限加载最旧文件");
         for (int i = 1; i < builtAll.Count; i++)
             Assert(builtAll[i - 1].Modified >= builtAll[i].Modified,
                 "空搜索扫描结果未按修改时间倒序：第 " + (i - 1) + " 与 " + i + " 项");
+        // 静默截断会让“共 N 个”看起来像全部，必须给出可显示的截断提示。
+        Assert(allNotices.Count == 1 && allNotices[0].Contains("300"),
+            "超出单目录上限未报截断提示，实际：" + allNotices.Count);
     }
 
     private static void LibrarySearchFiltersFavoritesAndRecents()
@@ -9385,30 +9396,34 @@ internal static class Program
 
     private static void SnapshotQueryFilterAndSort()
     {
+        // 显式给出创建时间并按“新→旧”排列（`ClassGroup.AddSnapshot` 用 Insert(0, …) 存储，
+        // CurrentSnapshotIndex 以 0 为最新）：不依赖构造函数里的 DateTime.Now，
+        // 使“默认按时间降序”与“列表原序”在这份常规数据上等价。
         List<SeatingSnapshot> snapshots =
         [
             new SeatingSnapshot
             {
-                Name = "期中 优", Description = "硬全过",
+                Name = "期中 优", Description = "硬全过", CreateTime = new DateTime(2026, 12, 5, 16, 0, 0),
                 HardTotal = 2, HardSatisfied = 2, SoftTotal = 4, SoftSatisfied = 4, TotalScore = 10
             },
             new SeatingSnapshot
             {
-                Name = "期中 差", Description = "有硬违规",
+                Name = "期中 差", Description = "有硬违规", CreateTime = new DateTime(2026, 12, 4, 15, 0, 0),
                 HardTotal = 2, HardSatisfied = 1, SoftTotal = 4, SoftSatisfied = 1, TotalScore = 30
             },
             new SeatingSnapshot
             {
-                Name = "无统计", Description = "未评价", HardTotal = 0, SoftTotal = 0
+                Name = "无统计", Description = "未评价", CreateTime = new DateTime(2026, 12, 3, 14, 0, 0),
+                HardTotal = 0, SoftTotal = 0
             },
             new SeatingSnapshot
             {
-                Name = "月考", Description = "硬全过",
+                Name = "月考", Description = "硬全过", CreateTime = new DateTime(2026, 12, 2, 13, 0, 0),
                 HardTotal = 3, HardSatisfied = 3, SoftTotal = 2, SoftSatisfied = 1, TotalScore = 20
             },
             new SeatingSnapshot
             {
-                Name = "特殊[A", Description = "特殊描述",
+                Name = "特殊[A", Description = "特殊描述", CreateTime = new DateTime(2026, 12, 1, 12, 0, 0),
                 HardTotal = 1, HardSatisfied = 1, SoftTotal = 1, SoftSatisfied = 1, TotalScore = 15
             }
         ];
@@ -9433,6 +9448,54 @@ internal static class Program
         List<int> softAsc = SeatingSnapshotQuery.DisplayIndices(snapshots, "", 0, 4, false);
         Assert(softAsc.Last() == 2 && softAsc.SequenceEqual([1, 3, 0, 4, 2]),
             "按软约束满足率升序错误：" + string.Join(",", softAsc));
+    }
+
+    private static void SearchFilterSortInteractionProbe()
+    {
+        // 搜索或筛选把相邻的同级规则隐藏后，上移/下移只改动底层顺序，界面上毫无变化，
+        // 与“按优先级/按名称”视图排序属于同一类“操作不可见”情形，可用性判定必须一并禁用。
+        Assert(InteractionPolicy.CanMoveRuleUp(1, false), "同级规则可见时应允许上移");
+        Assert(!InteractionPolicy.CanMoveRuleUp(1, false, false), "上一条同级规则被筛选隐藏时仍允许上移");
+        Assert(!InteractionPolicy.CanMoveRuleUp(1, true, false), "视图排序与相邻项隐藏同时命中时上移应为不可用");
+        Assert(!InteractionPolicy.CanMoveRuleUp(0, false, false), "首条规则上移未保持禁用");
+        Assert(InteractionPolicy.CanMoveRuleDown(1, 3, false), "下一条同级规则可见时应允许下移");
+        Assert(!InteractionPolicy.CanMoveRuleDown(1, 3, false, false), "下一条同级规则被筛选隐藏时仍允许下移");
+        Assert(!InteractionPolicy.CanMoveRuleDown(2, 3, false, true), "末条规则下移未保持禁用");
+        Assert(!InteractionPolicy.CanMoveRuleDown(-1, 3, false, true), "无效下标下移未保持禁用");
+        Assert(InteractionPolicy.CanMoveRuleUp(2, false) && InteractionPolicy.CanMoveRuleDown(0, 2, false),
+            "新增可选参数不应改变未传值时的上移/下移默认结论");
+
+        // “按时间”比较创建时间而非列表下标：旧文件或外部改写的列表未必新在前，
+        // 否则标签写着“按时间”却按存储顺序显示；创建时间相同则保持列表原序。
+        List<SeatingSnapshot> stale =
+        [
+            new SeatingSnapshot { Name = "最早", CreateTime = new DateTime(2026, 1, 5, 9, 0, 0) },
+            new SeatingSnapshot { Name = "最新", CreateTime = new DateTime(2026, 3, 9, 18, 30, 0) },
+            new SeatingSnapshot { Name = "并列甲", CreateTime = new DateTime(2026, 2, 1, 12, 0, 0) },
+            new SeatingSnapshot { Name = "并列乙", CreateTime = new DateTime(2026, 2, 1, 12, 0, 0) }
+        ];
+        List<int> newestFirst = SeatingSnapshotQuery.DisplayIndices(stale, "", 0, 0, true);
+        Assert(newestFirst.SequenceEqual([1, 2, 3, 0]),
+            "按时间降序未按创建时间排列：" + string.Join(",", newestFirst));
+        List<int> oldestFirst = SeatingSnapshotQuery.DisplayIndices(stale, "", 0, 0, false);
+        Assert(oldestFirst.SequenceEqual([0, 3, 2, 1]),
+            "按时间升序未按创建时间排列：" + string.Join(",", oldestFirst));
+
+        // 已按新→旧存储的常见列表不受影响，切换升降序仍严格互为逆序。
+        List<SeatingSnapshot> fresh =
+        [
+            new SeatingSnapshot { Name = "第三", CreateTime = new DateTime(2026, 12, 3, 8, 0, 0) },
+            new SeatingSnapshot { Name = "第二", CreateTime = new DateTime(2026, 12, 2, 8, 0, 0) },
+            new SeatingSnapshot { Name = "第一", CreateTime = new DateTime(2026, 12, 1, 8, 0, 0) }
+        ];
+        List<int> freshDesc = SeatingSnapshotQuery.DisplayIndices(fresh, "", 0, 0, true);
+        List<int> freshAsc = SeatingSnapshotQuery.DisplayIndices(fresh, "", 0, 0, false);
+        Assert(freshDesc.SequenceEqual([0, 1, 2]), "新建快照列表的默认时间降序被改变：" + string.Join(",", freshDesc));
+        Assert(freshAsc.SequenceEqual([2, 1, 0]), "时间升降序不互为逆序：" + string.Join(",", freshAsc));
+
+        // 关键词筛选与时间排序可叠加：命中的条目仍按创建时间排列。
+        List<int> matched = SeatingSnapshotQuery.DisplayIndices(stale, "并列", 0, 0, true);
+        Assert(matched.SequenceEqual([2, 3]), "筛选后的时间排序错误：" + string.Join(",", matched));
     }
 
     private static void SnapshotSoftRateMissingLast()
