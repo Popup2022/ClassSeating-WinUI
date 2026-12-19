@@ -167,7 +167,7 @@
                             <Button x:Name="BtnEmptyAdd" Content="添加学生" Style="{StaticResource AccentButtonStyle}"
                                     ToolTipService.ToolTip="添加一名学生" Click="BtnAdd_Click" />
                             <Button x:Name="BtnEmptyImport" Content="导入名单…"
-                                    ToolTipService.ToolTip="从 TXT / CSV 或 Excel 粘贴内容批量导入学生"
+                                    ToolTipService.ToolTip="从 TXT / CSV / TSV 文件或粘贴内容批量导入学生"
                                     Click="BtnImport_Click" />
                             <Button x:Name="BtnEmptyClearFilters" Content="清除筛选"
                                     Style="{StaticResource QuietButtonStyle}"

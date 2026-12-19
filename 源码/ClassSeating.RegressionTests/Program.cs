@@ -394,7 +394,11 @@ internal static class Program
             Test("历史快照标注口径与快照顺序归一", SnapshotHistoryUsageAndOrderingProbe),
             Test("筛选下规则移动与快照时间排序口径", SearchFilterSortInteractionProbe),
             Test("运行标记判定一次读取且口径与旧实现一致", RunningLockRulesSingleRead),
-            Test("快照座位记录解析字段边界与参考实现一致", SnapshotSeatParseFieldBoundaries)
+            Test("快照座位记录解析字段边界与参考实现一致", SnapshotSeatParseFieldBoundaries),
+            Test("导入表头同义列名与整表错位提示", ImportHeaderSynonymsAndShiftWarnings),
+            Test("导入数值格式越界与不可打印字符提示", ImportNumericAndControlCharacterWarnings),
+            Test("导入文件编码识别与二进制拒绝", ImportFileEncodingAndBinaryRejection),
+            Test("导入预览计数与落盘名单规则引用一致", ImportPreviewCountsMatchAppliedRoster)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -19932,6 +19936,282 @@ internal static class Program
         StudentImportPlan overwrite = StudentImportPlanner.Build(rows, [], ImportConflictStrategy.Overwrite);
         Assert(overwrite.AddedCount == 3 && overwrite.SkippedCount == 2,
             "无既有学生时重复学号覆盖策略不应重复新增：" + overwrite.AddedCount + "/" + overwrite.SkippedCount);
+    }
+
+    private static void ImportHeaderSynonymsAndShiftWarnings()
+    {
+        // “学生姓名 / 幼儿姓名 / 名字 / 姓 名 / name”一类写法此前都不算表头：整表会按位置左移，
+        // 或把表头本身读成一个叫“学生姓名”的学生。
+        foreach (string header in new[] { "学生姓名,学号", "幼儿姓名,学号", "名字,学号", "姓 名,学号", "Name,学号" })
+        {
+            List<StudentImportRow> rows = StudentImportParser.ParseText(header + "\n张三,1001\n李四,1002\n");
+            Assert(rows.Count == 2 && rows[0].Error == null && rows[1].Error == null
+                && rows[0].Student != null && rows[0].Student.Name == "张三"
+                && rows[1].Student != null && rows[1].Student.Name == "李四"
+                && rows[0].Student.StudentNumber == "1001",
+                "表头写法“" + header + "”未被识别：" + rows.Count + " 行 / "
+                + (rows[0].Student == null ? rows[0].Error : rows[0].Student.Name));
+        }
+
+        // 认得出列名但没有“姓名”列：表头仍然吞掉，但每行给一条能照着改的错误，不再逐行报“缺少姓名”了事。
+        List<StudentImportRow> noName = StudentImportParser.ParseText("学号,身高,视力\n1001,165,4.9\n1002,170,5.0\n");
+        Assert(noName.Count == 2 && noName.All(r => r.Student == null
+                && r.Error == "缺少姓名（表头没有“姓名”列，请在首行写“姓名”）"),
+            "无姓名列的表头未给出可行动的错误提示："
+            + string.Join("|", noName.Select(r => r.Error ?? "<无>")));
+
+        // 只认出一个列名时不足以判定为表头：按位置解析，但首行要说明发生了整表错位。
+        List<StudentImportRow> oneKey = StudentImportParser.ParseText("学号,家庭住址\n1001,海淀区\n1002,朝阳区\n");
+        Assert(oneKey.Count == 3 && oneKey[0].Student != null && oneKey[0].Student.Name == "学号"
+            && oneKey[0].Warnings.Any(w => w.Contains("首行像表头但没有“姓名”列"))
+            && oneKey[1].Student != null && oneKey[1].Student.Name == "1001"
+            && oneKey.Skip(1).All(r => r.Warnings.All(w => !w.Contains("首行像表头"))),
+            "单列名表头未按位置解析并提示：" + oneKey.Count + "|" + string.Join("|", oneKey[0].Warnings));
+
+        // 后面没有真表头的单格标题行仍会计入名单，但必须提示，不能静默多出一个“学生”。
+        List<StudentImportRow> titled = StudentImportParser.ParseText("高三(1)班学生名单\n张三\n李四\n");
+        Assert(titled.Count == 3 && titled[0].Student != null
+            && titled[0].Student.Name == "高三(1)班学生名单"
+            && titled[0].Warnings.Any(w => w.Contains("首行像班级标题"))
+            && titled[1].Student != null && titled[1].Student.Name == "张三"
+            && !titled[1].Warnings.Any(w => w.Contains("首行像班级标题")),
+            "单格标题行未提示或吞掉后续名单：" + titled.Count + "|" + string.Join("/", titled
+                .Select(r => r.Student == null ? r.Error ?? "<空>" : r.Student.Name)));
+
+        // 标题行 + 真表头的既有行为不变：标题不计入名单。
+        List<StudentImportRow> titleThenHeader = StudentImportParser.ParseText(
+            "高三(1)班学生名单\n姓名,学号\n张三,1001\n");
+        Assert(titleThenHeader.Count == 1 && titleThenHeader[0].Student.Name == "张三"
+            && titleThenHeader[0].Warnings.Count == 0,
+            "标题行后有真表头时不应计入名单或多余提示：" + titleThenHeader.Count);
+
+        // 无表头只映射前 9 列，末尾被丢弃的列必须说明。
+        List<StudentImportRow> wide = StudentImportParser.ParseText(
+            "张三,男,165,4.9,一组,1001,否,85,需要靠前,海淀区,13800000000\n");
+        Assert(wide.Count == 1 && wide[0].Error == null
+            && wide[0].Student.Name == "张三" && wide[0].Student.Gender == Gender.Male
+            && wide[0].Student.Height == 165 && wide[0].Student.Group == "一组"
+            && wide[0].Student.StudentNumber == "1001" && wide[0].Student.Grade == 85
+            && wide[0].Student.Notes == "需要靠前"
+            && wide[0].Warnings.Any(w => w.Contains("只识别前 9 列") && w.Contains("2 列已忽略")),
+            "无表头多余列未提示丢弃：" + string.Join("|", wide[0].Warnings));
+        List<StudentImportRow> exact9 = StudentImportParser.ParseText(
+            "张三,男,165,4.9,一组,1001,否,85,需要靠前\n");
+        Assert(exact9.Count == 1 && exact9[0].Warnings.All(w => !w.Contains("只识别前 9 列")),
+            "恰好 9 列不应提示忽略：" + string.Join("|", exact9[0].Warnings));
+    }
+
+    private static void ImportNumericAndControlCharacterWarnings()
+    {
+        // 身高/成绩：把“不是数字”和“数字越界”分成两种提示，此前一律说成超出范围。
+        string csv = "姓名,身高,视力,成绩\n"
+            + "甲,175.5,4.8,88\n"
+            + "乙,abc,4.9,七十二\n"
+            + "丙,,5.0,\n"
+            + "丁,79,4.6,101\n"
+            + "戊,251,3.5,-1\n"
+            + "己,80,5.3,0\n"
+            + "庚,250,3.0,100\n";
+        List<StudentImportRow> rows = StudentImportParser.ParseText(csv);
+        Assert(rows.Count == 7, "数值列用例行数异常：" + rows.Count);
+        Assert(rows[0].Student.Height == 0 && rows[0].Student.Grade == 88
+            && rows[0].Warnings.Any(w => w == "身高“175.5”不是可识别的整数，已忽略")
+            && rows[0].Warnings.All(w => !w.Contains("成绩")),
+            "小数身高未提示为格式问题：" + string.Join("|", rows[0].Warnings));
+        Assert(rows[1].Warnings.Any(w => w == "身高“abc”不是可识别的整数，已忽略")
+            && rows[1].Warnings.Any(w => w == "成绩“七十二”不是可识别的整数，已忽略"),
+            "非数字列未提示为格式问题：" + string.Join("|", rows[1].Warnings));
+        Assert(rows[2].Warnings.Count == 0 && rows[2].Student.Height == 0
+            && rows[2].Student.Grade == -1 && Math.Abs(rows[2].Student.Vision - 5.0) < 0.001,
+            "留空的数值列不应产生提示：" + string.Join("|", rows[2].Warnings));
+        Assert(rows[3].Warnings.Any(w => w == "身高“79”超出 80-250cm，已忽略")
+            && rows[3].Warnings.Any(w => w == "成绩“101”超出 0-100，已忽略"),
+            "越界数值提示口径变化：" + string.Join("|", rows[3].Warnings));
+        Assert(rows[4].Warnings.Any(w => w == "身高“251”超出 80-250cm，已忽略")
+            && rows[4].Warnings.Any(w => w == "成绩“-1”超出 0-100，已忽略"),
+            "越界数值（上限外/负数）提示缺失：" + string.Join("|", rows[4].Warnings));
+        Assert(rows[5].Student.Height == 80 && rows[5].Student.Grade == 0
+            && rows[6].Student.Height == 250 && rows[6].Student.Grade == 100
+            && rows[5].Warnings.Count == 0 && rows[6].Warnings.Count == 0,
+            "边界值应正常导入且无提示：" + string.Join("|", rows[5].Warnings
+                .Concat(rows[6].Warnings)));
+
+        // 无表头按位置解析时同样区分两种提示。
+        List<StudentImportRow> positional = StudentImportParser.ParseText("张三,男,170cm,4.9\n李四,男,75,4.9\n");
+        Assert(positional.Count == 2
+            && positional[0].Warnings.Any(w => w == "身高“170cm”不是可识别的整数，已忽略")
+            && positional[1].Warnings.Any(w => w == "身高“75”超出 80-250cm，已忽略"),
+            "无表头数值列提示未按位置列区分：" + string.Join("|", positional[0].Warnings
+                .Concat(positional[1].Warnings)));
+
+        string ctrl = ((char)1).ToString();
+        List<StudentImportRow> ctrlRows = StudentImportParser.ParseText("姓名,学号,小组,备注,家庭住址\n"
+            + "张" + ctrl + "三," + ctrl + "1001,一" + ctrl + "组,正常备注,海淀" + ctrl + "区\n"
+            + "李四,1002,二组,\"多行\n备注\",朝阳\n");
+        Assert(ctrlRows.Count == 2 && ctrlRows[0].Error == null,
+            "含不可打印字符的用例行数异常：" + ctrlRows.Count);
+        Assert(ctrlRows[0].Student.Name == "张" + ctrl + "三" && ctrlRows[0].Student.StudentNumber == ctrl + "1001"
+            && ctrlRows[0].Warnings.Any(w => w == "姓名含不可打印字符，已按原值导入")
+            && ctrlRows[0].Warnings.Any(w => w == "学号含不可打印字符，已按原值导入")
+            && ctrlRows[0].Warnings.Any(w => w == "小组含不可打印字符，已按原值导入")
+            && ctrlRows[0].Warnings.Any(w => w == "有 1 个自定义属性含不可打印字符，已按原值导入")
+            && ctrlRows[0].Warnings.All(w => !w.StartsWith("备注")),
+            "不可打印字符未按字段分别提示：" + string.Join("|", ctrlRows[0].Warnings));
+        Assert(ctrlRows[1].Student.Notes == "多行\n备注" && ctrlRows[1].Warnings.Count == 0,
+            "备注里的换行不应算不可打印字符：" + string.Join("|", ctrlRows[1].Warnings));
+
+        // 整串只有控制字符等于没有姓名，不能生成一个看不见名字的学生。
+        List<StudentImportRow> onlyCtrl = StudentImportParser.ParseText("姓名,学号\n" + ctrl + ctrl + ",1003\n王五,1004\n");
+        Assert(onlyCtrl.Count == 2 && onlyCtrl[0].Student == null && onlyCtrl[0].Error == "缺少姓名"
+            && onlyCtrl[1].Student != null && onlyCtrl[1].Student.Name == "王五",
+            "纯控制字符姓名未报错：" + (onlyCtrl[0].Error ?? "<未报错>") + "/"
+            + (onlyCtrl[1].Student == null ? "<被吞掉>" : onlyCtrl[1].Student.Name));
+    }
+
+    private static void ImportFileEncodingAndBinaryRejection()
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        static List<StudentImportRow> ParseBytes(byte[] bytes, string name)
+        {
+            string path = TempFile(name);
+            File.WriteAllBytes(path, bytes);
+            return StudentImportParser.ParseFile(path);
+        }
+        static string ImportError(byte[] bytes, string name)
+        {
+            string path = TempFile(name);
+            File.WriteAllBytes(path, bytes);
+            try
+            {
+                StudentImportParser.ParseFile(path);
+                return null;
+            }
+            catch (InvalidDataException ex)
+            {
+                return ex.Message;
+            }
+        }
+        static void AssertDecodes(byte[] bytes, string name, string context)
+        {
+            List<StudentImportRow> rows = ParseBytes(bytes, name);
+            Assert(rows.Count == 1 && rows[0].Error == null && rows[0].Student != null
+                && rows[0].Student.Name == "张三" && rows[0].Student.Gender == Gender.Male
+                && rows[0].Warnings.Count == 0,
+                context + "编码名单未正确解析：" + rows.Count + " 行 /"
+                + (rows.Count == 0 ? "<无行>" : rows[0].Student == null ? rows[0].Error : rows[0].Student.Name));
+        }
+
+        string csv = "姓名,性别\n张三,男\n";
+        byte[] utf8 = new System.Text.UTF8Encoding(false).GetBytes(csv);
+        AssertDecodes(utf8, "imp-utf8.csv", "UTF-8 无 BOM");
+        AssertDecodes(new byte[] { 0xEF, 0xBB, 0xBF }.Concat(utf8).ToArray(), "imp-utf8bom.csv", "UTF-8 带 BOM");
+        // Encoding 的 GetBytes 不含 BOM 前导，带 BOM 的用例需自己拼上。
+        byte[] le = System.Text.Encoding.Unicode.GetBytes(csv);
+        byte[] be = System.Text.Encoding.BigEndianUnicode.GetBytes(csv);
+        AssertDecodes(new byte[] { 0xFF, 0xFE }.Concat(le).ToArray(), "imp-utf16le-bom.csv", "UTF-16LE 带 BOM");
+        AssertDecodes(new byte[] { 0xFE, 0xFF }.Concat(be).ToArray(), "imp-utf16be-bom.csv", "UTF-16BE 带 BOM");
+        AssertDecodes(System.Text.Encoding.GetEncoding(936).GetBytes(csv), "imp-gbk.csv", "GBK");
+
+        // 无 BOM 的 UTF-16（Excel“Unicode 文本”即此格式）此前按 UTF-8/GBK 解码，得到 NUL 交错或整表乱码的姓名。
+        AssertDecodes(le, "imp-utf16le-nobom.csv", "UTF-16LE 无 BOM");
+        AssertDecodes(be, "imp-utf16be-nobom.csv", "UTF-16BE 无 BOM");
+        AssertDecodes(le.Concat(new byte[] { 0xF0 }).ToArray(), "imp-utf16-tail.csv", "末尾落单字节的 UTF-16");
+        // 全 ASCII 内容下无 BOM UTF-16 的 NUL 更密，同样要按双字节解码（否则姓名会被读成 NUL 串）。
+        List<StudentImportRow> ascii = ParseBytes(
+            System.Text.Encoding.Unicode.GetBytes("name\nAlice\n"), "imp-utf16-ascii.csv");
+        Assert(ascii.Count == 1 && ascii[0].Error == null && ascii[0].Student != null
+            && ascii[0].Student.Name == "Alice" && ascii[0].Warnings.Count == 0,
+            "无 BOM UTF-16 英文名单未正确解析：" + ascii.Count + " 行 /"
+            + (ascii.Count == 0 ? "<无行>" : ascii[0].Student == null ? ascii[0].Error : ascii[0].Student.Name));
+
+        // 单个孤立 NUL（复制粘贴常见）仍按文本导入，不能一刀切拒绝。
+        List<StudentImportRow> singleNul = ParseBytes(
+            new System.Text.UTF8Encoding(false).GetBytes("姓名,备注\n张三,注\u0000释\n"), "imp-one-nul.csv");
+        Assert(singleNul.Count == 1 && singleNul[0].Error == null
+            && singleNul[0].Student.Name == "张三" && singleNul[0].Student.Notes == "注\u0000释",
+            "单个空字符被当成二进制拒绝：" + (singleNul.Count == 0 ? "<无行>"
+                : singleNul[0].Error ?? singleNul[0].Student.Name));
+
+        string zipError = ImportError(new byte[] { 0x50, 0x4B, 0x03, 0x04 }.Concat(
+            new byte[4096]).ToArray(), "imp.xlsx");
+        Assert(zipError != null && zipError.Contains("Excel 工作簿") && zipError.Contains("另存为 CSV"),
+            "Excel 工作簿（zip 签名）未被拦下：" + (zipError ?? "<未报错>"));
+        string xlsError = ImportError(new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }
+            .Concat(new byte[4096]).ToArray(), "imp.xls");
+        Assert(xlsError != null && xlsError.Contains("旧版 Excel"),
+            "旧版 Excel（OLE 签名）未被拦下：" + (xlsError ?? "<未报错>"));
+        string pngError = ImportError(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }
+            .Concat(System.Text.Encoding.UTF8.GetBytes("binary")).ToArray(), "imp.png");
+        Assert(pngError != null && pngError.Contains("不是文本文件"),
+            "图片等二进制文件未被拦下：" + (pngError ?? "<未报错>"));
+        string nulError = ImportError(new byte[64], "imp-nul.csv");
+        Assert(nulError != null && nulError.Contains("空字符") && nulError.Contains("CSV"),
+            "大量空字符的文件未按文本读取失败提示：" + (nulError ?? "<未报错>"));
+    }
+
+    private static void ImportPreviewCountsMatchAppliedRoster()
+    {
+        // 预览摘要的三个计数必须等于真正落盘后的名单变化，且覆盖策略保留 Id / 座位绑定 / 规则引用。
+        foreach (ImportConflictStrategy strategy in new[]
+        {
+            ImportConflictStrategy.Skip, ImportConflictStrategy.Overwrite, ImportConflictStrategy.Rename
+        })
+        {
+            string tag = strategy switch
+            {
+                ImportConflictStrategy.Skip => "跳过",
+                ImportConflictStrategy.Overwrite => "覆盖",
+                _ => "改名"
+            };
+            List<StudentImportRow> rows = StudentImportParser.ParseText("姓名,学号\n张三,1001\n李四,1002\n王五,1003\n");
+            Assert(rows.Count == 3, tag + "策略用例名单解析异常：" + rows.Count);
+            Student zhang = new("张三") { Id = "id-zhang", StudentNumber = "9999", Group = "一组", Notes = "需要靠前" };
+            List<Student> students = [zhang];
+            Seat occupied = new() { Row = 0, Column = 0, Student = zhang };
+            SeatingRule rule = new() { StudentIds = ["id-zhang"] };
+
+            StudentImportPlan plan = StudentImportPlanner.Build(rows, students, strategy);
+            ImportPreviewView view = ImportPreviewPresenter.Build(plan, ImportPreviewFilter.All,
+                ImportPreviewPresenter.DefaultLimit);
+            Assert(view.TotalCount == plan.Actions.Count && view.AddedCount == plan.AddedCount
+                && view.OverwrittenCount == plan.OverwrittenCount && view.SkippedCount == plan.SkippedCount,
+                tag + "策略预览计数与计划不一致：" + view.CountSummary);
+
+            int before = students.Count;
+            StudentImportPlanner.Apply(plan, students);
+            Assert(students.Count == before + plan.AddedCount,
+                tag + "策略落盘人数与预览新增数不一致：" + before + "→" + students.Count
+                + " vs 新增 " + plan.AddedCount);
+            Assert(students.Any(s => s.Id == rule.StudentIds[0]),
+                tag + "策略后按学号引用的规则失联");
+            Assert(ReferenceEquals(occupied.Student, zhang), tag + "策略后固定/在座绑定对象被替换");
+
+            if (strategy == ImportConflictStrategy.Skip)
+            {
+                Assert(plan.OverwrittenCount == 0 && zhang.StudentNumber == "9999" && zhang.Notes == "需要靠前"
+                    && students.Count == 3 && students.Any(s => s.Name == "李四")
+                    && !students.Any(s => s.Name == "张三(2)"),
+                    "跳过策略不应改动同名学生：" + zhang.StudentNumber + "/" + students.Count);
+            }
+            else if (strategy == ImportConflictStrategy.Overwrite)
+            {
+                Assert(plan.AddedCount == 2 && plan.OverwrittenCount == 1 && plan.SkippedCount == 0
+                    && students.Count == 3 && ReferenceEquals(students[0], zhang)
+                    && zhang.Id == "id-zhang" && zhang.StudentNumber == "1001",
+                    "覆盖策略计数或目标定位异常：" + plan.AddedCount + "/" + plan.OverwrittenCount
+                    + "/" + students.Count);
+                Assert(students.Any(s => s.Name == "张三") && students.Count(s => s.Name == "张三") == 1,
+                    "覆盖策略重复新增同名学生");
+            }
+            else
+            {
+                Assert(plan.AddedCount == 3 && plan.OverwrittenCount == 0
+                    && students.Count == 4 && zhang.StudentNumber == "9999"
+                    && students.Any(s => s.Name == "张三(2)" && s.Id != zhang.Id)
+                    && students.Single(s => s.Name == "张三").Id == zhang.Id,
+                    "改名策略未新增独立学生或未保留原学生：" + string.Join("/", students.Select(s => s.Name)));
+            }
+        }
     }
 
     private static void AssertObjectiveMatchesFull(RuleEngine engine, Classroom room,

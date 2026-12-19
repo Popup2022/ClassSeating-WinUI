@@ -1165,7 +1165,7 @@ namespace ClassSeating.WinUI.Pages
             string importDir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                 _state.FilePath, AppSettings.GetDefaultDataDirectory());
             FileDialogResult picked = FileDialogHelper.OpenTextFile(_hwnd, importDir,
-                "名单文件 (*.txt;*.csv)\0*.txt;*.csv\0所有文件 (*.*)\0*.*\0\0");
+                "名单文件 (*.txt;*.csv;*.tsv)\0*.txt;*.csv;*.tsv\0所有文件 (*.*)\0*.*\0\0");
             if (!picked.Ok)
             {
                 if (!picked.Canceled)
@@ -1233,13 +1233,17 @@ namespace ClassSeating.WinUI.Pages
             }
             int added = plan.AddedCount;
             int overwritten = plan.OverwrittenCount;
+            int skipped = plan.SkippedCount;
             if (!_state.PushUndo("导入学生")) return;
             StudentImportPlanner.Apply(plan, group.Students);
             _state.MarkDirty();
             _state.RaiseClassChanged();
             RefreshGroupFilter();
             RefreshList();
-            _state.RaiseStatus("导入完成：新增 " + added + " 人" + (overwritten > 0 ? "，覆盖 " + overwritten + " 人" : ""));
+            // 预览里说明过的“跳过/无法导入”行数在结果里同样出现，否则用户只能自己发现人数对不上。
+            _state.RaiseStatus("导入完成：新增 " + added + " 人"
+                + (overwritten > 0 ? "，覆盖 " + overwritten + " 人" : "")
+                + (skipped > 0 ? "，跳过 " + skipped + " 行" : ""));
         }
 
         private async Task BulkEditSelectedAsync()
