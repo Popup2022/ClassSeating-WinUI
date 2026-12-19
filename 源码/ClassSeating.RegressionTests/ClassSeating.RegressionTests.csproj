@@ -31,6 +31,7 @@
     <Compile Include="..\WinUI\Helpers\UndoStateComparer.cs" Link="Helpers\UndoStateComparer.cs" />
     <Compile Include="..\WinUI\Helpers\StudentImportPlanner.cs" Link="Helpers\StudentImportPlanner.cs" />
     <Compile Include="..\WinUI\Helpers\CrashLog.cs" Link="Helpers\CrashLog.cs" />
+    <Compile Include="..\WinUI\Helpers\RunningLockRules.cs" Link="Helpers\RunningLockRules.cs" />
     <Compile Include="..\WinUI\Helpers\UserErrorText.cs" Link="Helpers\UserErrorText.cs" />
     <Compile Include="..\WinUI\Helpers\AtomicFile.cs" Link="Helpers\AtomicFile.cs" />
     <Compile Include="..\WinUI\Helpers\UndoSavePoint.cs" Link="Helpers\UndoSavePoint.cs" />

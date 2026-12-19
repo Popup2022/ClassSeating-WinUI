@@ -30,6 +30,8 @@ internal static class Program
             return RuleScaleProfile.Run(args.Length > 1 ? args[1] : null);
         if (args.Length > 0 && string.Equals(args[0], "--profile-stats-scale", StringComparison.OrdinalIgnoreCase))
             return StatsScaleProfile.Run(args.Length > 1 ? args[1] : null);
+        if (args.Length > 0 && string.Equals(args[0], "--profile-startup-chain", StringComparison.OrdinalIgnoreCase))
+            return StartupChainProfile.Run(args.Length > 1 ? args[1] : null);
         if (args.Length > 0 && string.Equals(args[0], "--benchmark-60x60", StringComparison.OrdinalIgnoreCase))
             return SeatingBenchmark.RunFull60Cli();
         if (args.Length > 0 && string.Equals(args[0], "--profile-sort-60x60", StringComparison.OrdinalIgnoreCase))
@@ -381,7 +383,9 @@ internal static class Program
             Test("导入超长字段提示与重复学号空行边界", ImportLongFieldsAndDuplicateNumberBoundaries),
             Test("规则保存无变化判定含规则架归属", RuleSaveUnchangedGuardMatchesEditorSemantics),
             Test("历史快照标注口径与快照顺序归一", SnapshotHistoryUsageAndOrderingProbe),
-            Test("筛选下规则移动与快照时间排序口径", SearchFilterSortInteractionProbe)
+            Test("筛选下规则移动与快照时间排序口径", SearchFilterSortInteractionProbe),
+            Test("运行标记判定一次读取且口径与旧实现一致", RunningLockRulesSingleRead),
+            Test("快照座位记录解析字段边界与参考实现一致", SnapshotSeatParseFieldBoundaries)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -19517,6 +19521,223 @@ internal static class Program
         FieldInfo field = typeof(SeatingSolver).GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
         Assert(field != null, "找不到求解器字段 " + fieldName);
         field.SetValue(solver, value);
+    }
+
+    private static void RunningLockRulesSingleRead()
+    {
+        // 解析口径：存在但不可解析 / 三段可解析（含首尾空白与不变文化数字）。
+        Assert(RunningLockInfo.Absent.Present == false && RunningLockInfo.Absent.Parsed == false,
+            "无标记应为不存在");
+        RunningLockInfo empty = RunningLockRules.Parse("");
+        Assert(empty.Present && !empty.Parsed, "空文本应视为存在但不可解析");
+        Assert(!RunningLockRules.Parse("12|34").Parsed, "两段文本不可解析");
+        Assert(!RunningLockRules.Parse("x|1|2").Parsed, "非数字 PID 应视为不可解析");
+        Assert(!RunningLockRules.Parse("12|34|abc").Parsed, "非数字心跳应视为不可解析");
+        RunningLockInfo ok = RunningLockRules.Parse("  42|1000|2000  ");
+        Assert(ok.Parsed && ok.Pid == 42 && ok.StartTicks == 1000 && ok.SavedTicks == 2000,
+            "三段文本解析结果不符");
+
+        long now = new DateTime(2026, 12, 19, 9, 0, 0, DateTimeKind.Utc).Ticks;
+        long fresh = now - TimeSpan.FromMinutes(5).Ticks;
+        long stale = now - (RunningLockRules.StaleTicks + TimeSpan.FromMinutes(1).Ticks);
+        int currentPid = 7000;
+        bool abnormal = true;
+        bool otherOwns = true;
+        bool delete = true;
+        bool called = false;
+
+        // 无标记：正常启动、直接接管，不探测进程。
+        RunningLockRules.Evaluate(RunningLockInfo.Absent, currentPid, now,
+            (pid, ticks) => { called = true; return true; }, out abnormal, out otherOwns, out delete);
+        Assert(!abnormal && !otherOwns && !delete && !called, "无标记应为正常启动且不探测进程");
+
+        // 不可解析：删除残留并接管。
+        called = false;
+        RunningLockRules.Evaluate(empty, currentPid, now,
+            (pid, ticks) => { called = true; return true; }, out abnormal, out otherOwns, out delete);
+        Assert(!abnormal && !otherOwns && delete && !called, "不可解析标记应删除接管且不探测进程");
+
+        // 属于本进程的残留：删除接管（重复调用 Start 也不会误判为异常退出）。
+        called = false;
+        RunningLockRules.Evaluate(new RunningLockInfo(true, true, currentPid, 11L, fresh), currentPid, now,
+            (pid, ticks) => { called = true; return true; }, out abnormal, out otherOwns, out delete);
+        Assert(!abnormal && !otherOwns && delete && !called, "本进程残留应删除接管");
+
+        // 超过 7 天的历史残留：即使对方进程还在也不提示，且不再探测。
+        called = false;
+        RunningLockRules.Evaluate(new RunningLockInfo(true, true, 8100, 11L, stale), currentPid, now,
+            (pid, ticks) => { called = true; return true; }, out abnormal, out otherOwns, out delete);
+        Assert(!abnormal && !otherOwns && delete && !called, "过期标记应直接清理且不探测进程");
+
+        // 新鲜标记 + 对方仍在运行：不提示异常，也不接管它的锁。
+        called = false;
+        RunningLockRules.Evaluate(new RunningLockInfo(true, true, 8100, 4444L, fresh), currentPid, now,
+            (pid, ticks) => { called = true; return pid == 8100 && ticks == 4444L; },
+            out abnormal, out otherOwns, out delete);
+        Assert(!abnormal && otherOwns && !delete && called, "多实例应保留对方标记且不报异常");
+
+        // 新鲜标记 + 进程已消失：判定为上次异常退出，标记由本次覆盖（不提前删除）。
+        called = false;
+        RunningLockRules.Evaluate(new RunningLockInfo(true, true, 8100, 4444L, fresh), currentPid, now,
+            (pid, ticks) => { called = true; return false; }, out abnormal, out otherOwns, out delete);
+        Assert(abnormal && !otherOwns && !delete && called, "进程消失应判定异常退出并接管");
+
+        // 存活探测恰好一次：旧实现两次读文件两次探测，合并后不得增加探测次数。
+        int probes = 0;
+        RunningLockRules.Evaluate(new RunningLockInfo(true, true, 8100, 4444L, fresh), currentPid, now,
+            (pid, ticks) => { probes++; return true; }, out abnormal, out otherOwns, out delete);
+        Assert(probes == 1, "同一次启动只应探测进程一次");
+
+        // 退出时只删除确实属于本实例的标记。
+        Assert(RunningLockRules.BelongsTo(ok, 42, 1000), "标记属于本进程时应允许清理");
+        Assert(!RunningLockRules.BelongsTo(ok, 42, 1001), "启动时间不符不得删除他人标记");
+        Assert(!RunningLockRules.BelongsTo(empty, 42, 0), "不可解析标记不属于本进程");
+        Assert(!RunningLockRules.BelongsTo(RunningLockInfo.Absent, 42, 0), "无标记不属于本进程");
+    }
+
+    /// <summary>优化前的座位记录处理口径：Split 后取 4 段，Unescape 后裁剪快照 ID，数字走字符串回退。</summary>
+    private static bool ReferenceSeatLine(string line, out string snapshotId, out string studentId,
+        out int row, out int column)
+    {
+        string[] parts = line[("SnapshotSeat=".Length)..].Split('|');
+        snapshotId = "";
+        studentId = "";
+        row = -1;
+        column = -1;
+        if (parts.Length < 4) return false;
+        snapshotId = ReferenceUnescape(parts[0]).Trim();
+        studentId = ReferenceUnescape(parts[1]);
+        row = ReferencePInt(parts[2], -1);
+        column = ReferencePInt(parts[3], -1);
+        return true;
+    }
+
+    private static string ReferenceUnescape(string text)
+    {
+        if (text == null) return "";
+        return text.Replace("%0A", "\n").Replace("%0D", "\r").Replace("%3B", ";")
+            .Replace("%3D", "=").Replace("%7C", "|").Replace("%25", "%");
+    }
+
+    private static int ReferencePInt(string text, int fallback)
+    {
+        if (string.IsNullOrEmpty(text)) return fallback;
+        string trimmed = text.Trim();
+        if (int.TryParse(trimmed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int v)) return v;
+        if (double.TryParse(trimmed, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d))
+            return (int)Math.Round(d);
+        return fallback;
+    }
+
+    private static void SnapshotSeatParseFieldBoundaries()
+    {
+        // 优化前的字段口径：Split 取段、Unescape 后裁剪快照 ID、数字走 PInt 的字符串回退。
+        // 逐行比对按下标扫描的快速路径与这条参考路径，覆盖多余字段、空白、符号、
+        // 小数、科学计数法、超范围、空段与非 ASCII 数字。
+        string[] lines =
+        [
+            "SnapshotSeat=sn1|s1|0|0",
+            "SnapshotSeat=sn1|s%7C2|1|1|ignored",
+            "SnapshotSeat= sn1 |s1| 1 | 0 ",
+            "SnapshotSeat=sn%7C1|s1|4|5",
+            "SnapshotSeat=sn1|s1|+1|0e1",
+            "SnapshotSeat=sn1|s1|9999999999|abc",
+            "SnapshotSeat=sn1|s1|2",
+            "SnapshotSeat=sn1|s1||",
+            "SnapshotSeat=sn1|s%257C2|-0|0",
+            "SnapshotSeat=sn1|s1|1 2|- 1",
+            "SnapshotSeat=sn1|s1|1234567890|-123456789",
+            "SnapshotSeat=sn1|s1|3.5|3.4",
+            "SnapshotSeat=sn1|s1|٣|7",
+            "SnapshotSeat=sn1|s1|1|2|3|4",
+            "SnapshotSeat=sn1|s1",
+            "SnapshotSeat=||||",
+            "SnapshotSeat=|s1||0",
+            "SnapshotSeat=sn1|姓名 With Space|0|1",
+        ];
+        foreach (string line in lines)
+        {
+            bool refOk = ReferenceSeatLine(line, out string refSnap, out string refStudent,
+                out int refRow, out int refCol);
+            string body = line[("SnapshotSeat=".Length)..];
+            bool spanOk = ClassFileService.TrySplitSeatFields(body.AsSpan(),
+                out ReadOnlySpan<char> f1, out ReadOnlySpan<char> f2,
+                out ReadOnlySpan<char> f3, out ReadOnlySpan<char> f4);
+            Assert(refOk == spanOk, "字段数量判定不一致：" + line);
+            if (!refOk) continue;
+            Assert(ClassFileService.Unescape(f1.ToString()).Trim() == refSnap, "快照 ID 还原不一致：" + line);
+            Assert(ClassFileService.UnescapeEqualsTrimmed(refSnap, f1), "快照 ID 归属判定不一致：" + line);
+            Assert(ClassFileService.Unescape(f2.ToString()) == refStudent, "学生 ID 还原不一致：" + line);
+            int spanRow = ClassFileService.PIntSpan(f3, -1);
+            int spanCol = ClassFileService.PIntSpan(f4, -1);
+            Assert(spanRow == refRow, "行号解析不一致：" + line + "，实际 " + spanRow + "，期望 " + refRow);
+            Assert(spanCol == refCol, "列号解析不一致：" + line + "，实际 " + spanCol + "，期望 " + refCol);
+        }
+
+        // 端到端：这些记录写进真实文件后，载入得到的座位与提示仍与优化前一致。
+        string path = TempFile("snapshot-seat-boundaries.seat");
+        ClassGroup seed = new()
+        {
+            Id = "boundary-class",
+            Name = "边界班级",
+            Students = [],
+            Rules = [],
+            Snapshots = [],
+            Classroom = new Classroom(4, 4)
+        };
+        seed.Students.Add(new Student("甲") { Id = "s1" });
+        seed.Students.Add(new Student("乙") { Id = "s2" });
+        seed.Students.Add(new Student("丙") { Id = "s3" });
+        seed.Students.Add(new Student("丁") { Id = "s4" });
+        seed.Students.Add(new Student("戊") { Id = "s5" });
+        seed.Students.Add(new Student("己") { Id = "s|2" });
+        SeatingSnapshot snap = new() { Id = "sn1", Name = "快照一", Rows = 4, Columns = 4 };
+        snap.Assignments.Add(new StudentSeatPair { StudentId = "s1", Row = 0, Column = 0 });
+        seed.Snapshots.Add(snap);
+        Assert(ClassFileService.Save(seed, path), "写入边界样本失败");
+
+        List<string> fileLines = new(File.ReadAllLines(path));
+        int lastSeat = fileLines.FindLastIndex(l => l.StartsWith("SnapshotSeat=", StringComparison.Ordinal));
+        Assert(lastSeat >= 0, "样本缺少座位记录");
+        fileLines.InsertRange(lastSeat + 1, new[]
+        {
+            "SnapshotSeat=sn1|s%7C2|1|1|ignored",
+            "SnapshotSeat= sn1 |s3| 1 | 2 ",
+            "SnapshotSeat=sn%7C1|s4|2|0",
+            "SnapshotSeat=sn1|s4|+1|3",
+            "SnapshotSeat=sn1|s5|2.4|0.6",
+            "SnapshotSeat=sn1|s2|3|3"
+        });
+        File.WriteAllLines(path, fileLines);
+
+        ClassGroup back = ClassFileService.Load(path);
+        Assert(back.Snapshots.Count == 1, "快照数量不符");
+        List<StudentSeatPair> pairs = back.Snapshots[0].Assignments;
+        string actual = string.Join(";", pairs.ConvertAll(p => p.StudentId + "/" + p.Row + "/" + p.Column));
+        Assert(actual == "s1/0/0;s|2/1/1;s3/1/2;s4/1/3;s5/2/1;s2/3/3",
+            "座位记录解析结果与优化前口径不一致：" + actual);
+        Assert(back.LoadWarnings != null
+            && back.LoadWarnings.FindAll(w => w.Contains("不存在的快照")).Count == 1,
+            "引用不存在快照的提示应恰好一条");
+        Assert(back.LoadWarnings.FindAll(w => w.Contains("字段不足")).Count == 0,
+            "本组样本不应出现字段不足提示");
+
+        // 重复载入稳定；回写后再载入的座位字段不变；载入不改源文件。
+        string firstText = File.ReadAllText(path);
+        ClassGroup again = ClassFileService.Load(path);
+        Assert(again.Snapshots[0].Assignments.Count == pairs.Count, "重复载入的座位数量不稳定");
+        string roundPath = TempFile("snapshot-seat-rewrite.seat");
+        Assert(ClassFileService.Save(back, roundPath), "回写失败");
+        ClassGroup twice = ClassFileService.Load(roundPath);
+        Assert(twice.Snapshots[0].Assignments.Count == pairs.Count, "往返后座位数量变化");
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            StudentSeatPair a = pairs[i];
+            StudentSeatPair b = twice.Snapshots[0].Assignments[i];
+            Assert(a.StudentId == b.StudentId && a.Row == b.Row && a.Column == b.Column,
+                "往返后座位字段变化（第 " + i + " 条）");
+        }
+        Assert(File.ReadAllText(path) == firstText, "载入不应改动源文件");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

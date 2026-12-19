@@ -124,6 +124,7 @@ namespace ClassSeating.WinUI.Controls
             _scroll.ViewChanged += (_, _) => UpdateWindowIfNeeded();
             _scroll.SizeChanged += (_, _) => UpdateWindowIfNeeded();
 
+            // WinUI 的 DispatcherTimer 没有 IsRepeating，两个计时器都在 Tick 里自行 Stop。
             _hoverTimer = new Microsoft.UI.Xaml.DispatcherTimer
             {
                 Interval = TimeSpan.FromMilliseconds(600)
@@ -1257,6 +1258,19 @@ namespace ClassSeating.WinUI.Controls
             _hoverTimer.Stop();
             _hoverHideTimer.Stop();
             _hoverHideTimer.Start();
+        }
+
+        /// <summary>
+        /// 视图即将被丢弃（退出演示、导出用的临时图）时调用：停掉两个悬浮卡定时器并放开悬停引用。
+        /// 在屏视图的定时器本来就是一次性触发，这里只保证离屏后不再有一次 Tick 落在被丢弃的视图上。
+        /// </summary>
+        public void ReleaseHoverTracking()
+        {
+            _hoverTimer.Stop();
+            _hoverHideTimer.Stop();
+            _hoverOwner = null;
+            _hoverSeat = null;
+            _hoverCard = null;
         }
 
         private void HoverTimer_Tick(object sender, object e)

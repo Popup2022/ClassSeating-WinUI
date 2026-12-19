@@ -18,6 +18,7 @@ namespace ClassSeating.WinUI.Helpers
         private static int _pid;
         private static long _startTicks;
         private static bool _ownsLock;
+        private static bool _started;
 
         /// <summary>上次运行是否异常结束（Start 之前始终为 false）。</summary>
         public static bool PreviousExitAbnormal { get; private set; }
@@ -37,21 +38,58 @@ namespace ClassSeating.WinUI.Helpers
         {
             lock (Sync)
             {
+                // 同一进程内重复调用（例如窗口重建）不再读盘、不再探测进程，
+                // 也不会因为“标记属于本进程”而删掉刚写好的标记、丢掉异常退出提示。
+                if (_started) return;
+                _started = true;
                 _lockPath = LockPath;
-                Process current = Process.GetCurrentProcess();
-                _pid = current.Id;
-                try { _startTicks = current.StartTime.Ticks; }
+                _pid = Environment.ProcessId;
+                try { using Process self = Process.GetCurrentProcess(); _startTicks = self.StartTime.Ticks; }
                 catch { _startTicks = 0; }
 
-                PreviousExitAbnormal = CheckPrevious(_pid);
+                // 原先“上次是否异常退出”和“标记是否被别的实例持有”各读一次文件、各探一次进程，
+                // 现在合并为一次读取 + 一次解析 + 至多一次存活探测，判定口径由 RunningLockRules 给出。
+                RunningLockInfo info = ReadLockInfo(_lockPath);
+                RunningLockRules.Evaluate(info, _pid, DateTime.UtcNow.Ticks, OtherProcessIsLive,
+                    out bool abnormal, out bool otherOwns, out bool deleteFile);
+                PreviousExitAbnormal = abnormal;
                 // 多实例时不要覆盖另一个仍在运行的实例所持有的标记文件，
                 // 否则对方的心跳/异常退出判定会被破坏，而且它正常退出时会误删本实例的标记。
-                _ownsLock = !HasOtherLiveOwner(_lockPath);
+                if (deleteFile) { try { File.Delete(_lockPath); } catch { } }
+                _ownsLock = !otherOwns;
                 if (_ownsLock)
                 {
                     TryDeleteBackupFile();
                     Write(DateTime.UtcNow.Ticks);
                 }
+            }
+        }
+
+        /// <summary>读取并解析标记文件；不存在或读不出来都按“无标记”处理。</summary>
+        private static RunningLockInfo ReadLockInfo(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return RunningLockInfo.Absent;
+                return RunningLockRules.Parse(File.ReadAllText(path));
+            }
+            catch
+            {
+                return RunningLockInfo.Absent;
+            }
+        }
+
+        /// <summary>进程仍在且启动时间对得上才算别的实例活着；探测失败按已退出处理。</summary>
+        private static bool OtherProcessIsLive(int pid, long startTicks)
+        {
+            try
+            {
+                using Process other = Process.GetProcessById(pid);
+                return other.StartTime.Ticks == startTicks;
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -74,8 +112,8 @@ namespace ClassSeating.WinUI.Helpers
                 try
                 {
                     // 只删除确实属于本实例的标记，避免多实例互相误删。
-                    string text = File.ReadAllText(_lockPath).Trim();
-                    if (!BelongsToThisProcess(text, _pid, _startTicks))
+                    RunningLockInfo info = RunningLockRules.Parse(File.ReadAllText(_lockPath));
+                    if (!RunningLockRules.BelongsTo(info, _pid, _startTicks))
                     {
                         _ownsLock = false;
                         return;
@@ -101,85 +139,6 @@ namespace ClassSeating.WinUI.Helpers
             }
             catch
             {
-            }
-        }
-
-        private static bool BelongsToThisProcess(string text, int pid, long startTicks)
-        {
-            if (string.IsNullOrEmpty(text)) return false;
-            string[] parts = text.Split('|');
-            return parts.Length >= 3
-                && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int filePid)
-                && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long fileTicks)
-                && filePid == pid && fileTicks == startTicks;
-        }
-
-        private static bool HasOtherLiveOwner(string path)
-        {
-            try
-            {
-                if (!File.Exists(path)) return false;
-                string text = File.ReadAllText(path).Trim();
-                string[] parts = text.Split('|');
-                if (parts.Length < 3
-                    || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int pid)
-                    || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long startTicks))
-                    return false;
-                if (pid == _pid) return false;
-                using (Process other = Process.GetProcessById(pid))
-                    return other.StartTime.Ticks == startTicks;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static bool CheckPrevious(int currentPid)
-        {
-            try
-            {
-                if (!File.Exists(_lockPath)) return false;
-                string text = File.ReadAllText(_lockPath).Trim();
-                string[] parts = text.Split('|');
-                if (parts.Length < 3
-                    || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int pid)
-                    || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long startTicks)
-                    || !long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long savedTicks))
-                {
-                    File.Delete(_lockPath);
-                    return false;
-                }
-                if (pid == currentPid)
-                {
-                    File.Delete(_lockPath);
-                    return false;
-                }                // 标记超过 7 天，视为历史残留，不再打扰用户。
-                if (DateTime.UtcNow.Ticks - savedTicks > TimeSpan.FromDays(7).Ticks)
-                {
-                    File.Delete(_lockPath);
-                    return false;
-                }
-                try
-                {
-                    using (Process other = Process.GetProcessById(pid))
-                    {
-                        // 同一进程仍在运行：多实例场景，不提示，也不删除它的标记。
-                        if (other.StartTime.Ticks == startTicks) return false;
-                    }
-                }
-                catch (ArgumentException)
-                {
-                    // 进程已不存在，属于异常退出。
-                }
-                catch
-                {
-                }
-                return true;
-            }
-            catch
-            {
-                return false;
             }
         }
 

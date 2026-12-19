@@ -342,7 +342,7 @@ namespace ClassSeating.WinUI.Pages
             try
             {
                 Directory.CreateDirectory(path);
-                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true })?.Dispose();
             }
             catch (Exception ex)
             {
@@ -1232,7 +1232,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 string dir = _state.Settings.GetAutoSaveDirectory();
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true })?.Dispose();
             }
             catch (Exception ex)
             {

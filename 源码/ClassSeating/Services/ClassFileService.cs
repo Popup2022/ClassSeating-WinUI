@@ -118,7 +118,7 @@ namespace ClassSeating.Services
             sb.AppendLine("[End]");
 
             // 先写唯一临时文件再替换，避免写入中断或并发保存把原文件截断。
-            string tempPath = filePath + "." + System.Diagnostics.Process.GetCurrentProcess().Id
+            string tempPath = filePath + "." + System.Environment.ProcessId
                 + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -233,7 +233,7 @@ namespace ClassSeating.Services
             {
                 try
                 {
-                    stagedBackup = backupPath + "." + System.Diagnostics.Process.GetCurrentProcess().Id
+                    stagedBackup = backupPath + "." + System.Environment.ProcessId
                         + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     File.Copy(filePath, stagedBackup, false);
                 }
@@ -558,11 +558,14 @@ namespace ClassSeating.Services
 
             try
             {
-                string headText = DecodeHead(ReadHead(filePath, 64));
+                // 一次打开完成“文件头判定 + 全文读取”：判定顺序与原来完全一致，
+                // 只是不再为同一份文件重复打开句柄、重复 stat 大小。
+                using FileStream stream = new(filePath, FileMode.Open, FileAccess.Read);
+                string headText = DecodeHead(ReadHead(stream, 64));
                 if (headText.Length == 0)
                 {
                     long length = 0;
-                    try { length = new FileInfo(filePath).Length; }
+                    try { length = stream.Length; }
                     catch (Exception) { }
                     throw new ClassFileException(length == 0
                         ? "文件为空（0 字节），无法打开。请确认文件是否在保存过程中被中断，或从备份/自动保存恢复。"
@@ -574,7 +577,7 @@ namespace ClassSeating.Services
                         + "可能原因：文件不是本程序生成的、文件已损坏，或是旧版二进制格式。\n"
                         + "旧版二进制文件请用对应旧版本程序另存为文本格式后再打开。");
 
-                return ParseText(ReadTextFile(filePath));
+                return ParseText(ReadTextFile(stream, filePath));
             }
             catch (ClassFileException)
             {
@@ -586,11 +589,10 @@ namespace ClassSeating.Services
             }
         }
 
-        private static byte[] ReadHead(string path, int count)
+        private static byte[] ReadHead(FileStream stream, int count)
         {
-            using FileStream fs = new(path, FileMode.Open, FileAccess.Read);
-            byte[] buffer = new byte[(int)Math.Min(count, fs.Length)];
-            fs.ReadExactly(buffer);
+            byte[] buffer = new byte[(int)Math.Min(count, stream.Length)];
+            stream.ReadExactly(buffer);
             return buffer;
         }
 
@@ -620,14 +622,18 @@ namespace ClassSeating.Services
 
         /// <summary>
         /// 读取文本文件：有 BOM 按 BOM；无 BOM 必须是合法的 UTF-8。
+        /// 复用载入已经打开的流，避免同一文件二次打开与额外 stat。
         /// </summary>
-        private static string ReadTextFile(string path)
+        private static string ReadTextFile(FileStream stream, string path)
         {
             const long MaxTextFileBytes = 64L * 1024 * 1024;
-            if (new FileInfo(path).Length > MaxTextFileBytes)
+            long length = stream.Length;
+            if (length > MaxTextFileBytes)
                 throw new ClassFileException("文件过大（超过 64 MB），已停止读取。请确认这是班级文件，而不是其它大文件。");
 
-            byte[] bytes = File.ReadAllBytes(path);
+            stream.Seek(0, SeekOrigin.Begin);
+            byte[] bytes = new byte[(int)length];
+            stream.ReadExactly(bytes);
             if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
                 return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
             if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
@@ -647,7 +653,10 @@ namespace ClassSeating.Services
 
         private static ClassGroup ParseText(string text)
         {
-            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            // 本程序写出的 .seat 只用 \n；含 \r 时才需要归一化，避免对整份文本做两次全量拷贝。
+            string[] lines = text.IndexOf('\r') < 0
+                ? text.Split('\n')
+                : text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
             Classroom room = null;
             string section = "";
 
@@ -832,21 +841,26 @@ namespace ClassSeating.Services
                     {
                         // 先按未转义的 | 切分，再逐个反转义；
                         // 否则 ID/姓名中的 %7C 会在切分前变回 |，导致字段错位。
-                        string[] parts = trim["SnapshotSeat=".Length..].Split('|');
-                        if (parts.Length >= 4)
+                        // 每行 Split 会额外分配 1 个数组 + 4 个子串（大班级 20 万行即上百 MB）；
+                        // 这里按下标扫描前 4 段，只有含 % 转义或非纯整数字段才退回原来的字符串路径，
+                        // 段数判定、字段边界（第 4 段仍在下一个 | 结束）与裁剪口径保持不变。
+                        if (TrySplitSeatFields(trim.AsSpan("SnapshotSeat=".Length),
+                                out ReadOnlySpan<char> seatIdField, out ReadOnlySpan<char> seatStudentField,
+                                out ReadOnlySpan<char> seatRowField, out ReadOnlySpan<char> seatColumnField))
                         {
-                            string snapId = Unescape(parts[0]).Trim();
-                            // 正常文件按 Snapshot 记录块保存座位；重复 ID 时也必须归属当前块，
-                            // 不能再用 FindSnapshot 把后续块的座位并入第一份同 ID 快照。
-                            SeatingSnapshot snap = currentSnapshot != null && currentSnapshot.Id == snapId
-                                ? currentSnapshot : FindSnapshot(cls, snapId);
+                            // 归属判定与原实现同口径：先与当前快照比对，命中即不必构造 snapId 字符串。
+                            bool sameAsCurrent = currentSnapshot != null
+                                && UnescapeEqualsTrimmed(currentSnapshot.Id, seatIdField);
+                            string snapId = sameAsCurrent ? currentSnapshot.Id
+                                : Unescape(seatIdField.ToString()).Trim();
+                            SeatingSnapshot snap = sameAsCurrent ? currentSnapshot : FindSnapshot(cls, snapId);
                             if (snap == null && cls.LoadWarnings != null)
                                 cls.LoadWarnings.Add("快照座位记录引用了不存在的快照（" + snapId + "），已忽略。");
                             snap?.Assignments.Add(new StudentSeatPair
                                 {
-                                    StudentId = Unescape(parts[1]),
-                                    Row = PInt(parts[2], -1),
-                                    Column = PInt(parts[3], -1)
+                                    StudentId = Unescape(seatStudentField.ToString()),
+                                    Row = PIntSpan(seatRowField, -1),
+                                    Column = PIntSpan(seatColumnField, -1)
                                 });
                         }
                         else
@@ -880,6 +894,55 @@ namespace ClassSeating.Services
 
             Normalize(cls, seatLines);
             return cls;
+        }
+
+        /// <summary>
+        /// 就地切分座位记录的 4 个字段（快照 ID、学生 ID、行、列），等价于
+        /// body.Split('|') 且至少 4 段；返回 false 即原来的字段不足。第 4 段与 Split 一致，
+        /// 遇到第 4 个分隔符即结束，之后的字段与原实现一样被忽略。
+        /// </summary>
+        internal static bool TrySplitSeatFields(ReadOnlySpan<char> body, out ReadOnlySpan<char> snapshotId,
+            out ReadOnlySpan<char> studentId, out ReadOnlySpan<char> row, out ReadOnlySpan<char> column)
+        {
+            snapshotId = studentId = row = column = ReadOnlySpan<char>.Empty;
+            int first = body.IndexOf('|');
+            if (first < 0) return false;
+            ReadOnlySpan<char> tail = body[(first + 1)..];
+            int secondRel = tail.IndexOf('|');
+            if (secondRel < 0) return false;
+            int second = first + 1 + secondRel;
+            tail = tail[(secondRel + 1)..];
+            int thirdRel = tail.IndexOf('|');
+            if (thirdRel < 0) return false;
+            int third = second + 1 + thirdRel;
+            tail = tail[(thirdRel + 1)..];
+            int fourthRel = tail.IndexOf('|');
+            snapshotId = body[..first];
+            studentId = body[(first + 1)..second];
+            row = body[(second + 1)..third];
+            column = fourthRel < 0 ? tail : tail[..fourthRel];
+            return true;
+        }
+
+        /// <summary>等价于 Unescape(raw).Trim() == value，常见（无 % 转义）情况不分配子串。</summary>
+        internal static bool UnescapeEqualsTrimmed(string value, ReadOnlySpan<char> raw)
+        {
+            if (value == null) return false;
+            if (raw.IndexOf('%') < 0) return raw.Trim().SequenceEqual(value.AsSpan());
+            return Unescape(raw.ToString()).Trim() == value;
+        }
+
+        /// <summary>等价于 PInt(raw.ToString(), fallback)，纯整数字段不分配子串，其余走原路径。</summary>
+        internal static int PIntSpan(ReadOnlySpan<char> raw, int fallback)
+        {
+            ReadOnlySpan<char> text = raw.Trim();
+            int start = text.Length > 0 && (text[0] == '+' || text[0] == '-') ? 1 : 0;
+            if (text.Length <= start || text.Length - start > 9) return PInt(raw.ToString(), fallback);
+            for (int i = start; i < text.Length; i++)
+                if ((uint)(text[i] - '0') > 9u) return PInt(raw.ToString(), fallback);
+            int value = 0;
+            for (int i = start; i < text.Length; i++) value = value * 10 + (text[i] - '0');
+            return text[0] == '-' ? -value : value;
         }
 
         private static SeatingSnapshot FindSnapshot(ClassGroup cls, string id)
@@ -1627,7 +1690,8 @@ namespace ClassSeating.Services
 
                 List<StudentSeatPair> assignments = [];
                 HashSet<string> assignedStudents = [];
-                HashSet<string> occupiedSeats = [];
+                // 座位键用 (row, column) 编码成整数：与 "row:column" 字符串一一对应，但省掉每条快照记录一次字符串拼接。
+                HashSet<long> occupiedSeats = [];
                 int invalidReferences = 0;
                 int outOfRange = 0;
                 int inactiveAssignments = 0;
@@ -1665,7 +1729,7 @@ namespace ClassSeating.Services
                         inactiveAssignments++;
                         continue;
                     }
-                    string seatKey = pair.Row + ":" + pair.Column;
+                    long seatKey = ((long)pair.Row << 32) | (uint)pair.Column;
                     if (assignedStudents.Contains(studentId) || occupiedSeats.Contains(seatKey))
                     {
                         duplicateAssignments++;
@@ -1886,9 +1950,12 @@ namespace ClassSeating.Services
             return builder.ToString();
         }
 
-        private static string Unescape(string text)
+        internal static string Unescape(string text)
         {
             if (text == null) return "";
+            // 所有转义序列都以 % 开头：没有 % 就不可能有任何替换，直接返回原串。
+            // 快照座位等大记录块每行都要反转义两次，这里省掉的是全量扫描与可能的整串拷贝。
+            if (text.IndexOf('%') < 0) return text;
             return text.Replace("%0A", "\n")
                        .Replace("%0D", "\r")
                        .Replace("%3B", ";")

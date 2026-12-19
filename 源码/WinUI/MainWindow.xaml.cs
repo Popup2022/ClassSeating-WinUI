@@ -56,6 +56,13 @@ namespace ClassSeating.WinUI
             public bool IsDirty;
             /// <summary>该标签页最近停留的模块（座位图/学生/规则…），切换标签页时恢复。</summary>
             public string PageTag = "seating";
+            /// <summary>
+            /// 打开链路验证阶段已解析出的班级内容，仅在文件未被外部改动时被本标签复用一次，
+            /// 避免同一个 .seat 在“验证可读”和“载入标签页”里反序列化两遍。
+            /// </summary>
+            public ClassGroup PreloadedClass;
+            public DateTime PreloadedStamp;
+            public long PreloadedLength;
             public StudentsPage.StudentViewState StudentsState;
             /// <summary>切走该标签时暂存的撤销/重做历史，切回时恢复到 AppState。</summary>
             public AppState.UndoHistorySnapshot UndoHistory;
@@ -450,7 +457,7 @@ namespace ClassSeating.WinUI
                 if (result == ContentDialogResult.Primary)
                 {
                     Directory.CreateDirectory(backupDir);
-                    Process.Start(new ProcessStartInfo { FileName = backupDir, UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo { FileName = backupDir, UseShellExecute = true })?.Dispose();
                 }
             }
             catch (Exception ex)
@@ -1107,12 +1114,27 @@ namespace ClassSeating.WinUI
                 }
 
                 // 先验证文件可读，避免为损坏文件创建空标签页。
-                ClassFileService.Load(fullPath);
+                ClassGroup verified = ClassFileService.Load(fullPath);
+                DateTime verifiedStamp;
+                long verifiedLength;
+                try
+                {
+                    verifiedStamp = File.GetLastWriteTimeUtc(fullPath);
+                    verifiedLength = new FileInfo(fullPath).Length;
+                }
+                catch
+                {
+                    verifiedStamp = default;
+                    verifiedLength = -1;
+                }
 
                 if (!await ConfirmRuleDraftBeforeLeaveAsync()) return false;
                 if (!PersistActiveTab()) return false;
                 DocumentTab previous = _activeTab;
                 DocumentTab tab = CreateTab(fullPath, null);
+                tab.PreloadedClass = verified;
+                tab.PreloadedStamp = verifiedStamp;
+                tab.PreloadedLength = verifiedLength;
                 if (!await SelectTabAsync(tab))
                 {
                     _tabs.Remove(tab);
@@ -1403,7 +1425,7 @@ namespace ClassSeating.WinUI
             }
             try
             {
-                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
                 _state.RaiseStatus("已生成可打印座位表：" + path);
             }
             catch (Exception ex)
@@ -2095,6 +2117,8 @@ namespace ClassSeating.WinUI
                 BtnExitPresentation.Visibility = Visibility.Collapsed;
                 PresentationHost.Visibility = Visibility.Collapsed;
                 PresentationChartHost.Children.Clear();
+                // 演示视图即将丢弃：先停掉悬浮卡定时器，避免脱离视觉树后还有一次 Tick 残留。
+                _presentationChart?.ReleaseHoverTracking();
                 _presentationChart = null;
                 // 退出后按当前主题刷新座位图，避免全屏切换期间的缩放尺寸残留。
                 if (_pages.TryGetValue("seating", out FrameworkElement page))
@@ -2672,9 +2696,32 @@ namespace ClassSeating.WinUI
             return true;
         }
 
+        /// <summary>
+        /// 判断标签页缓存的验证解析结果是否仍与磁盘一致（长度 + 最后写入时间）。
+        /// 取不到指纹一律视为已改动，宁可重读一次也不改变原有行为。
+        /// </summary>
+        private static bool PreloadedStillMatches(DocumentTab tab)
+        {
+            if (tab == null || tab.PreloadedLength < 0 || string.IsNullOrEmpty(tab.FilePath)) return false;
+            try
+            {
+                FileInfo info = new(tab.FilePath);
+                info.Refresh();
+                return info.Exists && info.Length == tab.PreloadedLength
+                    && info.LastWriteTimeUtc == tab.PreloadedStamp;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private bool LoadTab(DocumentTab tab)
         {
             if (tab == null || _state.IsArranging) return false;
+            // 预解析结果只服务一次载入，取出来即从标签上摘掉，不会在后续切换里被重复使用。
+            ClassGroup preloaded = tab.PreloadedClass;
+            tab.PreloadedClass = null;
             bool hasFile = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath);
             bool hasRecovery = tab.HasRecovery && !string.IsNullOrEmpty(tab.RecoveryPath)
                 && File.Exists(tab.RecoveryPath);
@@ -2698,13 +2745,22 @@ namespace ClassSeating.WinUI
             }
             if (candidate == null && hasFile)
             {
-                try { candidate = ClassFileService.Load(tab.FilePath); }
-                catch (Exception ex)
+                // 打开链路刚验证过同一个文件：内容指纹没变就直接复用那次解析结果，
+                // 变了（或取不到指纹）则退回原来的重新读取路径，出错提示口径不变。
+                if (preloaded != null && PreloadedStillMatches(tab))
                 {
-                    CrashLog.Note("LoadTab.File", ex.ToString());
-                    ShowStartupInfo("标签页文件加载失败："
-                        + UserErrorText.Describe(ex, "读取班级文件", tab.FilePath));
-                    if (!hasRecovery || preferRecovery) return false;
+                    candidate = preloaded;
+                }
+                else
+                {
+                    try { candidate = ClassFileService.Load(tab.FilePath); }
+                    catch (Exception ex)
+                    {
+                        CrashLog.Note("LoadTab.File", ex.ToString());
+                        ShowStartupInfo("标签页文件加载失败："
+                            + UserErrorText.Describe(ex, "读取班级文件", tab.FilePath));
+                        if (!hasRecovery || preferRecovery) return false;
+                    }
                 }
             }
             if (candidate == null && hasRecovery && !preferRecovery)
@@ -3081,8 +3137,11 @@ namespace ClassSeating.WinUI
                 tab.Item.Header = BuildTabHeader(tab);
                 // 恢复中的标签用专门 glyph（警告三角 + 时钟组合的 MDL2 无直接对应，用 ⚠ 替代）；
                 // 其余按 PageTag 选 glyph；新建未保存的标签也给一个特殊 glyph。
+                // 恢复文件存在性每个标签只 stat 一次，图标与提示共用同一个结果。
+                bool recoveryReady = tab.HasRecovery && !string.IsNullOrEmpty(tab.RecoveryPath)
+                    && File.Exists(tab.RecoveryPath);
                 string glyph;
-                if (tab.HasRecovery && !string.IsNullOrEmpty(tab.RecoveryPath) && File.Exists(tab.RecoveryPath))
+                if (recoveryReady)
                     glyph = "\uE783"; // ErrorBadge / 警告
                 else if (string.IsNullOrEmpty(tab.FilePath))
                     glyph = "\uE7BA"; // Warning：尚未保存到班级文件
@@ -3092,7 +3151,7 @@ namespace ClassSeating.WinUI
                     tab.Item.IconSource = new FontIconSource { Glyph = glyph };
                 ToolTipService.SetToolTip(tab.Item,
                     (string.IsNullOrEmpty(tab.FilePath) ? "⚠ 尚未保存到班级文件，按 Ctrl+S 保存 · " + tab.DisplayName : tab.FilePath)
-                        + (tab.HasRecovery && File.Exists(tab.RecoveryPath) ? "\n⚠ 有恢复文件，可恢复" : "")
+                        + (recoveryReady ? "\n⚠ 有恢复文件，可恢复" : "")
                         + "\n上次停留：" + PageTitle(NormalizePageTag(tab.PageTag)));
                 AutomationProperties.SetName(tab.Item, "标签页 " + tab.DisplayName);
             }
@@ -3449,7 +3508,7 @@ namespace ClassSeating.WinUI
                 Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"")
                 {
                     UseShellExecute = true
-                });
+                })?.Dispose();
             }
             catch (Exception ex)
             {
@@ -3470,6 +3529,7 @@ namespace ClassSeating.WinUI
             ToolTipService.SetToolTip(StatusText, string.IsNullOrEmpty(text) ? null : text);
             if (_statusClearTimer == null)
             {
+                // WinUI 的 DispatcherTimer 不重复触发需要自己在 Tick 里 Stop（下面就是这么做的）。
                 _statusClearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
                 _statusClearTimer.Tick += (_, _) =>
                 {
@@ -3495,16 +3555,15 @@ namespace ClassSeating.WinUI
 
         private void OnClassChanged()
         {
+            // UpdateStatus 末尾已经刷新过标签页标题，这里不再重复重建一次表头。
             UpdateStatus();
-            // 班级名称等元数据变化后立即刷新标签页标题，保持与班级名称一致。
-            UpdateTabHeaders();
         }
 
         private void OnSettingsChanged()
         {
             if (_state == null) return;
+            // 同上：UpdateStatus 已包含标签页标题刷新。
             UpdateStatus();
-            UpdateTabHeaders();
             // 主题切换等视觉设置需要立即生效（RaiseSeatingChanged 已覆盖座位图重建，
             // 这里处理顶栏、标签页等 MainWindow 自己的 UI）。
             try { ApplyThemeMode(_state.Settings); }

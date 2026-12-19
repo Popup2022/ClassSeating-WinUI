@@ -26,7 +26,7 @@ namespace ClassSeating.WinUI.Helpers
             // 每个次实例写唯一文件：并发写不互相覆盖，主实例消费时逐个读取。
             // 无文件时仍写空内容占位，但消费端会过滤掉非 .seat 路径。
             string dir = GetDirectory();
-            string file = FilePrefix + System.Diagnostics.Process.GetCurrentProcess().Id
+            string file = FilePrefix + System.Environment.ProcessId
                 + "-" + DateTime.UtcNow.Ticks.ToString("x")
                 + "-" + Guid.NewGuid().ToString("N") + ".txt";
             string dest = Path.Combine(dir, file);

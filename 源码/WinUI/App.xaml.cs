@@ -115,7 +115,8 @@ namespace ClassSeating.WinUI
                 }
                 if (redirected)
                 {
-                    System.Diagnostics.Process.GetCurrentProcess().Kill();
+                    using (System.Diagnostics.Process self = System.Diagnostics.Process.GetCurrentProcess())
+                        self.Kill();
                     return;
                 }
                 // 转发失败：不静默丢弃文件，回退为本实例正常启动，保证用户双击的 .seat 被打开。

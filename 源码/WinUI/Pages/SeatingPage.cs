@@ -831,7 +831,7 @@ namespace ClassSeating.WinUI.Pages
                     encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
                         (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels);
                     await encoder.FlushAsync();
-                    DataReader reader = new(mem.GetInputStreamAt(0));
+                    using DataReader reader = new(mem.GetInputStreamAt(0));
                     await reader.LoadAsync((uint)mem.Size);
                     byte[] data = new byte[mem.Size];
                     reader.ReadBytes(data);
@@ -850,6 +850,8 @@ namespace ClassSeating.WinUI.Pages
             finally
             {
                 ExportHost.Children.Clear();
+                // 临时视图用完即弃：停掉悬浮卡定时器，别让它比视图本身活得更久。
+                temp.ReleaseHoverTracking();
                 ExportHost.Width = double.NaN;
                 ExportHost.Height = double.NaN;
             }

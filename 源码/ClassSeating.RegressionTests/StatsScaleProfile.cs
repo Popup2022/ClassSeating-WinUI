@@ -31,7 +31,7 @@ internal static class StatsScaleProfile
         return 0;
     }
 
-    private sealed class Scenario
+    internal sealed class Scenario
     {
         public Classroom Room;
         public Classroom MidRoom;
@@ -436,7 +436,7 @@ internal static class StatsScaleProfile
         return hash.ToString("X16", CultureInfo.InvariantCulture);
     }
 
-    private static Scenario Build(int count, int rows, int cols, int snapshotCount, int ruleCount)
+    internal static Scenario Build(int count, int rows, int cols, int snapshotCount, int ruleCount)
     {
         Classroom room = new(rows, cols)
         {

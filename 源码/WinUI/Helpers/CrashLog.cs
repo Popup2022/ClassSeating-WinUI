@@ -77,7 +77,7 @@ namespace ClassSeating.WinUI.Helpers
                 string dir = DirectoryPath;
                 Directory.CreateDirectory(dir);
                 string name = "crash-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + "-"
-                    + System.Diagnostics.Process.GetCurrentProcess().Id + ".log";
+                    + System.Environment.ProcessId + ".log";
                 string path = Path.Combine(dir, name);
 
                 StringBuilder sb = new();

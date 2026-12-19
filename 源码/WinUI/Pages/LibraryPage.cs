@@ -765,13 +765,13 @@ namespace ClassSeating.WinUI.Pages
             {
                 if (File.Exists(item.Path))
                     Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + item.Path + "\"")
-                    { UseShellExecute = true });
+                    { UseShellExecute = true })?.Dispose();
                 else
                 {
                     string dir = Path.GetDirectoryName(item.Path);
                     if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
                         Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"")
-                        { UseShellExecute = true });
+                        { UseShellExecute = true })?.Dispose();
                 }
             }
             catch (Exception ex)
@@ -877,7 +877,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 if (Directory.Exists(dir))
                     Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"")
-                    { UseShellExecute = true });
+                    { UseShellExecute = true })?.Dispose();
             }
             catch (Exception ex)
             {

@@ -47,7 +47,7 @@ namespace ClassSeating.WinUI.Helpers
         {
             ClassFileService.EnsureParentDirectory(filePath);
 
-            string tempPath = filePath + "." + System.Diagnostics.Process.GetCurrentProcess().Id
+            string tempPath = filePath + "." + System.Environment.ProcessId
                 + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
