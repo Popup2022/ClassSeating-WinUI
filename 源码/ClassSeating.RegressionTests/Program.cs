@@ -432,7 +432,13 @@ internal static class Program
             Test("导出属性文案与屏幕用词同一口径", ExportedAttributeTextsMatchScreenVocabulary),
             Test("两份导出网页共用同一 HTML 转义", ExportedHtmlEscapingSharesOneImplementation),
             Test("文件对话框错误码区分取消与具体原因", CommonDialogErrorTextDistinguishesCancelAndCauses),
-            Test("预览快照时打印先说清输出对象", PrintWhilePreviewingConfirmExplainsOutputTarget)
+            Test("预览快照时打印先说清输出对象", PrintWhilePreviewingConfirmExplainsOutputTarget),
+            Test("自动备份节流按班级分别计时", BackupThrottleIsPerClass),
+            Test("备份轮换删除集合确定可复现且保留数边界一致", BackupRotationSelectionIsDeterministic),
+            Test("备份与轮换失败说明给出实际目录", BackupFailureStatusesNameTheDirectory),
+            Test("自动保存调度无改动不写盘且失败后静默补写", AutoSaveSchedulePolicyGatesWritesAndRetries),
+            Test("恢复提示按实际恢复结果措辞", RecoveryNoticeMatchesWhatWasRestored),
+            Test("交接与探针临时文件只回收无主残留", OrphanHandoffAndProbeCleanupBoundaries)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -21827,6 +21833,261 @@ internal static class Program
             "快照名为空时确认文案不应出现空引号");
         Assert(ConfirmDialogText.PrintWhilePreviewing("   ").Contains("正在预览快照"),
             "空白快照名应走无名字分支");
+    }
+
+    private static void BackupThrottleIsPerClass()
+    {
+        // 节流键：班级身份优先，缺失退回班级名，两者都缺退回固定键（等同旧的全体共用）。
+        Assert(BackupPolicy.ThrottleKey(" id-1 ", "甲班") == "id:id-1"
+            && BackupPolicy.ThrottleKey(null, " 甲班 ") == "name:甲班"
+            && BackupPolicy.ThrottleKey("", "   ") == "name:",
+            "备份节流键口径不一致");
+
+        Dictionary<string, DateTime> last = [];
+        DateTime now = new(2026, 5, 1, 10, 0, 0, DateTimeKind.Utc);
+        string a = BackupPolicy.ThrottleKey("a", "甲班");
+        string b = BackupPolicy.ThrottleKey("b", "乙班");
+        Assert(BackupPolicy.ShouldCreateBackup(last, a, now), "从未备份过的班级应可备份");
+        Assert(BackupPolicy.ShouldCreateBackup(null, a, now), "没有历史记录时按可备份处理");
+        BackupPolicy.Remember(last, a, now);
+        Assert(!BackupPolicy.ShouldCreateBackup(last, a, now.AddSeconds(59)),
+            "同一班级 60 秒内不应重复备份");
+        // 原实现只有一个全局时间戳：刚备份完甲班后 60 秒内切到乙班，乙班拿不到任何备份。
+        Assert(BackupPolicy.ShouldCreateBackup(last, b, now.AddSeconds(1)),
+            "刚备份完甲班后切到乙班，乙班必须仍能拿到自己的备份");
+        Assert(BackupPolicy.ShouldCreateBackup(last, a, now.AddSeconds(61)),
+            "同一班级超过 60 秒后应再次备份");
+        Assert(BackupPolicy.ShouldCreateBackup(last, a, now.AddSeconds(-30)),
+            "系统时钟回拨时不能把节流永久卡死");
+        Assert(!BackupPolicy.ShouldCreateBackup(last, "", now),
+            "班级身份与名称都拿不到（已关闭）时不应触发备份");
+
+        // 节流记录只服务 60 秒窗口：多标签长时间开会话不能让每个班级各留一条无限堆积。
+        for (int i = 0; i < 40; i++) BackupPolicy.Remember(last, "id:" + i, now.AddSeconds(-700));
+        Assert(last.Count == 41, "同一时刻写入的记录之间不应互相回收，实际 " + last.Count + " 条");
+        BackupPolicy.Remember(last, "id:new", now);
+        Assert(last.Count == 2 && last.ContainsKey(a) && last.ContainsKey("id:new"),
+            "远超节流窗口的备份节流记录应在下次记录时回收，实际剩余 " + last.Count + " 条");
+    }
+
+    private static void BackupRotationSelectionIsDeterministic()
+    {
+        DateTime t = new(2026, 5, 1, 10, 0, 0, DateTimeKind.Utc);
+        List<string> files = ["c.seat", "a.seat", "b.seat"];
+        // 同一次备份共用同一秒的时间戳，同秒文件必须按可复现的顺序取舍（原实现依赖不稳定排序）。
+        List<string> expired = BackupPolicy.SelectExpired(files, _ => t, 1);
+        Assert(expired.Count == 2 && expired[0] == "b.seat" && expired[1] == "a.seat",
+            "同秒备份应保留路径倒序的第一份，删除其余：" + string.Join(",", expired));
+        List<string> reshuffled = BackupPolicy.SelectExpired(new List<string> { "b.seat", "c.seat", "a.seat" },
+            _ => t, 1);
+        Assert(reshuffled.Count == expired.Count && reshuffled[0] == expired[0]
+            && reshuffled[1] == expired[1], "输入顺序不得影响删除集合");
+        Assert(BackupPolicy.SelectExpired(files, _ => t, 0).Count == 3,
+            "保留 0 份时轮换应把目录内备份全部视为过期");
+        Assert(BackupPolicy.SelectExpired(files, _ => t, 3).Count == 0
+            && BackupPolicy.SelectExpired(files, _ => t, 9).Count == 0,
+            "备份数不超过保留数时不应删除任何文件");
+        Assert(BackupPolicy.SelectExpired(new List<string>(), _ => t, 5).Count == 0
+            && BackupPolicy.SelectExpired(null, _ => t, 5).Count == 0
+            && BackupPolicy.SelectExpired(files, _ => t, -1).Count == 0,
+            "空目录、空列表与非法保留数都应安全返回不删");
+        // 时间取不到（文件已被外部删掉）时仍要有确定集合，而不是把异常抛给切换流程。
+        Assert(BackupPolicy.SelectExpired(files, null, 1).Count == 2,
+            "读取写入时间失败时仍应有确定的删除集合");
+        // 多个班级共用同一备份目录：保留数按目录内备份总数计（既有口径不变），删的是最旧那份。
+        Dictionary<string, DateTime> times = new()
+        {
+            ["甲_1.seat"] = t,
+            ["甲_2.seat"] = t.AddSeconds(1),
+            ["乙_1.seat"] = t.AddSeconds(2)
+        };
+        List<string> picked = BackupPolicy.SelectExpired(
+            new List<string> { "甲_2.seat", "乙_1.seat", "甲_1.seat" }, p => times[p], 2);
+        Assert(picked.Count == 1 && picked[0] == "甲_1.seat",
+            "轮换应保留最近写入的两份（含其他班级），删除最旧一份：" + string.Join(",", picked));
+    }
+
+    private static void BackupFailureStatusesNameTheDirectory()
+    {
+        BackupOutcome skipped = new() { Directory = "D:\\备份" };
+        Assert(!skipped.Attempted && !skipped.Succeeded, "保留数为 0 或班级已关闭时不算尝试，更不能算成功");
+        BackupOutcome ok = new()
+        {
+            Attempted = true,
+            Path = "D:\\备份\\甲班_20260501-100000.seat",
+            Directory = "D:\\备份"
+        };
+        Assert(ok.Succeeded, "写入成功且无错误即为成功");
+        BackupOutcome failed = new()
+        {
+            Attempted = true,
+            Directory = "D:\\备份",
+            Error = "自动备份失败：对路径的访问被拒绝"
+        };
+        Assert(!failed.Succeeded, "有失败原因时不能算成功");
+        string text = BackupPolicy.BackupFailedStatus(failed);
+        Assert(text.Contains("切换班级前的自动备份失败") && text.Contains("访问被拒绝")
+            && text.Contains("D:\\备份"),
+            "备份失败说明必须带原因与实际目录，便于用户自查：" + text);
+        Assert(BackupPolicy.BackupFailedStatus(new BackupOutcome { Attempted = true })
+            .Contains("无法写入备份文件"), "缺少原因时也要给出可读兜底说明");
+        Assert(BackupPolicy.BackupFailedStatus(null).Contains("自动备份失败"),
+            "结果为空时不能报出空提示");
+        Assert(!BackupPolicy.BackupFailedStatus(failed).Contains("（备份目录：）"),
+            "有目录时才拼目录，不要写出空括号");
+        string trim = BackupPolicy.TrimFailedStatus(2, "D:\\备份");
+        Assert(trim.Contains("2 个过期自动备份未能删除") && trim.Contains("D:\\备份")
+            && trim.Contains("多于设置"),
+            "轮换清理失败要说明实际保留份数会多于设置：" + trim);
+        Assert(BackupPolicy.TrimFailedStatus(0, null).Contains("0 个")
+            && !BackupPolicy.TrimFailedStatus(1, "").Contains("备份目录："),
+            "目录未知时不要写出空目录");
+    }
+
+    private static void AutoSaveSchedulePolicyGatesWritesAndRetries()
+    {
+        Assert(AutoSaveSchedulePolicy.MinIntervalSeconds == 1
+            && AutoSaveSchedulePolicy.MaxIntervalSeconds == 300,
+            "自动保存延迟区间应与设置页一致");
+        SettingDescriptor interval = SettingsCatalog.Find("AutoSaveIntervalSeconds");
+        Assert(interval != null && interval.Min == AutoSaveSchedulePolicy.MinIntervalSeconds
+            && interval.Max == AutoSaveSchedulePolicy.MaxIntervalSeconds,
+            "设置页区间与调度口径下限/上限不一致");
+        Assert(AutoSaveSchedulePolicy.DebounceSeconds(0) == 1
+            && AutoSaveSchedulePolicy.DebounceSeconds(-9) == 1
+            && AutoSaveSchedulePolicy.DebounceSeconds(9999) == 300
+            && AutoSaveSchedulePolicy.DebounceSeconds(5) == 5,
+            "越界的自动保存延迟应收敛到设置范围");
+        // 设置里可能是 1 秒：失败后若按原延迟立即补写，目录长期不可写时会每秒尝试并刷满诊断日志。
+        Assert(AutoSaveSchedulePolicy.RetrySeconds(1) == AutoSaveSchedulePolicy.MinRetrySeconds
+            && AutoSaveSchedulePolicy.RetrySeconds(0) == AutoSaveSchedulePolicy.MinRetrySeconds
+            && AutoSaveSchedulePolicy.RetrySeconds(120) == 120,
+            "失败补写间隔不得短于下限，也不得短于用户设定的延迟");
+        Assert(!AutoSaveSchedulePolicy.CanAttemptWrite(false, true, true),
+            "没有班级内容时不写自动保存");
+        Assert(!AutoSaveSchedulePolicy.CanAttemptWrite(true, false, false),
+            "无待写改动时不重复写同一个文件（正常退出也不产生磁盘写入）");
+        Assert(AutoSaveSchedulePolicy.CanAttemptWrite(true, false, true)
+            && AutoSaveSchedulePolicy.CanAttemptWrite(true, true, false),
+            "有待写改动或强制写入时应尝试落盘");
+        Assert(AutoSaveSchedulePolicy.DeferWhileArranging(true, false)
+            && !AutoSaveSchedulePolicy.DeferWhileArranging(true, true)
+            && !AutoSaveSchedulePolicy.DeferWhileArranging(false, false),
+            "排座中推迟常规写入，但关闭等强制写入不得被推迟");
+        Assert(AutoSaveSchedulePolicy.ShouldRetryAfterFailure(true, true, false)
+            && !AutoSaveSchedulePolicy.ShouldRetryAfterFailure(false, true, false)
+            && !AutoSaveSchedulePolicy.ShouldRetryAfterFailure(true, false, false)
+            && !AutoSaveSchedulePolicy.ShouldRetryAfterFailure(true, true, true),
+            "补写只在自动保存仍开启、仍有待写内容且不在排座中时安排");
+        Assert(AutoSaveSchedulePolicy.ShouldLogFailure(null, "拒绝访问")
+            && !AutoSaveSchedulePolicy.ShouldLogFailure("拒绝访问", "拒绝访问")
+            && !AutoSaveSchedulePolicy.ShouldLogFailure("拒绝访问", null)
+            && !AutoSaveSchedulePolicy.ShouldLogFailure("拒绝访问", ""),
+            "同一句失败原因只记一次诊断日志，避免定时补写把日志刷满");
+    }
+
+    private static void RecoveryNoticeMatchesWhatWasRestored()
+    {
+        string preserved = RecoveryNoticeText.Build(true, true, true);
+        string restored = RecoveryNoticeText.Build(false, true, true);
+        string legacy = RecoveryNoticeText.Build(false, true, false);
+        string notRestored = RecoveryNoticeText.Build(false, false, true);
+        string missing = RecoveryNoticeText.Build(false, false, false);
+        HashSet<string> distinct = [preserved, restored, legacy, notRestored, missing];
+        Assert(distinct.Count == 5, "五种恢复处置结果必须给出互不相同的说明");
+        foreach (string text in distinct)
+            Assert(text.StartsWith("上次未正常退出"), "恢复提示必须先说明异常退出：" + text);
+        // 自动保存属于其他标签时不能说“已恢复最近的修改”，当前窗口其实打开的是指定文件。
+        Assert(preserved.Contains("恢复副本") && !preserved.Contains("已从自动保存文件恢复"),
+            "转存为其他标签恢复副本时不能写成当前窗口已恢复：" + preserved);
+        Assert(restored.Contains("已从自动保存文件恢复"),
+            "确实从自动保存恢复时应直说：" + restored);
+        Assert(legacy.Contains("会话恢复副本") && legacy.Contains("自动保存文件不存在"),
+            "回落到旧会话副本时应说明自动保存不存在：" + legacy);
+        // 原实现只要自动保存文件存在就写“已恢复最近的修改”，按磁盘文件打开时也在报恢复。
+        Assert(notRestored.Contains("未从中恢复") && notRestored.Contains("按磁盘文件打开"),
+            "有自动保存但本次未采用时必须说清按磁盘文件打开：" + notRestored);
+        Assert(missing.Contains("自动备份目录"),
+            "自动保存不存在时应给出下一步（自动备份目录）：" + missing);
+        Assert(RecoveryNoticeText.DialogBody("正文", "") == "正文"
+            && RecoveryNoticeText.DialogBody("正文", "D:\\备份").Contains("自动备份目录：D:\\备份"),
+            "对话框正文应只在目录已知时追加目录");
+        Assert(RecoveryNoticeText.DialogBody("正文", "D:\\备份").StartsWith("正文"),
+            "对话框正文不得丢掉结论本身");
+        Assert(RecoveryNoticeText.InfoBarTitle.Contains("异常退出")
+            && !string.IsNullOrEmpty(RecoveryNoticeText.DialogTitle),
+            "提示条与对话框标题不得为空");
+        // 多实例转发没生效时两个窗口共用同一份自动保存，必须说明覆盖风险。
+        Assert(RecoveryNoticeText.OtherInstanceNote.Contains("另一个实例")
+            && RecoveryNoticeText.OtherInstanceNote.Contains("覆盖"),
+            "另一实例持有运行标记时必须说明覆盖风险");
+    }
+
+    private static void OrphanHandoffAndProbeCleanupBoundaries()
+    {
+        DateTime now = new(2026, 5, 1, 12, 0, 0, DateTimeKind.Utc);
+        Func<int, bool> alive = pid => pid == 4242;
+        string HandoffName(int pid)
+        {
+            return "activation-" + pid + "-" + now.Ticks.ToString("x") + "-" + pid.ToString("x") + ".txt";
+        }
+        Assert(!ActivationHandoff.IsStaleHandoffFile(HandoffName(4242), now.AddSeconds(-5), now, 1, alive),
+            "存活实例有效期内的交接文件必须保留，否则会丢掉用户刚双击的班级文件");
+        Assert(ActivationHandoff.IsStaleHandoffFile(HandoffName(999999), now.AddSeconds(-5), now, 1, alive),
+            "写入进程已退出的交接文件应回收");
+        Assert(ActivationHandoff.IsStaleHandoffFile(HandoffName(4242),
+            now.AddSeconds(-ActivationHandoff.HandoffMaxAgeSeconds - 1), now, 1, alive),
+            "超过交接有效期的残留应回收");
+        Assert(ActivationHandoff.IsStaleHandoffFile(HandoffName(1), now, now, 1, _ => true),
+            "本进程留下的交接文件本次已按命令行参数打开，留着只会在下次激活时重复打开");
+        Assert(!ActivationHandoff.IsStaleHandoffFile(HandoffName(4242) + ".tmp",
+            now.AddSeconds(-5), now, 1, alive),
+            "写入中断的 .tmp 同样受存活进程保护");
+        Assert(!ActivationHandoff.IsStaleHandoffFile("activation-x-1-2.txt", now, now, 1, alive),
+            "解析不出进程号时只能超期后回收，不能直接删");
+        Assert(!ActivationHandoff.IsStaleHandoffFile("自动保存.seat.4242.abc.tmp", now
+            .AddDays(-30), now, 1, _ => false),
+            "非交接命名的文件不得由本规则处理");
+        Assert(!ActivationHandoff.IsStaleHandoffFile(null, now, now, 1, alive)
+            && !ActivationHandoff.IsStaleHandoffFile("activation-readme.md", now.AddYears(-1), now, 1, _ => false),
+            "前缀相同但后缀不符的文件不得被当作交接残留");
+
+        string directory = Path.Combine(TempRoot, "probe-cleanup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            Assert(AppSettings.CanWriteDirectory(directory), "可写目录探测应返回 true");
+            Assert(Directory.GetFiles(directory, ".write-probe-*").Length == 0,
+                "可写性探测不得留下探针残留（含写入失败路径）");
+            string deadProbe = Path.Combine(directory,
+                ".write-probe-999999-" + Guid.NewGuid().ToString("N") + ".tmp");
+            string liveProbe = Path.Combine(directory,
+                ".write-probe-4242-" + Guid.NewGuid().ToString("N") + ".tmp");
+            File.WriteAllText(deadProbe, "x");
+            File.WriteAllText(liveProbe, "x");
+            Assert(AutoSaveProvenance.CleanupStaleWriteProbeFiles(directory, pid => pid == 4242) == 1
+                && !File.Exists(deadProbe) && File.Exists(liveProbe),
+                "探针残留只应回收已退出进程留下的文件");
+            // 备份目录原本只按 *.seat 正文轮换，中断写入留下的 .tmp 既不算备份也永远不会被删。
+            string deadBackup = Path.Combine(directory, "甲班_20260501-120000.seat.999999.abc.tmp");
+            string liveBackup = Path.Combine(directory, "乙班_20260501-120001.seat.4242.def.tmp");
+            string backupBody = Path.Combine(directory, "丙班_20260501-120002.seat");
+            string backupBak = backupBody + ".bak";
+            string formalFile = Path.Combine(directory, "丁班.seat");
+            foreach (string path in new[] { deadBackup, liveBackup, backupBody, backupBak, formalFile })
+                File.WriteAllText(path, "x");
+            Assert(AutoSaveProvenance.CleanupOrphanedBackupTempFiles(directory, pid => pid == 4242) == 1
+                && !File.Exists(deadBackup) && File.Exists(liveBackup)
+                && File.Exists(backupBody) && File.Exists(backupBak) && File.Exists(formalFile),
+                "备份目录清理只删无主 .tmp，不得动正文、.bak 与班级文件");
+            Assert(AutoSaveProvenance.CleanupOrphanedBackupTempFiles(
+                Path.Combine(directory, "missing"), _ => false) == 0,
+                "目录不存在时应安全返回且不抛异常");
+        }
+        finally
+        {
+            try { Directory.Delete(directory, true); } catch { }
+        }
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

@@ -336,10 +336,64 @@ namespace ClassSeating.WinUI.Helpers
                 name => name.StartsWith(filePrefix, StringComparison.OrdinalIgnoreCase), isProcessAlive);
         }
 
+        /// <summary>
+        /// 清理自动备份目录里由备份写入中断遗留的临时文件（形如 班级_20261219-173000.seat.&lt;pid&gt;.&lt;guid&gt;.tmp）。
+        /// 备份目录原本只有轮换会清理 *.seat 正文，中断写入留下的 .tmp 既不算备份也永远不会被删；
+        /// 这里同样只删除能解析出进程号且进程已退出的文件，不触碰正文、.bak 与无关文件。
+        /// </summary>
+        public static int CleanupOrphanedBackupTempFiles(string backupDirectory,
+            Func<int, bool> isProcessAlive)
+        {
+            return CleanupOrphanedTempFilesCore(backupDirectory,
+                name => name.Contains(".seat.", StringComparison.OrdinalIgnoreCase), isProcessAlive);
+        }
+
+        /// <summary>
+        /// 清理目录可用性探针遗留（形如 .write-probe-&lt;pid&gt;-&lt;guid&gt;.tmp）。
+        /// 探针名不含点号分隔的进程段，无法走原子写入的解析路径，因此单独按 “-” 取进程号。
+        /// </summary>
+        public static int CleanupStaleWriteProbeFiles(string directory, Func<int, bool> isProcessAlive)
+        {
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return 0;
+            return RemoveOrphanedFiles(directory, name =>
+            {
+                if (!name.StartsWith(".write-probe-", StringComparison.OrdinalIgnoreCase)) return null;
+                if (!name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return null;
+                string stem = name[".write-probe-".Length..^4];
+                int dash = stem.IndexOf('-');
+                if (dash <= 0) return null;
+                return int.TryParse(stem[..dash], NumberStyles.None, CultureInfo.InvariantCulture,
+                    out int pid) && pid > 0 ? pid : (int?)null;
+            }, isProcessAlive);
+        }
+
         private static int CleanupOrphanedTempFilesCore(string directory, Func<string, bool> matches,
             Func<int, bool> isProcessAlive)
         {
-            if (string.IsNullOrEmpty(directory) || matches == null || !Directory.Exists(directory))
+            if (matches == null) return 0;
+            return RemoveOrphanedFiles(directory, name =>
+            {
+                if (!name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || !matches(name)) return null;
+                return TryParseAtomicOwnerPid(name);
+            }, isProcessAlive);
+        }
+
+        /// <summary>从原子写入临时文件名（&lt;目标名&gt;.&lt;pid&gt;.&lt;guid&gt;.tmp）里解析归属进程号。</summary>
+        private static int? TryParseAtomicOwnerPid(string fileName)
+        {
+            string stem = fileName[..^4];
+            int guidDot = stem.LastIndexOf('.');
+            if (guidDot <= 0) return null;
+            int pidDot = stem.LastIndexOf('.', guidDot - 1);
+            if (pidDot < 0 || pidDot + 1 >= guidDot) return null;
+            return int.TryParse(stem[(pidDot + 1)..guidDot], NumberStyles.None,
+                CultureInfo.InvariantCulture, out int pid) && pid > 0 ? pid : (int?)null;
+        }
+
+        private static int RemoveOrphanedFiles(string directory, Func<string, int?> ownerPid,
+            Func<int, bool> isProcessAlive)
+        {
+            if (string.IsNullOrEmpty(directory) || ownerPid == null || !Directory.Exists(directory))
                 return 0;
             int removed = 0;
             IEnumerable<string> files;
@@ -348,21 +402,12 @@ namespace ClassSeating.WinUI.Helpers
             foreach (string path in files)
             {
                 string name = Path.GetFileName(path);
-                if (!name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || !matches(name))
-                    continue;
-                string stem = name[..^4];
-                int guidDot = stem.LastIndexOf('.');
-                if (guidDot <= 0) continue;
-                int pidDot = stem.LastIndexOf('.', guidDot - 1);
-                if (pidDot < 0 || pidDot + 1 >= guidDot) continue;
-                string pidText = stem[(pidDot + 1)..guidDot];
-                if (!int.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture,
-                    out int pid) || pid <= 0)
-                    continue;
+                int? pid = ownerPid(name);
+                if (pid == null) continue;
                 bool alive = false;
                 if (isProcessAlive != null)
                 {
-                    try { alive = isProcessAlive(pid); }
+                    try { alive = isProcessAlive(pid.Value); }
                     catch { alive = true; }
                 }
                 if (alive) continue;

@@ -90,7 +90,12 @@ namespace ClassSeating.WinUI
         private InlineRenameSession _inlineRename;
         private ClassGroup _inlineRenameClass;
         private UiState _inlineRenameBeforeState;
-        private DateTime _lastBackupTime = DateTime.MinValue;
+        /// <summary>切换前自动备份的节流记录，按班级身份分别计时（多标签共用同一个 AppState）。</summary>
+        private readonly Dictionary<string, DateTime> _lastBackupUtc = [];
+        /// <summary>用户明确“不保存”后置位：紧随的那次班级切换不再补做切换前备份。</summary>
+        private bool _skipNextSwitchBackup;
+        /// <summary>上一次自动保存失败原因，同因不重复记诊断日志。</summary>
+        private string _lastAutoSaveLogError;
 
         private readonly DispatcherQueue _dispatcher;
         private readonly DispatcherQueueTimer _autoSaveTimer;
@@ -255,10 +260,8 @@ namespace ClassSeating.WinUI
         private void ConfigureAutoSaveTimer()
         {
             if (_autoSaveTimer == null) return;
-            int seconds = Settings.AutoSaveIntervalSeconds;
-            if (seconds < 1) seconds = 1;
-            if (seconds > 300) seconds = 300;
-            _autoSaveTimer.Interval = TimeSpan.FromSeconds(seconds);
+            _autoSaveTimer.Interval = TimeSpan.FromSeconds(
+                AutoSaveSchedulePolicy.DebounceSeconds(Settings.AutoSaveIntervalSeconds));
         }
 
         /// <summary>设置页修改自动保存相关选项后调用，立即应用新的间隔与开关。</summary>
@@ -280,13 +283,16 @@ namespace ClassSeating.WinUI
             _autoSaveDesired = true;
             // 排座过程中数据处于中间态：等求解结束（ArrangeAsync 的 finally）后再落盘，
             // 避免把“排到一半”的座次写进自动保存文件。
-            if (IsArranging) return;
+            if (AutoSaveSchedulePolicy.DeferWhileArranging(IsArranging, false)) return;
             if (_autoSaveTimer == null)
             {
                 FlushAutoSave();
                 return;
             }
             _autoSaveTimer.Stop();
+            // 失败补写可能把间隔拉长到 30 秒以上，新的真实修改要回到用户设定的去抖节奏。
+            _autoSaveTimer.Interval = TimeSpan.FromSeconds(
+                AutoSaveSchedulePolicy.DebounceSeconds(Settings.AutoSaveIntervalSeconds));
             _autoSaveTimer.Start();
         }
 
@@ -294,8 +300,9 @@ namespace ClassSeating.WinUI
         public bool FlushAutoSave(bool force = false)
         {
             if (Class == null) return false;
-            if (!force && !_autoSaveDesired) return true;
-            if (IsArranging && !force)
+            // 没有待写改动时直接视为已完成：不产生磁盘写入，也不覆盖上一次的自动保存时间。
+            if (!AutoSaveSchedulePolicy.CanAttemptWrite(true, force, _autoSaveDesired)) return true;
+            if (AutoSaveSchedulePolicy.DeferWhileArranging(IsArranging, force))
             {
                 _autoSaveDesired = true;
                 return false;
@@ -309,6 +316,7 @@ namespace ClassSeating.WinUI
             _autoSaveWriting = true;
             string autoSavePath = Settings.GetAutoSavePath();
             bool contentSaved = false;
+            string error = null;
             try
             {
                 ClassFileService.Save(Class, autoSavePath);
@@ -339,9 +347,14 @@ namespace ClassSeating.WinUI
                 // 正文已更新但元数据未写成时，清理旧元数据，避免旧来源/旧哈希把新正文误判为旧文档。
                 if (contentSaved)
                     AutoSaveProvenance.DeleteMetadata(autoSavePath);
-                // 失败时保留 _autoSaveDesired，用户下一次修改或手动保存会再次尝试。
-                CrashLog.Note("FlushAutoSave", ex.ToString());
-                LastAutoSaveError = UserErrorText.Describe(ex, "自动保存", autoSavePath);
+                // 失败时保留 _autoSaveDesired，稍后由补写定时器静默重试；状态条只说明一次，不弹窗。
+                error = UserErrorText.Describe(ex, "自动保存", autoSavePath);
+                if (AutoSaveSchedulePolicy.ShouldLogFailure(_lastAutoSaveLogError, error))
+                {
+                    _lastAutoSaveLogError = error;
+                    CrashLog.Note("FlushAutoSave", ex.ToString());
+                }
+                LastAutoSaveError = error;
                 NotifyAutoSave();
                 return false;
             }
@@ -354,7 +367,31 @@ namespace ClassSeating.WinUI
                     // 写期间发生过修改，补写一次；走定时器保持与正常保存一致的去抖行为。
                     ScheduleAutoSave();
                 }
+                else if (error != null)
+                {
+                    ArmAutoSaveRetry();
+                }
+                else
+                {
+                    _lastAutoSaveLogError = null;
+                }
             }
+        }
+
+        /// <summary>
+        /// 自动保存写失败后安排一次静默补写：沿用同一个一次性定时器，成功即停止，
+        /// 因此不会无限循环、也不会反复弹窗；间隔不短于设置值且不小于 <see cref="AutoSaveSchedulePolicy.MinRetrySeconds"/>，
+        /// 避免目录长期不可写时每秒尝试把诊断日志刷满。
+        /// </summary>
+        private void ArmAutoSaveRetry()
+        {
+            if (_autoSaveTimer == null) return;
+            if (!AutoSaveSchedulePolicy.ShouldRetryAfterFailure(
+                    Settings.AutoSaveEnabled, _autoSaveDesired, IsArranging)) return;
+            _autoSaveTimer.Stop();
+            _autoSaveTimer.Interval = TimeSpan.FromSeconds(
+                AutoSaveSchedulePolicy.RetrySeconds(Settings.AutoSaveIntervalSeconds));
+            _autoSaveTimer.Start();
         }
 
         private void NotifyAutoSave()
@@ -371,16 +408,52 @@ namespace ClassSeating.WinUI
         }
 
         /// <summary>
-        /// 切换班级前把当前内容另存一份备份，避免自动保存文件被新班级覆盖后丢失修改。
+        /// 切换班级前的自动备份。节流按班级计算：刚备份完 A 班后立刻切到 B 班，B 班仍需拿到自己的备份。
+        /// 失败与轮换清理不全是数据安全缺口，必须在状态栏说明（含备份目录），但一律不弹窗、不阻断切换。
         /// </summary>
-        public string BackupCurrentClass(int keepCount = -1)
+        private void TryBackupBeforeSwitch()
         {
-            if (Class == null) return null;
+            if (Class == null || !IsDirty) return;
+            if (_skipNextSwitchBackup) return;
+            string key = BackupPolicy.ThrottleKey(Class.Id, Class.Name);
+            if (!BackupPolicy.ShouldCreateBackup(_lastBackupUtc, key, DateTime.UtcNow)) return;
+            BackupOutcome outcome = BackupCurrentClass();
+            // 失败也推进该班级的节流时间：目录长期不可写时，反复切换会每次重试并刷同一句提示。
+            BackupPolicy.Remember(_lastBackupUtc, key, DateTime.UtcNow);
+            if (!outcome.Attempted) return;
+            if (!outcome.Succeeded)
+            {
+                RaiseStatus(BackupPolicy.BackupFailedStatus(outcome));
+                return;
+            }
+            if (outcome.TrimFailed > 0)
+                RaiseStatus(BackupPolicy.TrimFailedStatus(outcome.TrimFailed, outcome.Directory));
+        }
+
+        /// <summary>
+        /// 用户明确放弃未保存修改（关闭标签选“不保存”）后调用：紧随的那次班级切换不再做切换前备份。
+        /// 否则刚被丢弃的改动会以自动备份的形式重新出现，与用户的选择矛盾。
+        /// </summary>
+        public void SkipNextSwitchBackup()
+        {
+            _skipNextSwitchBackup = true;
+        }
+
+        /// <summary>
+        /// 切换班级前把当前内容另存一份备份，避免自动保存文件被新班级覆盖后丢失修改。
+        /// 保留份数为 0 视为“不备份”，不产生任何磁盘写入。
+        /// </summary>
+        public BackupOutcome BackupCurrentClass(int keepCount = -1)
+        {
+            BackupOutcome outcome = new() { Directory = GetBackupDirectoryForNote() };
+            if (Class == null) return outcome;
             int keep = keepCount < 0 ? Settings.MaxBackups : keepCount;
-            if (keep <= 0) return null;
+            if (keep <= 0) return outcome;
+            outcome.Attempted = true;
             try
             {
                 string dir = Settings.GetBackupDirectory();
+                outcome.Directory = dir;
                 Directory.CreateDirectory(dir);
                 string baseName = ExportFileNames.Sanitize(Class.Name);
                 // 同一次备份用同一时间戳，冲突时只加序号；时间戳固定 InvariantCulture，
@@ -391,36 +464,49 @@ namespace ClassSeating.WinUI
                 while (File.Exists(path))
                     path = Path.Combine(dir, baseName + "_" + stamp + "-" + (seq++) + ".seat");
                 ClassFileService.Save(Class, path);
-                TrimBackups(dir, keep);
-                return path;
+                outcome.Path = path;
+                outcome.TrimFailed = TrimBackups(dir, keep);
+                return outcome;
             }
             catch (Exception ex)
             {
-                // 切换班级前的自动备份是数据安全网，失败不能阻断切换，但必须留下诊断记录。
+                // 切换班级前的自动备份是数据安全网，失败不能阻断切换，但必须留下诊断记录并告知用户。
                 CrashLog.Note("BackupCurrentClass", ex.ToString());
-                return null;
+                outcome.Error = UserErrorText.Describe(ex, "自动备份", outcome.Directory);
+                return outcome;
             }
         }
 
-        private static void TrimBackups(string dir, int keepCount)
+        /// <summary>失败提示需要给出目录，但目录解析本身出错时不能再次抛出。</summary>
+        private string GetBackupDirectoryForNote()
+        {
+            try { return Settings?.GetBackupDirectory(); }
+            catch { return null; }
+        }
+
+        private static int TrimBackups(string dir, int keepCount)
         {
             try
             {
                 string[] files = Directory.GetFiles(dir, "*.seat");
-                if (files.Length <= keepCount) return;
-                Array.Sort(files, (string a, string b) =>
+                // 删除集合交给 BackupPolicy 确定：同秒写出的备份按路径倒序，结果可复现。
+                List<string> expired = BackupPolicy.SelectExpired(files, File.GetLastWriteTimeUtc, keepCount);
+                int failed = 0;
+                foreach (string file in expired)
                 {
-                    return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a));
-                });
-                for (int i = keepCount; i < files.Length; i++)
-                {
-                    try { File.Delete(files[i]); }
-                    catch (Exception ex) { CrashLog.Note("TrimBackups.Delete", files[i] + " :: " + ex); }
+                    try { File.Delete(file); }
+                    catch (Exception ex)
+                    {
+                        CrashLog.Note("TrimBackups.Delete", file + " :: " + ex);
+                        failed++;
+                    }
                 }
+                return failed;
             }
             catch (Exception ex)
             {
                 CrashLog.Note("TrimBackups", ex.ToString());
+                return 0;
             }
         }
 
@@ -446,11 +532,9 @@ namespace ClassSeating.WinUI
                 return false;
             }
             // 切换前把尚未落盘的改动备份一份，避免自动保存文件被新班级覆盖。
-            if (Class != null && IsDirty
-                && (DateTime.Now - _lastBackupTime).TotalSeconds > 60)
-            {
-                if (BackupCurrentClass() != null) _lastBackupTime = DateTime.Now;
-            }
+            TryBackupBeforeSwitch();
+            // 标记只在紧随的一次切换内有效，无论这次有没有真的备份，都不能顺延抑制后面的切换。
+            _skipNextSwitchBackup = false;
             Class = cls;
             FilePath = path;
             Revision++;

@@ -23,6 +23,13 @@ namespace ClassSeating.WinUI.Helpers
         /// <summary>上次运行是否异常结束（Start 之前始终为 false）。</summary>
         public static bool PreviousExitAbnormal { get; private set; }
 
+        /// <summary>
+        /// 本次启动时是否有另一个仍然存活的实例持有运行标记。
+        /// 未打包单实例转发失败时会走到这一步：两个窗口共用同一份自动保存与会话文件，
+        /// 后写入的一方覆盖前者，必须让用户知道，而不是静默继续。
+        /// </summary>
+        public static bool HasOtherLiveInstance { get; private set; }
+
         public static string LockPath
         {
             get
@@ -53,6 +60,7 @@ namespace ClassSeating.WinUI.Helpers
                 RunningLockRules.Evaluate(info, _pid, DateTime.UtcNow.Ticks, OtherProcessIsLive,
                     out bool abnormal, out bool otherOwns, out bool deleteFile);
                 PreviousExitAbnormal = abnormal;
+                HasOtherLiveInstance = otherOwns;
                 // 多实例时不要覆盖另一个仍在运行的实例所持有的标记文件，
                 // 否则对方的心跳/异常退出判定会被破坏，而且它正常退出时会误删本实例的标记。
                 if (deleteFile) { try { File.Delete(_lockPath); } catch { } }

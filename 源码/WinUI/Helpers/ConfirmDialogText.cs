@@ -84,7 +84,7 @@ namespace ClassSeating.WinUI.Helpers
         public static string CloseUnsavedTabConfirm(string displayName)
         {
             return "“" + (displayName ?? "") + "”还有未保存到文件的修改。关闭标签页前要保存吗？"
-                + "\n选择“不保存”会丢弃这些修改，关闭该标签后无法用 Ctrl+Z 找回。";
+                + "\n选择“不保存”会丢弃这些修改，关闭该标签后无法用 Ctrl+Z 找回，也不会为它另存自动备份副本。";
         }
 
         /// <summary>

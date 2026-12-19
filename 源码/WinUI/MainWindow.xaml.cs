@@ -163,6 +163,9 @@ namespace ClassSeating.WinUI
             RestoreInitialClass(arguments);
             // 启动/命令行里给了打不开的参数时必须说明，否则用户只会看到“程序正常启动、文件没打开”。
             AppendStartupInfo(LaunchArgumentHelper.BuildArgumentNotice(ScanSeatArgument(arguments)));
+            // 单实例转发没生效（另一实例正在运行但仍开出了新窗口）时，两个窗口共用同一份自动保存与
+            // 会话文件，后写入的一方覆盖前者；不说明的话用户只会看到“改动莫名少了”。
+            if (CrashGuard.HasOtherLiveInstance) AppendStartupInfo(RecoveryNoticeText.OtherInstanceNote);
             CleanupStaleTabRecovery();
             AddInitialTab();
             ShowLoadWarningsForCurrent();
@@ -202,6 +205,8 @@ namespace ClassSeating.WinUI
                 {
                     AutoSaveProvenance.CleanupOrphanedTempFiles(Path.GetDirectoryName(autoSave),
                         Path.GetFileName(autoSave), IsProcessAlive);
+                    AutoSaveProvenance.CleanupStaleWriteProbeFiles(Path.GetDirectoryName(autoSave),
+                        IsProcessAlive);
                 }
                 AutoSaveProvenance.CleanupOrphanedTempFiles(Path.GetDirectoryName(SessionStatePath),
                     Path.GetFileName(SessionStatePath), IsProcessAlive);
@@ -213,16 +218,35 @@ namespace ClassSeating.WinUI
                         Path.GetFileName(configPath), IsProcessAlive);
                     AutoSaveProvenance.CleanupOrphanedTempFiles(configDir,
                         Path.GetFileName(CrashGuard.LockPath), IsProcessAlive);
-                    AutoSaveProvenance.CleanupOrphanedTempFilesByPrefix(configDir,
-                        "activation-", IsProcessAlive);
+                    AutoSaveProvenance.CleanupStaleWriteProbeFiles(configDir, IsProcessAlive);
                 }
+                // 未打包单实例转发的交接文件写在 LocalAppData 根目录（activation-<pid>-<ticks>-<guid>.txt），
+                // 名称不是原子写入的 “.<pid>.<guid>.tmp” 结构，前缀清理识别不了，必须单独按存活/超期判定。
+                ActivationHandoff.CleanupStaleHandoffFiles(IsProcessAlive);
                 AutoSaveProvenance.CleanupOrphanedTempFilesByPrefix(TabRecoveryDirectory,
                     "tab-", IsProcessAlive);
+                // 自动备份目录里可能留下原子写入的 .seat.<pid>.<guid>.tmp 与 .bak，
+                // 以及可写性探测的 .write-probe-*；这些都不是备份，堆积会让“保留 N 份”与实际文件数对不上。
+                string backupDir = GetBackupDirForCleanup(settings);
+                if (!string.IsNullOrEmpty(backupDir)
+                    && !string.Equals(Path.GetFullPath(backupDir),
+                        Path.GetFullPath(configDir ?? ""), StringComparison.OrdinalIgnoreCase))
+                {
+                    AutoSaveProvenance.CleanupOrphanedBackupTempFiles(backupDir, IsProcessAlive);
+                    AutoSaveProvenance.CleanupStaleWriteProbeFiles(backupDir, IsProcessAlive);
+                }
             }
             catch (Exception ex)
             {
                 CrashLog.Note("CleanupOrphanedTempFiles", ex.ToString());
             }
+        }
+
+        /// <summary>备份目录可能指向无效路径；清理属于附加动作，不能因此影响启动。</summary>
+        private static string GetBackupDirForCleanup(AppSettings settings)
+        {
+            try { return settings?.GetBackupDirectory(); }
+            catch { return null; }
         }
 
         private static bool IsProcessAlive(int pid)
@@ -432,14 +456,13 @@ namespace ClassSeating.WinUI
             {
                 bool hasAutoSave = File.Exists(_state.AutoSavePath);
                 string backupDir = _state.Settings.GetBackupDirectory();
-                string message = _startupPreservedOtherAutoSave
-                    ? "上次未正常退出。已打开指定的班级文件，之前未保存的自动保存内容已保留在原标签页的恢复副本中，可切换对应标签页继续。"
-                    : hasAutoSave
-                        ? "上次未正常退出，已从自动保存文件恢复最近的修改。"
-                        : "上次未正常退出。自动保存文件不存在，可尝试从自动备份目录恢复。";
+                // 文案按“实际恢复了什么”给结论：自动保存属于别的标签、或本次按磁盘文件打开时，
+                // 不能写成“已恢复最近的修改”，否则用户会以为未保存内容已经回到当前窗口。
+                string message = RecoveryNoticeText.Build(_startupPreservedOtherAutoSave,
+                    _restoredFromAutoSave, hasAutoSave);
 
                 // 复用顶部行内提示条，避免浮层遮挡导航栏底部的全局入口。
-                StartupInfo.Title = "检测到上次异常退出";
+                StartupInfo.Title = RecoveryNoticeText.InfoBarTitle;
                 StartupInfo.Severity = InfoBarSeverity.Warning;
                 StartupInfo.Message = message;
                 StartupInfo.IsOpen = true;
@@ -447,10 +470,10 @@ namespace ClassSeating.WinUI
                 ContentDialog dialog = new()
                 {
                     XamlRoot = this.Content.XamlRoot,
-                    Title = "恢复提示",
+                    Title = RecoveryNoticeText.DialogTitle,
                     Content = new TextBlock
                     {
-                        Text = message + "\n\n自动备份目录：" + backupDir,
+                        Text = RecoveryNoticeText.DialogBody(message, backupDir),
                         TextWrapping = TextWrapping.Wrap
                     },
                     PrimaryButtonText = "打开备份目录",
@@ -2998,6 +3021,12 @@ namespace ClassSeating.WinUI
                     if (!string.IsNullOrEmpty(dialogError))
                         ShowStartupInfo("无法显示保存提示：" + dialogError + "\n已取消关闭标签页。");
                     return false;
+                }
+                if (result == ContentDialogResult.Secondary)
+                {
+                    // 用户明确丢弃未保存内容：关闭标签会触发班级切换，而切换前的自动备份会把刚丢弃的
+                    // 改动又写成一份备份文件，等于“撤销”了用户的选择，这里抑制紧随的那次备份。
+                    _state.SkipNextSwitchBackup();
                 }
                 if (result == ContentDialogResult.Primary)
                 {

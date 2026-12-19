@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using ClassSeating.WinUI.Helpers;
 
@@ -327,20 +328,28 @@ namespace ClassSeating.Models
         public static bool CanWriteDirectory(string dir)
         {
             if (string.IsNullOrWhiteSpace(dir)) return false;
+            string probe = null;
             try
             {
                 if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                string probe = Path.Combine(dir, ".write-probe-" + Guid.NewGuid().ToString("N") + ".tmp");
+                // 探针名带上进程号：进程中途被结束、或删除探针失败时留下的 .tmp，
+                // 下次启动能按“归属进程已退出”回收（见 AutoSaveProvenance.CleanupStaleWriteProbeFiles）。
+                probe = Path.Combine(dir, ".write-probe-" + Environment.ProcessId.ToString(CultureInfo.InvariantCulture)
+                    + "-" + Guid.NewGuid().ToString("N") + ".tmp");
                 using (FileStream fs = File.Open(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     fs.WriteByte(0);
                 }
-                File.Delete(probe);
                 return true;
             }
             catch
             {
                 return false;
+            }
+            finally
+            {
+                // 写成功与否都要清探针，删除失败留给下次启动回收，不在目录里长期堆积隐藏文件。
+                if (probe != null) { try { if (File.Exists(probe)) File.Delete(probe); } catch { } }
             }
         }
 
