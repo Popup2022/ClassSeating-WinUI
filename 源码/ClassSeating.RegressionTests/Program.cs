@@ -413,7 +413,13 @@ internal static class Program
             Test("设置数字项说明允许范围与实际生效值", SettingsNumericFieldsStateRangeAndApplied),
             Test("停用座位确认写明受影响学生与可撤销", SeatDisableConfirmsStateImpactAndUndo),
             Test("危险操作确认区分取消与不可逆后果", DestructiveConfirmWordingSeparatesCancel),
-            Test("无变化提交与快照挤出均有明确反馈", UnchangedAndEvictedFeedbackIsExplicit)
+            Test("无变化提交与快照挤出均有明确反馈", UnchangedAndEvictedFeedbackIsExplicit),
+            Test("四种讲台方向的行列映射与逆映射一致", SeatChartVisualMappingRoundTripsPerDirection),
+            Test("座位图留白与画布几何一致且讲台贴最后一排", SeatChartChromeMatchesCanvasGeometry),
+            Test("自动缩放在最小窗口下不再多出横向滚动条", SeatChartAutoZoomFitsViewportPerDirection),
+            Test("座位图讲台长度与打印分页讲台一致", SeatChartPodiumLengthMatchesPrintLayout),
+            Test("空白取消选中与详情卡提示条件一致", SeatChartBlankClickAndHoverHintPolicyMatch),
+            Test("同桌底板宽度按每桌人数覆盖连续列", SeatChartDeskmateBackdropCoversGroupColumns)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -21017,6 +21023,310 @@ internal static class Program
         Assert(ConfirmDialogText.Combine("已应用", "").Equals("已应用", StringComparison.Ordinal)
             && ConfirmDialogText.Combine("a", "b").Contains("；", StringComparison.Ordinal)
             && string.IsNullOrEmpty(ConfirmDialogText.Combine("", "")), "状态合并口径错误");
+    }
+
+    private static readonly ClassroomDirection[] AllDirections =
+        [ClassroomDirection.North, ClassroomDirection.South, ClassroomDirection.East, ClassroomDirection.West];
+
+    private static void SeatChartVisualMappingRoundTripsPerDirection()
+    {
+        const int rows = 5;
+        const int cols = 7;
+        foreach (ClassroomDirection dir in AllDirections)
+        {
+            bool transposed = SeatChartGeometry.IsTransposed(dir);
+            int visualCols = transposed ? rows : cols;
+            int visualRows = transposed ? cols : rows;
+            HashSet<(int, int)> occupied = [];
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    SeatChartGeometry.GetVisualPos(r, c, dir, rows, out int vc, out int vr);
+                    Assert(vr >= 0 && vr < visualRows && vc >= 0 && vc < visualCols,
+                        dir + " 方向的视觉位置越界：" + (r + 1) + "," + (c + 1) + " → " + vr + "," + vc);
+                    Assert(occupied.Add((vr, vc)), dir + " 方向两个座位落在同一视觉格子");
+                    SeatChartGeometry.VisualToSeat(dir, rows, vr, vc, out int backRow, out int backCol);
+                    Assert(backRow == r && backCol == c,
+                        dir + " 方向的逆映射回不到原座位：" + (r + 1) + "," + (c + 1));
+                }
+            }
+            Assert(occupied.Count == rows * cols, dir + " 方向的视觉格子数与座位数不一致");
+
+            // 第 1 排必须紧邻讲台，最后一排在最远端：北=顶部、南=底部、东=最右、西=最左。
+            SeatChartGeometry.GetVisualPos(0, 0, dir, rows, out int firstCol, out int firstRow);
+            SeatChartGeometry.GetVisualPos(rows - 1, 0, dir, rows, out int lastCol, out int lastRow);
+            switch (dir)
+            {
+                case ClassroomDirection.North:
+                    Assert(firstRow == 0 && lastRow == rows - 1, "北向第 1 排不在最上排");
+                    Assert(firstCol == 0 && lastCol == 0, "北向列号未沿水平轴排列");
+                    break;
+                case ClassroomDirection.South:
+                    Assert(firstRow == rows - 1 && lastRow == 0, "南向第 1 排不在最下排");
+                    Assert(firstCol == 0 && lastCol == 0, "南向列号未沿水平轴排列");
+                    break;
+                case ClassroomDirection.East:
+                    Assert(firstCol == visualCols - 1 && lastCol == 0, "东向第 1 排不在最右列");
+                    Assert(firstRow == 0 && lastRow == 0, "东向列号未沿垂直轴排列");
+                    break;
+                default:
+                    Assert(firstCol == 0 && lastCol == visualCols - 1, "西向第 1 排不在最左列");
+                    Assert(firstRow == 0 && lastRow == 0, "西向列号未沿垂直轴排列");
+                    break;
+            }
+        }
+    }
+
+    private static void SeatChartChromeMatchesCanvasGeometry()
+    {
+        // 留白必须由画布几何本身推导：第 48 轮之前东向只扣了讲台一侧，网格左边距没算进去，
+        // 自动缩放算出的座位偏宽，画布必然超出视口而多出一条横向滚动条。
+        var expected = new Dictionary<ClassroomDirection, (double Left, double Top, double Chrome, double Vertical)>
+        {
+            [ClassroomDirection.North] = (44, 68, 88, 88),
+            [ClassroomDirection.South] = (44, 8, 88, 118),
+            [ClassroomDirection.East] = (34, 28, 126, 54),
+            [ClassroomDirection.West] = (60, 28, 124, 54)
+        };
+        foreach (ClassroomDirection dir in AllDirections)
+        {
+            Assert(Math.Abs(SeatChartGeometry.GridLeft(dir) - expected[dir].Left) < 1e-9,
+                dir + " 方向的网格左边距变化：" + SeatChartGeometry.GridLeft(dir));
+            Assert(Math.Abs(SeatChartGeometry.GridTop(dir) - expected[dir].Top) < 1e-9,
+                dir + " 方向的网格顶边变化：" + SeatChartGeometry.GridTop(dir));
+            Assert(Math.Abs(SeatChartGeometry.HorizontalChrome(dir) - expected[dir].Chrome) < 1e-9,
+                dir + " 方向扣除的横向留白变化：" + SeatChartGeometry.HorizontalChrome(dir));
+            Assert(Math.Abs(SeatChartGeometry.VerticalChrome(dir) - expected[dir].Vertical) < 1e-9,
+                dir + " 方向扣除的纵向留白变化：" + SeatChartGeometry.VerticalChrome(dir));
+
+            double gridW = SeatChartGeometry.GridExtent(9, 72, SeatChartGeometry.Gap);
+            double gridH = SeatChartGeometry.GridExtent(6, 45, SeatChartGeometry.Gap);
+            SeatChartGeometry.GetGridBox(dir, gridW, gridH,
+                out double left, out double top, out double canvasW, out double canvasH);
+            Assert(Math.Abs(left - expected[dir].Left) < 1e-9 && Math.Abs(top - expected[dir].Top) < 1e-9,
+                dir + " 方向画布起点与 GridLeft/GridTop 不一致");
+            // 画布宽/高 = 网格 + 两侧留白，且横向留白比画布实际占用多出一条滚动条的余量。
+            Assert(Math.Abs(canvasW - gridW - (SeatChartGeometry.HorizontalChrome(dir)
+                    - SeatChartGeometry.ScrollBarAllowance)) < 1e-9,
+                dir + " 方向画布宽度与横向留白不自洽");
+            Assert(Math.Abs(canvasH - gridH - SeatChartGeometry.VerticalChrome(dir)) < 1e-9,
+                dir + " 方向画布高度与纵向留白不自洽");
+            // 讲台所在那一侧必须放得下讲台厚度。
+            double podiumSide = dir switch
+            {
+                ClassroomDirection.North => top,
+                ClassroomDirection.South => canvasH - top - gridH,
+                ClassroomDirection.East => canvasW - left - gridW,
+                _ => left
+            };
+            Assert(podiumSide >= SeatChartGeometry.PodiumThickness,
+                dir + " 方向讲台一侧留不下讲台：" + podiumSide);
+        }
+    }
+
+    private static void SeatChartAutoZoomFitsViewportPerDirection()
+    {
+        const double tolerance = 1.0;
+        foreach (ClassroomDirection dir in AllDirections)
+        {
+            bool transposed = SeatChartGeometry.IsTransposed(dir);
+            // 8 排 × 10 列：转置后视觉列数=排数、视觉行数=列数。
+            int gridCols = transposed ? 8 : 10;
+            int gridRows = transposed ? 10 : 8;
+            SeatChartGeometry.FitSeatSize(true, dir, gridCols, gridRows, 960, 600, 50, 140,
+                out double seatW, out double seatH);
+            double gridW = SeatChartGeometry.GridExtent(gridCols, seatW, SeatChartGeometry.Gap);
+            double gridH = SeatChartGeometry.GridExtent(gridRows, seatH, SeatChartGeometry.Gap);
+            SeatChartGeometry.GetGridBox(dir, gridW, gridH, out _, out _, out double canvasW, out double canvasH);
+            Assert(canvasW <= 960 + tolerance, dir + " 方向在 960×600 最小窗口下仍超出横向视口：" + canvasW);
+            Assert(canvasH <= 600 + tolerance, dir + " 方向在 960×600 最小窗口下仍超出纵向视口：" + canvasH);
+            Assert(seatW >= SeatChartGeometry.MinSeatWidthFloor - tolerance && seatH > 0,
+                dir + " 方向的自动缩放把座位压到不可读");
+        }
+
+        // 极窄视口：夹在设置的最小宽度上，此时允许滚动，但尺寸必须仍是正数且不越上限。
+        SeatChartGeometry.FitSeatSize(true, ClassroomDirection.East, 20, 20, 200, 160, 50, 140,
+            out double narrowW, out double narrowH);
+        Assert(narrowW >= 50 && narrowW <= 140 && narrowH >= 30 && narrowH <= 80,
+            "极窄视口下座位尺寸越界：" + narrowW + "×" + narrowH);
+
+        // 关闭自动缩放：保持固定尺寸，由滚动查看，不受视口影响。
+        SeatChartGeometry.FitSeatSize(false, ClassroomDirection.North, 10, 8, 960, 600, 50, 140,
+            out double fixedW, out double fixedH);
+        Assert(Math.Abs(fixedW - SeatChartGeometry.DefaultSeatWidth) < 1e-9
+            && Math.Abs(fixedH - SeatChartGeometry.DefaultSeatHeight) < 1e-9,
+            "关闭自动缩放后座位尺寸不再是默认值");
+
+        // 60×60 大班：宽度夹到最小值，画布远大于视口属预期，但尺寸必须是有限正数。
+        SeatChartGeometry.FitSeatSize(true, ClassroomDirection.North, 60, 60, 960, 600, 50, 140,
+            out double bigW, out double bigH);
+        Assert(double.IsFinite(bigW) && double.IsFinite(bigH) && bigW > 0 && bigH > 0,
+            "60×60 大班自动缩放得到非法尺寸");
+
+        // 视口不可用（0/负数/NaN）时保持默认尺寸，不能被压缩成 0 高的座位。
+        SeatChartGeometry.FitSeatSize(true, ClassroomDirection.South, 12, 9, 0, 0, 50, 140,
+            out double zeroW, out double zeroH);
+        Assert(Math.Abs(zeroW - SeatChartGeometry.DefaultSeatWidth) < 1e-9
+            && Math.Abs(zeroH - SeatChartGeometry.DefaultSeatHeight) < 1e-9,
+            "视口尚未布局时座位被压成异常尺寸");
+        SeatChartGeometry.FitSeatSize(true, ClassroomDirection.West, 12, 9, double.NaN, double.PositiveInfinity,
+            50, 140, out double badW, out double badH);
+        Assert(badW > 0 && badH > 0 && double.IsFinite(badW) && double.IsFinite(badH),
+            "异常视口数值没有回退到可用尺寸");
+    }
+
+    private static void SeatChartPodiumLengthMatchesPrintLayout()
+    {
+        const double seatW = 70;
+        double gap = SeatChartGeometry.Gap;
+        double step = seatW + gap;
+        for (int axis = 1; axis <= 12; axis++)
+        {
+            for (int podium = 1; podium <= axis; podium++)
+            {
+                double length = SeatChartGeometry.PodiumLength(podium, step, gap);
+                Assert(Math.Abs(length - (podium * seatW + (podium - 1) * gap)) < 1e-9,
+                    "讲台长度与逐列累加不一致：" + axis + "/" + podium);
+                double offset = SeatChartGeometry.PodiumAxisOffset(axis, podium, step);
+                double gridW = SeatChartGeometry.GridExtent(axis, seatW, gap);
+                double podiumW = SeatChartGeometry.GridExtent(podium, seatW, gap);
+                Assert(Math.Abs(offset - (gridW - podiumW) / 2) < 1e-6,
+                    "讲台居中偏移与网格居中不一致：" + axis + "/" + podium);
+
+                // 整页切片时，打印/可打印网页的竖向讲台与座位图横向讲台同源同值。
+                Classroom room = new(axis, axis)
+                {
+                    Direction = ClassroomDirection.East,
+                    PodiumWidth = podium
+                };
+                Assert(SeatingPrintLayout.TryGetVerticalPodiumSegment(room, 0, axis, step, gap,
+                    out double top, out double height), "整页切片下打印讲台消失：" + axis + "/" + podium);
+                Assert(Math.Abs(height - length) < 1e-6 && Math.Abs(top - offset) < 1e-6,
+                    "打印讲台与座位图讲台不同源：" + axis + "/" + podium);
+            }
+        }
+
+        // 讲台宽度 0 表示自动取 60%，超过列数时夹到列数，两端共用同一口径。
+        Classroom auto = new(6, 7) { Direction = ClassroomDirection.North, PodiumWidth = 0 };
+        Assert(SeatingPrintLayout.GetPodiumColumns(auto) == 5, "讲台宽度自动口径不是 60%");
+        Classroom wide = new(6, 7) { Direction = ClassroomDirection.North, PodiumWidth = 99 };
+        Assert(SeatingPrintLayout.GetPodiumColumns(wide) == 7, "讲台宽度未按列数夹取");
+        Classroom none = new(6, 7) { Direction = ClassroomDirection.North, PodiumWidth = 0, Columns = 0 };
+        Assert(SeatingPrintLayout.GetPodiumColumns(none) == 0, "无列数时讲台应为 0");
+
+        // 切片只覆盖讲台一部分时，打印端画出的是相交段，长度不得超过整段讲台。
+        Classroom room2 = new(6, 24) { Direction = ClassroomDirection.East, PodiumWidth = 20 };
+        Assert(SeatingPrintLayout.TryGetVerticalPodiumSegment(room2, 10, 10, step, gap,
+            out double clipTop, out double clipHeight), "相交切片应仍绘制讲台");
+        double full = SeatChartGeometry.PodiumLength(SeatingPrintLayout.GetPodiumColumns(room2), step, gap);
+        Assert(clipHeight > 0 && clipHeight <= full + 1e-6 && clipTop >= 0,
+            "切片讲台超出整段范围：" + clipTop + "/" + clipHeight);
+        Assert(!SeatingPrintLayout.TryGetVerticalPodiumSegment(room2, 22, 2, step, gap, out _, out _),
+            "与讲台不相交的切片不应绘制讲台");
+    }
+
+    private static void SeatChartBlankClickAndHoverHintPolicyMatch()
+    {
+        // 空白处取消选中：仅在已有选中且处于可编辑状态时生效。
+        Assert(InteractionPolicy.SeatChartBlankClickClearsSelection(true, false, false, false),
+            "正常状态下点空白应取消选中");
+        Assert(!InteractionPolicy.SeatChartBlankClickClearsSelection(false, false, false, false),
+            "没有选中时点空白不该触发的重绘");
+        Assert(!InteractionPolicy.SeatChartBlankClickClearsSelection(true, true, false, false)
+            && !InteractionPolicy.SeatChartBlankClickClearsSelection(true, false, true, false)
+            && !InteractionPolicy.SeatChartBlankClickClearsSelection(true, false, false, true),
+            "只读状态下点空白仍会改动选中");
+
+        // 详情卡里的交互说明：只读与固定位置必须给原因，普通座位保持简洁。
+        Assert(WorkflowText.SeatHoverShowsInteractionHint(true, false, false)
+            && WorkflowText.SeatHoverShowsInteractionHint(false, true, false)
+            && WorkflowText.SeatHoverShowsInteractionHint(false, false, true),
+            "详情卡缺少只读/固定位置的说明行");
+        Assert(!WorkflowText.SeatHoverShowsInteractionHint(false, false, false),
+            "普通座位的详情卡不应重复一行操作说明");
+
+        // 提示文案逐项对齐右键菜单：有人坐的启用座位是“更换学生”，不是“安排学生”。
+        string occupied = WorkflowText.SeatInteractionHint(true, true, false, false, false, false);
+        Assert(occupied.Contains("更换学生") && occupied.Contains("清空该座位") && occupied.Contains("编辑信息")
+            && occupied.Contains("停用座位"), "启用且有人座位的菜单项说明不完整：" + occupied);
+        string fixedHint = WorkflowText.SeatInteractionHint(true, true, true, false, false, false);
+        Assert(fixedHint.Contains("取消固定位置") && fixedHint.Contains("更换学生")
+            && fixedHint.Contains("清空该座位"), "固定位置座位未说明取消入口：" + fixedHint);
+        string emptyHint = WorkflowText.SeatInteractionHint(true, false, false, false, false, false);
+        Assert(emptyHint.Contains("安排学生") && !emptyHint.Contains("更换学生")
+            && !emptyHint.Contains("编辑信息"), "空座提示仍宣传不存在的菜单项：" + emptyHint);
+        string selected = WorkflowText.SeatingSelectedHint(2, 3, "甲");
+        Assert(selected.Contains("点空白处") && selected.Contains("Esc"),
+            "选中提示未说明如何取消选中：" + selected);
+    }
+
+    private static void SeatChartDeskmateBackdropCoversGroupColumns()
+    {
+        const double seatW = 70;
+        double gap = SeatChartGeometry.Gap;
+        const int columns = 7;
+        // 每桌 1~6 人时的底板分组：单列组（该列没有同桌）不画底板，其余整组共用一块连体底板。
+        var expected = new Dictionary<int, (int Groups, int Covered)>
+        {
+            [1] = (0, 0),
+            [2] = (3, 6),
+            [3] = (2, 6),
+            [4] = (2, 7),
+            [5] = (2, 7),
+            [6] = (1, 6)
+        };
+        for (int perDesk = 1; perDesk <= 6; perDesk++)
+        {
+            Classroom room = new(4, columns)
+            {
+                HasDeskmates = perDesk >= 2,
+                StudentsPerDesk = perDesk
+            };
+            room.DeskmateGroups = Classroom.GenerateDefaultDeskmateGroups(columns, perDesk);
+            room.NotifyDeskmateGroupsChanged();
+            room.EnsureDeskmateGroups();
+            List<List<int>> groups = room.GetDeskmateLayoutGroups();
+            Assert(groups.Count == expected[perDesk].Groups,
+                "每桌 " + perDesk + " 人的同桌底板组数不符：" + groups.Count);
+            int covered = 0;
+            int widest = 1;
+            HashSet<int> claimed = [];
+            foreach (List<int> group in groups)
+            {
+                int min = group[0];
+                int max = group[0];
+                foreach (int col in group)
+                {
+                    min = Math.Min(min, col);
+                    max = Math.Max(max, col);
+                    Assert(claimed.Add(col), "同桌列 " + col + " 出现在多块底板上");
+                }
+                Assert(max - min + 1 == group.Count,
+                    "同桌组不连续，底板会盖到别组列：" + min + "-" + max);
+                // 底板宽度 = 覆盖的列宽 + 列间间隙（与座位网格完全对齐，不多压一列也不少一列）。
+                double width = SeatChartGeometry.GridExtent(max - min + 1, seatW, gap);
+                Assert(Math.Abs(width - ((max - min + 1) * seatW + (max - min) * gap)) < 1e-9,
+                    "同桌底板宽度未覆盖整组列");
+                Assert(min >= 0 && max < columns, "同桌底板越出列范围");
+                covered += group.Count;
+                widest = Math.Max(widest, group.Count);
+            }
+            Assert(covered == expected[perDesk].Covered,
+                "每桌 " + perDesk + " 人被底板覆盖的列数不符：" + covered);
+
+            // 转置方向（东/西）底板沿垂直轴连体：跨度用同一 GridExtent 公式换算，
+            // 与横向底板同源，避免转置后底板比同桌座位短/长一列。
+            double verticalHeight = SeatChartGeometry.GridExtent(widest, seatW, gap);
+            Assert(Math.Abs(verticalHeight - (widest * seatW + (widest - 1) * gap)) < 1e-9,
+                "转置方向同桌底板高度与横向底板宽度不同源");
+            Assert(verticalHeight > 0, "转置方向同桌底板高度异常");
+            if (widest >= 2)
+            {
+                Assert(verticalHeight > SeatChartGeometry.GridExtent(1, seatW, gap),
+                    "转置方向多列底板与单人桌等高，底板失去分组含义");
+            }
+        }
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

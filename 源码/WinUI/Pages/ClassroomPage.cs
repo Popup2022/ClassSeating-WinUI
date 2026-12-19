@@ -198,7 +198,7 @@ namespace ClassSeating.WinUI.Pages
             int previewCols = Math.Max(1, Math.Min(60,
                 LayoutInputResolver.Resolve(NumCols.Value, room.Columns)));
             bool useSavedDeskmateGroups = previewCols == room.Columns && previewPerDesk == room.StudentsPerDesk;
-            bool transposed = dir == ClassroomDirection.East || dir == ClassroomDirection.West;
+            bool transposed = SeatChartGeometry.IsTransposed(dir);
             int gridCols = transposed ? previewRows : previewCols;
             int gridRows = transposed ? previewCols : previewRows;
             bool podiumTop = dir == ClassroomDirection.North;
@@ -799,13 +799,8 @@ namespace ClassSeating.WinUI.Pages
 
         private static void GetPreviewVPos(int r, int c, ClassroomDirection dir, int rows, out int vcol, out int vrow)
         {
-            switch (dir)
-            {
-                case ClassroomDirection.South: vcol = c; vrow = rows - 1 - r; break;
-                case ClassroomDirection.East: vcol = rows - 1 - r; vrow = c; break;
-                case ClassroomDirection.West: vcol = r; vrow = c; break;
-                default: vcol = c; vrow = r; break;
-            }
+            // 布局预览与座位图、规则页选择器共用同一行列映射，切换讲台方向时三处不会互相矛盾。
+            SeatChartGeometry.GetVisualPos(r, c, dir, rows, out vcol, out vrow);
         }
 
         private static bool MovePreviewFocus(KeyRoutedEventArgs e, int row, int col,

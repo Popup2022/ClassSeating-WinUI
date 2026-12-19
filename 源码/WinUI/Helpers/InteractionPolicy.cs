@@ -69,6 +69,17 @@ namespace ClassSeating.WinUI.Helpers
             return !isArranging && !isPreviewing && !isPresentationMode;
         }
 
+        /// <summary>
+        /// 座位图空白处（讲台、行列标号与网格外留白）左键按下是否取消当前选中：
+        /// 仅在已有选中且不在只读状态（按住快照预览、演示模式、排座中）时取消，
+        /// 与按 Esc、再次点击已选中座位的口径保持一致；只读状态下选中状态不归座位图改动。
+        /// </summary>
+        public static bool SeatChartBlankClickClearsSelection(bool hasSelection, bool isPreviewing,
+            bool isPresentationMode, bool isArranging)
+        {
+            return hasSelection && !isPreviewing && !isPresentationMode && !isArranging;
+        }
+
         /// <summary>撤销/重做按钮可用性：有对应历史且不在排座/其他忙碌操作中。</summary>
         public static bool CanUndoRedo(bool hasHistory, bool isBusy, bool isArranging)
         {

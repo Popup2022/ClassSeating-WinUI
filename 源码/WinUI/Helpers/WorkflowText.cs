@@ -71,8 +71,17 @@ namespace ClassSeating.WinUI.Helpers
 
         public static string SeatingSelectedHint(int row, int column, string who)
         {
-            return string.Format("已选中 第 {0} 排第 {1} 列（{2}），再点另一个座位即可交换。",
+            return string.Format("已选中 第 {0} 排第 {1} 列（{2}），再点另一个座位即可交换；点空白处或按 Esc 取消选中。",
                 row, column, who ?? "");
+        }
+
+        /// <summary>
+        /// 座位详情卡是否需要额外一行交互说明：只读状态（按住预览/排座中）与固定位置学生必须给出原因，
+        /// 普通可编辑座位保持简洁（原生 ToolTip 仍包含完整说明，两者不互相顶替）。
+        /// </summary>
+        public static bool SeatHoverShowsInteractionHint(bool isPreviewing, bool isArranging, bool isFixed)
+        {
+            return isPreviewing || isArranging || isFixed;
         }
 
         /// <summary>
@@ -91,11 +100,13 @@ namespace ClassSeating.WinUI.Helpers
                     ? "该座位已停用：右键、Shift+F10 或菜单键可清空该座位或启用该座位。"
                     : "该座位已停用：右键、Shift+F10 或菜单键可启用该座位。";
             }
+            // 文案与座位右键菜单逐项对齐：有人坐的启用座位是“更换学生/编辑该学生/清空该座位”，
+            // 已固定时菜单还会给“取消固定位置”，提示里不写出来用户找不到入口。
             if (isFixed)
-                return "该学生已固定位置：取消固定前不能交换；右键、Shift+F10 或菜单键可安排学生、编辑信息或停用座位。";
+                return "该学生已固定位置：取消固定前不能交换；右键、Shift+F10 或菜单键可取消固定位置、更换学生、编辑信息、清空该座位或停用座位。";
             if (!hasStudent)
                 return "左键选中后可与其他座位交换，也可直接拖动；右键、Shift+F10 或菜单键可安排学生或停用座位。";
-            return "左键选中后可与其他座位交换，也可直接拖动；右键、Shift+F10 或菜单键可安排学生、编辑信息或停用座位。";
+            return "左键选中后可与其他座位交换，也可直接拖动；右键、Shift+F10 或菜单键可更换学生、编辑信息、清空该座位或停用座位。";
         }
 
         public static string SnapshotItemHelpText(bool canEdit)

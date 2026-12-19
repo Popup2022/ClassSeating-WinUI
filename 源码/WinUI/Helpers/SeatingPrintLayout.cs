@@ -90,8 +90,9 @@ namespace ClassSeating.WinUI.Helpers
                 return false;
             int podiumCols = GetPodiumColumns(room);
             if (podiumCols <= 0) return false;
-            double fullTop = (room.Columns - podiumCols) / 2.0 * cellStep;
-            double podiumHeight = podiumCols * cellStep - gap;
+            // 与座位图横向讲台共用长度/居中公式，避免两端把讲台画成不同长度或不同起点。
+            double fullTop = SeatChartGeometry.PodiumAxisOffset(room.Columns, podiumCols, cellStep);
+            double podiumHeight = SeatChartGeometry.PodiumLength(podiumCols, cellStep, gap);
             double sliceTop = sliceStart * cellStep;
             double sliceHeight = sliceCount * cellStep - gap;
             if (podiumHeight <= 0 || sliceHeight <= 0) return false;

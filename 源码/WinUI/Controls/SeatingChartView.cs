@@ -27,14 +27,14 @@ namespace ClassSeating.WinUI.Controls
     /// </summary>
     public sealed class SeatingChartView : UserControl
     {
-        private double _seatW = 84;
-        private double _seatH = 48;
-        private const double Gap = 8;
-        private const double PodiumThickness = 34;
+        private double _seatW = SeatChartGeometry.DefaultSeatWidth;
+        private double _seatH = SeatChartGeometry.DefaultSeatHeight;
+        private const double Gap = SeatChartGeometry.Gap;
+        private const double PodiumThickness = SeatChartGeometry.PodiumThickness;
         private double _lastAutoZoomWidth = -1;
         private double _lastAutoZoomHeight = -1;
         // 座位网格顶边：悬停卡不允许越过它，避免遮挡列号与讲台。
-        private double _gridTop = 68;
+        private double _gridTop = SeatChartGeometry.GridTop(ClassroomDirection.North);
 
         private readonly ScrollViewer _scroll;
         private readonly Canvas _canvas;
@@ -389,7 +389,7 @@ namespace ClassSeating.WinUI.Controls
             _canvas.Background = Visuals.Brush(palette.ChartCanvas);
             RefreshFixedStudentCache();
 
-            bool transposed = room.Direction == ClassroomDirection.East || room.Direction == ClassroomDirection.West;
+            bool transposed = SeatChartGeometry.IsTransposed(room.Direction);
             int gridCols = transposed ? room.Rows : room.Columns;
             int orthoTotal = transposed ? room.Columns : room.Rows;
             int orthoStart = 0;
@@ -404,86 +404,20 @@ namespace ClassSeating.WinUI.Controls
             // 自动缩放：按可用宽度计算座位卡片尺寸，并限制在设置的最小/最大值之间。
             // 优先用 ScrollViewer 视口宽度（布局刚完成时 ActualWidth 可能尚未准确），
             // 都不可用时保持默认尺寸，避免被 0 值压缩成极小座位。
-            _seatW = 84;
-            _seatH = 48;
-            if (settings.AutoZoomSeatingChart && gridCols > 0)
-            {
-                double width = _scroll.ViewportWidth;
-                if (width <= 0) width = this.ActualWidth;
-                if (width <= 0) width = this.DesiredSize.Width;
-                if (width > 0)
-                {
-                    double horizontalChrome = room.Direction switch
-                    {
-                        ClassroomDirection.East => 64,
-                        ClassroomDirection.West => 96,
-                        _ => 88
-                    };
-                    double available = Math.Max(240, width - horizontalChrome);
-                    double fit = (available - (gridCols - 1) * Gap) / gridCols;
-                    double min = Math.Max(36, settings.MinSeatWidth);
-                    double max = Math.Max(min, settings.MaxSeatWidth);
-                    _seatW = Math.Max(min, Math.Min(max, fit));
-                    _seatH = Math.Max(38, Math.Min(80, _seatW * 48.0 / 84.0));
-                }
-                // 同时按可用高度收敛：默认窗口下尽量完整显示所有排，避免只露出 3~4 排还要滚动。
-                double height = _scroll.ViewportHeight;
-                if (height <= 0) height = this.ActualHeight;
-                if (height > 0 && gridRows > 0)
-                {
-                    double chrome = room.Direction switch
-                    {
-                        ClassroomDirection.South => 8 + 60 + PodiumThickness + 16,
-                        ClassroomDirection.East => 54,
-                        ClassroomDirection.West => 54,
-                        _ => 88
-                    };
-                    double fitH = (height - chrome - (gridRows - 1) * Gap) / gridRows;
-                    if (fitH > 0)
-                    {
-                        double fitWByHeight = fitH * 84.0 / 48.0;
-                        _seatW = Math.Min(_seatW, fitWByHeight);
-                        _seatW = Math.Max(Math.Max(36, settings.MinSeatWidth), _seatW);
-                        _seatH = Math.Max(30, Math.Min(80, _seatW * 48.0 / 84.0));
-                    }
-                }
-            }
+            double viewportWidth = _scroll.ViewportWidth;
+            if (viewportWidth <= 0) viewportWidth = this.ActualWidth;
+            if (viewportWidth <= 0) viewportWidth = this.DesiredSize.Width;
+            double viewportHeight = _scroll.ViewportHeight;
+            if (viewportHeight <= 0) viewportHeight = this.ActualHeight;
+            SeatChartGeometry.FitSeatSize(settings.AutoZoomSeatingChart, room.Direction,
+                gridCols, gridRows, viewportWidth, viewportHeight, settings.MinSeatWidth, settings.MaxSeatWidth,
+                out _seatW, out _seatH);
 
-            double gridW = gridCols * _seatW + (gridCols - 1) * Gap;
-            double gridH = gridRows * _seatH + (gridRows - 1) * Gap;
+            double gridW = SeatChartGeometry.GridExtent(gridCols, _seatW, Gap);
+            double gridH = SeatChartGeometry.GridExtent(gridRows, _seatH, Gap);
 
-            double gridLeft;
-            double gridTop;
-            double canvasW;
-            double canvasH;
-
-            switch (room.Direction)
-            {
-                case ClassroomDirection.North:
-                    gridLeft = 44;
-                    gridTop = 68;
-                    canvasW = gridLeft + gridW + 16;
-                    canvasH = gridTop + gridH + 20;
-                    break;
-                case ClassroomDirection.South:
-                    gridLeft = 44;
-                    gridTop = 8;
-                    canvasW = gridLeft + gridW + 16;
-                    canvasH = gridTop + gridH + 60 + PodiumThickness + 16;
-                    break;
-                case ClassroomDirection.East:
-                    gridLeft = 34;
-                    gridTop = 28;
-                    canvasW = gridLeft + gridW + 14 + PodiumThickness + 16;
-                    canvasH = gridTop + gridH + 26;
-                    break;
-                default: // West
-                    gridLeft = PodiumThickness + 26;
-                    gridTop = 28;
-                    canvasW = gridLeft + gridW + 36;
-                    canvasH = gridTop + gridH + 26;
-                    break;
-            }
+            SeatChartGeometry.GetGridBox(room.Direction, gridW, gridH,
+                out double gridLeft, out double gridTop, out double canvasW, out double canvasH);
             _gridTop = gridTop;
             _gridLeft = gridLeft;
             _transposedLayout = transposed;
@@ -592,8 +526,9 @@ namespace ClassSeating.WinUI.Controls
 
                 if (!transposed)
                 {
-                    double pw = podiumCols * _seatW + (podiumCols - 1) * Gap;
-                    double px = gridLeft + (gridW - pw) / 2;
+                    // 沿列轴居中：与打印分页/可打印网页的竖向讲台共用同一长度与偏移公式。
+                    double pw = SeatChartGeometry.PodiumLength(podiumCols, _seatW + Gap, Gap);
+                    double px = gridLeft + SeatChartGeometry.PodiumAxisOffset(room.Columns, podiumCols, _seatW + Gap);
                     double py;
                     if (room.Direction == ClassroomDirection.North) py = 6;
                     else py = gridTop + gridH + 30;
@@ -961,11 +896,18 @@ namespace ClassSeating.WinUI.Controls
 
         private void Canvas_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
-            if (State == null || State.Class == null || _previewRoom != null || IsPresentationMode) return;
+            if (State == null || State.Class == null) return;
             PointerPoint point = e.GetCurrentPoint(_canvas);
             if (!point.Properties.IsLeftButtonPressed) return;
             Seat seat = HitTestSeat(point.Position);
-            if (seat == null || !seat.IsActive) return;
+            if (seat == null)
+            {
+                ClearSelectionOnBlankClick(point.Position);
+                return;
+            }
+            // 按住快照预览与演示模式为只读：不进入拖拽流程（点击/右键座位另有只读原因提示）。
+            if (_previewRoom != null || IsPresentationMode) return;
+            if (!seat.IsActive) return;
             // 排座中也记录按下位置，拖动超过阈值时给出明确提示，而不是毫无反馈。
             _dragSeat = seat;
             _dragStart = point.Position;
@@ -973,6 +915,32 @@ namespace ClassSeating.WinUI.Controls
             _dragPending = true;
             _dragSourceCard = FindSeatCard(seat);
             _dragSourceOpacity = _dragSourceCard == null ? 1 : _dragSourceCard.Opacity;
+        }
+
+        /// <summary>
+        /// 点击讲台、行列标号与网格外留白等空白区域时取消当前选中（与按 Esc、再次点击同一座位一致）。
+        /// 只读状态（按住快照预览、演示模式、排座中）不改选中；点在悬停详情卡上也不算空白点击。
+        /// </summary>
+        private void ClearSelectionOnBlankClick(Point position)
+        {
+            if (!InteractionPolicy.SeatChartBlankClickClearsSelection(_selectedRow >= 0,
+                _previewRoom != null, IsPresentationMode, State.IsArranging)) return;
+            if (IsPointInsideHoverCard(position)) return;
+            ClearSelection();
+            Rebuild();
+            SelectionChanged?.Invoke();
+        }
+
+        private bool IsPointInsideHoverCard(Point position)
+        {
+            if (_hoverCard == null) return false;
+            double left = Canvas.GetLeft(_hoverCard);
+            double top = Canvas.GetTop(_hoverCard);
+            if (double.IsNaN(left) || double.IsNaN(top)) return false;
+            double width = _hoverCard.ActualWidth > 0 ? _hoverCard.ActualWidth : _hoverCard.Width;
+            double height = _hoverCard.ActualHeight > 0 ? _hoverCard.ActualHeight : _hoverCard.Height;
+            return position.X >= left && position.X <= left + width
+                && position.Y >= top && position.Y <= top + height;
         }
 
         private void Canvas_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -1090,12 +1058,14 @@ namespace ClassSeating.WinUI.Controls
         {
             if (seat == null) return null;
             SeatPalette palette = Visuals.Palette(this);
+            // 拖拽幽灵与座位卡片同一着色口径：关闭“显示性别”后不再用颜色暗示性别。
+            bool showGender = State != null && State.Settings != null && State.Settings.ShowGender;
             Border border = new()
             {
                 Width = _seatW,
                 Height = _seatH,
                 CornerRadius = new CornerRadius(9),
-                Background = Visuals.SeatBackground(seat.Student, true, palette),
+                Background = Visuals.SeatBackground(seat.Student, showGender, palette),
                 BorderThickness = new Thickness(2),
                 BorderBrush = Visuals.Brush(palette.SeatSelectedBorder),
                 Opacity = 0.92,
@@ -1178,7 +1148,7 @@ namespace ClassSeating.WinUI.Controls
         {
             if (State == null || State.Class == null || seat == null) return;
             Classroom room = _previewRoom ?? State.Class.Classroom;
-            bool transposed = room.Direction == ClassroomDirection.East || room.Direction == ClassroomDirection.West;
+            bool transposed = SeatChartGeometry.IsTransposed(room.Direction);
             int maxVCol = transposed ? room.Rows - 1 : room.Columns - 1;
             int maxVRow = transposed ? room.Columns - 1 : room.Rows - 1;
 
@@ -1212,25 +1182,7 @@ namespace ClassSeating.WinUI.Controls
 
         private static void VisualToSeat(Classroom room, int vrow, int vcol, out int r, out int c)
         {
-            switch (room.Direction)
-            {
-                case ClassroomDirection.South:
-                    r = room.Rows - 1 - vrow;
-                    c = vcol;
-                    break;
-                case ClassroomDirection.East:
-                    r = room.Rows - 1 - vcol;
-                    c = vrow;
-                    break;
-                case ClassroomDirection.West:
-                    r = vcol;
-                    c = vrow;
-                    break;
-                default:
-                    r = vrow;
-                    c = vcol;
-                    break;
-            }
+            SeatChartGeometry.VisualToSeat(room.Direction, room.Rows, vrow, vcol, out r, out c);
         }
 
         // ==================== 悬停详情卡 ====================
@@ -1370,7 +1322,10 @@ namespace ClassSeating.WinUI.Controls
                             : "未满足规则：无（最近一次排座）");
                 }
             }
-            if (seat.IsActive && (_previewRoom != null || arranging))
+            // 固定位置学生也要说明“为什么不能拖动/交换”：详情卡启用时原生 ToolTip 不再挂载，
+            // 少了这一行用户只会看到“固定位置：已锁定”，不知道下一步该取消固定。
+            if (seat.IsActive && WorkflowText.SeatHoverShowsInteractionHint(
+                _previewRoom != null, arranging, seat.Student != null && IsStudentFixed(seat.Student)))
                 AddHoverLine(panel, interactionHint);
 
             // 系统卡片底色自带透明度，悬停在密集座位图上会让下层文字透出来，这里改用不透明调色板色。
@@ -1919,17 +1874,7 @@ namespace ClassSeating.WinUI.Controls
 
         private static void GetVisualPos(int r, int c, Classroom room, out int vcol, out int vrow)
         {
-            switch (room.Direction)
-            {
-                case ClassroomDirection.South:
-                    vcol = c; vrow = room.Rows - 1 - r; break;
-                case ClassroomDirection.East:
-                    vcol = room.Rows - 1 - r; vrow = c; break;
-                case ClassroomDirection.West:
-                    vcol = r; vrow = c; break;
-                default:
-                    vcol = c; vrow = r; break;
-            }
+            SeatChartGeometry.GetVisualPos(r, c, room.Direction, room.Rows, out vcol, out vrow);
         }
 
         /// <summary>

@@ -2345,7 +2345,7 @@ namespace ClassSeating.WinUI.Pages
 
             SeatPalette palette = Visuals.Palette(this);
             ClassroomDirection dir = room.Direction;
-            bool transposed = dir == ClassroomDirection.East || dir == ClassroomDirection.West;
+            bool transposed = SeatChartGeometry.IsTransposed(dir);
             int gridRows = transposed ? room.Columns : room.Rows;
             int gridCols = transposed ? room.Rows : room.Columns;
 
@@ -2608,13 +2608,8 @@ namespace ClassSeating.WinUI.Pages
 
         private static void GetSeatVisualPos(int r, int c, ClassroomDirection dir, int rows, out int vcol, out int vrow)
         {
-            switch (dir)
-            {
-                case ClassroomDirection.South: vcol = c; vrow = rows - 1 - r; break;
-                case ClassroomDirection.East: vcol = rows - 1 - r; vrow = c; break;
-                case ClassroomDirection.West: vcol = r; vrow = c; break;
-                default: vcol = c; vrow = r; break;
-            }
+            // 与座位图控件共用同一映射，避免“从座位图选择”的格子与座位图上下左右不一致。
+            SeatChartGeometry.GetVisualPos(r, c, dir, rows, out vcol, out vrow);
         }
 
         private string DefaultSeatRangeValue()

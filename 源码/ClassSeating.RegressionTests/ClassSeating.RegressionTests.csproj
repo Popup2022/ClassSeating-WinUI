@@ -46,6 +46,7 @@
     <Compile Include="..\WinUI\Helpers\ResultComparisonFormatter.cs" Link="Helpers\ResultComparisonFormatter.cs" />
     <Compile Include="..\WinUI\Helpers\SolveProgressFormatter.cs" Link="Helpers\SolveProgressFormatter.cs" />
     <Compile Include="..\WinUI\Helpers\SeatViewportWindow.cs" Link="Helpers\SeatViewportWindow.cs" />
+    <Compile Include="..\WinUI\Helpers\SeatChartGeometry.cs" Link="Helpers\SeatChartGeometry.cs" />
     <Compile Include="..\WinUI\Helpers\LaunchArgumentHelper.cs" Link="Helpers\LaunchArgumentHelper.cs" />
     <Compile Include="..\WinUI\Helpers\ClipboardText.cs" Link="Helpers\ClipboardText.cs" />
     <Compile Include="..\WinUI\Helpers\SeatingCsvExporter.cs" Link="Helpers\SeatingCsvExporter.cs" />
