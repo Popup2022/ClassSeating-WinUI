@@ -382,12 +382,14 @@ namespace ClassSeating.WinUI
             {
                 string dir = Settings.GetBackupDirectory();
                 Directory.CreateDirectory(dir);
-                string baseName = string.IsNullOrWhiteSpace(Class.Name) ? "班级" : Class.Name.Trim();
-                foreach (char c in Path.GetInvalidFileNameChars()) baseName = baseName.Replace(c, '_');
-                string path = Path.Combine(dir, baseName + "_" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".seat");
+                string baseName = ExportFileNames.Sanitize(Class.Name);
+                // 同一次备份用同一时间戳，冲突时只加序号；时间戳固定 InvariantCulture，
+                // 避免非公历或本地数字的区域设置把佛历年、波斯数字写进备份文件名。
+                string stamp = ExportFileNames.StampSecond(DateTime.Now);
+                string path = Path.Combine(dir, baseName + "_" + stamp + ".seat");
                 int seq = 1;
                 while (File.Exists(path))
-                    path = Path.Combine(dir, baseName + "_" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + (seq++) + ".seat");
+                    path = Path.Combine(dir, baseName + "_" + stamp + "-" + (seq++) + ".seat");
                 ClassFileService.Save(Class, path);
                 TrimBackups(dir, keep);
                 return path;

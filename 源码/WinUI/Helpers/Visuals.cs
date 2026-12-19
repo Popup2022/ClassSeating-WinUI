@@ -297,15 +297,10 @@ namespace ClassSeating.WinUI.Helpers
             return SeatBackground(s, showGender, Palette(ElementTheme.Default));
         }
 
+        /// <summary>性别文案：与 CSV 导出、可打印网页共用 RosterText 单一口径。</summary>
         public static string GenderText(Gender g)
         {
-            return g switch
-            {
-                Gender.Female => "女",
-                Gender.Other => "其他",
-                Gender.Unspecified => "未填",
-                _ => "男",
-            };
+            return RosterText.GenderText(g);
         }
 
         public static string DirectionArrow(ClassroomDirection dir)
@@ -319,15 +314,10 @@ namespace ClassSeating.WinUI.Helpers
             };
         }
 
+        /// <summary>讲台方向文案：与系统打印副标题、可打印网页共用 RosterText 单一口径。</summary>
         public static string DirectionName(ClassroomDirection dir)
         {
-            return dir switch
-            {
-                ClassroomDirection.South => "下方",
-                ClassroomDirection.East => "右方",
-                ClassroomDirection.West => "左方",
-                _ => "上方",
-            };
+            return RosterText.DirectionName(dir);
         }
 
         public static string SnapshotTypeText(SnapshotType type)

@@ -1070,23 +1070,24 @@ namespace ClassSeating.WinUI.Pages
             await DialogHelper.RunSafeAsync(this.XamlRoot, "导出学生名单", ExportStudentsAsync);
         }
 
-        private async Task ExportStudentsAsync()
+        /// <summary>名单 CSV 导出：对话框与写文件都是同步 Win32 调用，统一走状态栏提示，因此不再需要 await。</summary>
+        private Task ExportStudentsAsync()
         {
             if (_state.Class == null || _state.Class.Classroom == null)
             {
                 _state.RaiseStatus(WorkflowText.NoClassStatus);
-                return;
+                return Task.CompletedTask;
             }
             string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                 _state.FilePath, AppSettings.GetDefaultDataDirectory());
-            string name = SanitizeFileName(_state.Class.Name) + "学生名单.csv";
+            string name = ExportFileNames.Sanitize(_state.Class.Name) + "学生名单.csv";
             FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                 "CSV 文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0", "csv");
             if (!picked.Ok)
             {
-                if (!picked.Canceled)
-                    await DialogHelper.ShowMessageAsync(this.XamlRoot, "导出失败", picked.Error);
-                return;
+                // 与座位表 CSV、PNG 导出同口径：对话框出错走状态栏提示，用户取消不打扰。
+                if (!picked.Canceled) _state.RaiseStatus("打开导出对话框失败：" + picked.Error);
+                return Task.CompletedTask;
             }
             string path = picked.Path;
 
@@ -1127,9 +1128,9 @@ namespace ClassSeating.WinUI.Pages
             catch (Exception ex)
             {
                 CrashLog.Note("StudentExport", ex.ToString());
-                await DialogHelper.ShowMessageAsync(this.XamlRoot, "导出失败",
-                    UserErrorText.Describe(ex, "导出学生名单", path));
+                _state.RaiseStatus("导出失败：" + UserErrorText.Describe(ex, "导出学生名单", path));
             }
+            return Task.CompletedTask;
         }
 
         private static string CsvCell(ListColumn column, int index, Student s, string seat)
@@ -1149,19 +1150,12 @@ namespace ClassSeating.WinUI.Pages
                 "height" => s.HasHeight ? s.Height.ToString(System.Globalization.CultureInfo.InvariantCulture) : "",
                 "vision" => s.VisionText,
                 "group" => s.Group ?? "",
-                "leader" => s.IsLeader ? "是" : "否",
+                "leader" => RosterText.LeaderText(s.IsLeader),
                 "grade" => s.GradeText,
                 "notes" => s.Notes ?? "",
                 "seat" => seat,
                 _ => "",
             };
-        }
-
-        private static string SanitizeFileName(string name)
-        {
-            if (string.IsNullOrWhiteSpace(name)) return "班级";
-            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
-            return name;
         }
 
         private async void BtnImport_Click(object sender, RoutedEventArgs e)

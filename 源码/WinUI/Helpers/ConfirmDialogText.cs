@@ -44,6 +44,18 @@ namespace ClassSeating.WinUI.Helpers
                 + UndoableTail + "继续吗？";
         }
 
+        /// <summary>
+        /// 快照预览中触发打印：打印与可打印网页渲染的是当前布局，不是屏幕上的预览快照，
+        /// 必须先说清输出对象与屏幕不一致；取消即什么都不做（不打开系统打印对话框）。
+        /// </summary>
+        public static string PrintWhilePreviewing(string snapshotName)
+        {
+            string name = (snapshotName ?? "").Trim();
+            string head = name.Length == 0 ? "座位页正在预览快照" : "座位页正在预览快照“" + name + "”";
+            return head + "。系统打印与“导出可打印网页”输出的是当前布局，不是预览中的快照，"
+                + "打印结果会和屏幕上看到的座位不一致；需要打印该快照请先在座位页退出预览。继续打印当前布局吗？";
+        }
+
         /// <summary>删除规则架确认：先说“不删规则”，再说清归属会怎么变、可撤销。</summary>
         public static string FolderDeleteConfirm(string folderName, int ruleCount, int childCount)
         {

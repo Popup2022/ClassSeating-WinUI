@@ -128,7 +128,7 @@ namespace ClassSeating.WinUI.Helpers
                     lpstrTitle = !string.IsNullOrEmpty(title)
                         ? title
                         : save
-                        ? (string.Equals(defaultExt, "csv", StringComparison.OrdinalIgnoreCase) ? "导出文件"
+                        ? (string.Equals(defaultExt, "csv", StringComparison.OrdinalIgnoreCase) ? "导出 CSV 文件"
                             : (string.Equals(defaultExt, "html", StringComparison.OrdinalIgnoreCase) ? "保存座位表网页"
                             : (string.Equals(defaultExt, "png", StringComparison.OrdinalIgnoreCase) ? "导出座位图图片" : "保存班级文件")))
                         : (string.Equals(defaultExt, "txt", StringComparison.OrdinalIgnoreCase) ? "打开名单文件" : "打开班级文件"),
@@ -172,17 +172,7 @@ namespace ClassSeating.WinUI.Helpers
 
         private static string DescribeError(int code)
         {
-            string message = code switch
-            {
-                0x0001 => "对话框参数错误",
-                0x0002 => "对话框初始化失败",
-                0x0009 or 0x000A => "内存不足",
-                0x3001 => "对话框子类化失败",
-                0x3002 => "文件路径无效",
-                0x3003 => "文件名过长",
-                _ => "未知错误",
-            };
-            return message + "（代码 0x" + code.ToString("X") + "）";
+            return CommonDialogErrorText.Describe(code);
         }
     }
 }

@@ -359,7 +359,8 @@ namespace ClassSeating.Models
                 // 上次读取失败时先留一份损坏文件备份，再允许写入，避免直接覆盖用户配置。
                 if (settings.LoadFailed && File.Exists(filePath))
                 {
-                    string corrupt = filePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    // 时间戳固定 InvariantCulture，与导出文件名同一口径。
+                    string corrupt = filePath + ".corrupt-" + ExportFileNames.StampSecond(DateTime.Now);
                     try { File.Copy(filePath, corrupt, true); }
                     catch (Exception ex) when (ClassSeating.Services.ClassFileService.IsFileAccessException(ex))
                     {
@@ -372,7 +373,7 @@ namespace ClassSeating.Models
                 using (StringWriter sw = new())
                 {
                     sw.WriteLine("; 班级排座系统配置文件");
-                    sw.WriteLine("; 生成时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                    sw.WriteLine("; 生成时间: " + ExportFileNames.FullTimestamp(DateTime.Now));
                     sw.WriteLine();
                     sw.WriteLine("[StudentAttributes]");
                     sw.WriteLine("ShowStudentNumber=" + settings.ShowStudentNumber);

@@ -618,6 +618,19 @@ namespace ClassSeating.WinUI.Pages
             return _state.Class.Snapshots[_previewIndex];
         }
 
+        /// <summary>
+        /// 正在预览的快照名，未预览时为空串。顶栏打印据此提示“打印的是当前布局而不是屏幕上的预览”，
+        /// 避免用户在快照预览态下拿到与屏幕不一致的纸质座位表。
+        /// </summary>
+        public string PreviewSnapshotName
+        {
+            get
+            {
+                SeatingSnapshot snap = CurrentPreviewSnapshot();
+                return snap == null ? "" : snap.Name ?? "";
+            }
+        }
+
         private List<RuleViolation> EvaluatePreviewViolations(Classroom previewRoom)
         {
             if (previewRoom == null || _state.Class == null) return [];
@@ -830,9 +843,9 @@ namespace ClassSeating.WinUI.Pages
 
                 string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                     exportFilePath, AppSettings.GetDefaultDataDirectory());
-                string name = SanitizeFileName(exportClassName)
-                    + (previewSnapshot != null ? "-" + SanitizeFileName(previewSnapshot.Name) : "")
-                    + "座位图-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".png";
+                string name = ExportFileNames.Sanitize(exportClassName)
+                    + ExportFileNames.SnapshotPart(previewSnapshot?.Name)
+                    + "座位图-" + ExportFileNames.StampMinute(DateTime.Now) + ".png";
                 FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                     "PNG 图片 (*.png)\0*.png\0所有文件 (*.*)\0*.*\0\0", "png");
                 if (!picked.Ok)
@@ -858,7 +871,7 @@ namespace ClassSeating.WinUI.Pages
                     AtomicFile.WriteAllBytes(path, data, createBackup: false);
                 }
                 _state.RaiseStatus("已导出 PNG" + (previewSnapshot != null
-                    ? "（快照“" + previewSnapshot.Name + "”）" : "") + "：" + Path.GetFileName(path)
+                    ? "（快照“" + previewSnapshot.Name + "”）" : "") + "：" + path
                     + "（" + bitmap.PixelWidth + "×" + bitmap.PixelHeight
                     + (downsampled ? "，超大座位图已按像素上限降采样" : "") + "）");
             }
@@ -908,9 +921,8 @@ namespace ClassSeating.WinUI.Pages
             }
             string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                 _state.FilePath, AppSettings.GetDefaultDataDirectory());
-            string name = SanitizeFileName(_state.Class.Name)
-                + (previewSnapshot != null ? "-" + SanitizeFileName(previewSnapshot.Name) : "")
-                + "座位表.csv";
+            string name = ExportFileNames.Sanitize(_state.Class.Name)
+                + ExportFileNames.SnapshotPart(previewSnapshot?.Name) + "座位表.csv";
             FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                 "CSV 文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0", "csv");
             if (!picked.Ok)
@@ -932,13 +944,6 @@ namespace ClassSeating.WinUI.Pages
                 CrashLog.Note("ExportSeatingCsv", ex.ToString());
                 _state.RaiseStatus("导出失败：" + UserErrorText.Describe(ex, "导出座位表", path));
             }
-        }
-
-        private static string SanitizeFileName(string name)
-        {
-            if (string.IsNullOrWhiteSpace(name)) return "班级";
-            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
-            return name;
         }
 
         #endregion
@@ -1709,7 +1714,7 @@ namespace ClassSeating.WinUI.Pages
             if (snap == null) return;
             StringBuilder sb = new();
             sb.AppendLine("快照：" + snap.Name);
-            sb.AppendLine("时间：" + snap.CreateTime.ToString("yyyy-MM-dd HH:mm:ss"));
+            sb.AppendLine("时间：" + ExportFileNames.FullTimestamp(snap.CreateTime));
             sb.AppendLine("类型：" + Visuals.SnapshotTypeText(snap.Type));
             sb.AppendLine("人数：" + snap.Assignments.Count);
             if (snap.HardTotal + snap.SoftTotal > 0)

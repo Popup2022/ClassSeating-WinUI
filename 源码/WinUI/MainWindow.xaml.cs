@@ -1367,12 +1367,29 @@ namespace ClassSeating.WinUI
             _state.RaiseStatus("已更新班级信息");
         }
 
-        private void BtnPrint_Click(object sender, RoutedEventArgs e)
+        private async void BtnPrint_Click(object sender, RoutedEventArgs e)
         {
             if (_state == null || _state.Class == null || _state.Class.Classroom == null)
             {
                 _state?.RaiseStatus(WorkflowText.NoClassStatus);
                 return;
+            }
+            // 座位页正在预览快照时，打印与可打印网页输出的是当前布局（PNG/CSV 导出会跟随预览），
+            // 不先说清就容易拿到一份和屏幕不一样的纸质座位表。
+            string previewingName = "";
+            if (_pages.TryGetValue("seating", out FrameworkElement seatingFrame)
+                && seatingFrame is SeatingPage seatingPage)
+                previewingName = seatingPage.PreviewSnapshotName;
+            if (!string.IsNullOrEmpty(previewingName))
+            {
+                bool keepGoing = await Helpers.DialogHelper.ConfirmAsync(
+                    RootGrid?.XamlRoot ?? this.Content?.XamlRoot, "正在预览快照",
+                    ConfirmDialogText.PrintWhilePreviewing(previewingName), "继续打印当前布局");
+                if (!keepGoing)
+                {
+                    _state.RaiseStatus("已取消打印：在座位页退出快照预览后，打印的才是屏幕上的快照");
+                    return;
+                }
             }
             MenuFlyout flyout = new();
             MenuFlyoutItem native = new() { Text = "系统打印…" };
@@ -1412,7 +1429,7 @@ namespace ClassSeating.WinUI
             Classroom room = _state.Class.Classroom;
             string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                 _state.FilePath, AppSettings.GetDefaultDataDirectory());
-            string name = SeatingPrintableHtml.SanitizeFileName(_state.Class.Name) + "座位表.html";
+            string name = ExportFileNames.Sanitize(_state.Class.Name) + "座位表.html";
             FileDialogResult picked = FileDialogHelper.SaveTextFile(_hwnd, dir, name,
                 "网页文件 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0\0", "html");
             if (!picked.Ok)
@@ -1572,7 +1589,7 @@ namespace ClassSeating.WinUI
                 string path = _state.FilePath;
                 if (saveAs || string.IsNullOrEmpty(path))
                 {
-                    string name = SeatingPrintableHtml.SanitizeFileName(_state.Class.Name) + ".seat";
+                    string name = ExportFileNames.Sanitize(_state.Class.Name) + ".seat";
                     string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                         path, AppSettings.GetDefaultDataDirectory());
                     FileDialogResult picked = FileDialogHelper.SaveSeatFile(_hwnd, dir, name);
@@ -2617,8 +2634,8 @@ namespace ClassSeating.WinUI
                     _state.RaiseStatus("新建班级已保留为未保存状态：自动保存目录不可写");
                     return;
                 }
-                string baseName = SeatingPrintableHtml.SanitizeFileName(tab.DisplayName);
-                if (string.IsNullOrWhiteSpace(baseName)) baseName = "未命名班级";
+                // Sanitize 已保证非空（空白名回退为“班级”），不再需要额外的空名兜底。
+                string baseName = ExportFileNames.Sanitize(tab.DisplayName);
                 string path = Path.Combine(dir, baseName + ".seat");
                 int n = 2;
                 // 不仅要跳过磁盘已存在的文件，也要跳过其它标签已占用的路径，

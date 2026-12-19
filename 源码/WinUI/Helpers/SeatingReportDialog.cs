@@ -200,7 +200,7 @@ namespace ClassSeating.WinUI.Helpers
                     ? initialDirectory
                     : ReportExportPolicy.ResolveDirectory(null, AppSettings.GetDefaultDataDirectory());
                 FileDialogResult picked = FileDialogHelper.SaveTextFile(hwnd,
-                    exportDir, ReportExportPolicy.DefaultFileName,
+                    exportDir, ReportExportPolicy.BuildFileName(cls?.Name),
                     "HTML 报告 (*.html)\0*.html\0所有文件 (*.*)\0*.*\0\0", "html",
                     ReportExportPolicy.DialogTitle);
                 if (!picked.Ok)
@@ -231,7 +231,8 @@ namespace ClassSeating.WinUI.Helpers
                 {
                     status?.Invoke("排座报告已复制到剪贴板");
                 }
-                else status?.Invoke("复制报告失败：无法访问剪贴板");
+                // 复制失败文案与座位页/统计页/学生页共用同一句，避免同类失败在不同入口措辞不同。
+                else status?.Invoke(WorkflowText.CopyFailedStatus);
             }
         }
 

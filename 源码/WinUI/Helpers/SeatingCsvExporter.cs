@@ -6,7 +6,8 @@ namespace ClassSeating.WinUI.Helpers
 {
     /// <summary>
     /// 座位表 CSV 导出（纯函数）：由传入的教室对象生成全部行，界面在快照预览时传入预览布局，
-    /// 确保导出的内容与座位图当前显示一致。字段转义统一复用 ClipboardText.CsvField。
+    /// 确保导出的内容与座位图当前显示一致。字段转义统一复用 ClipboardText.CsvField，
+    /// 性别与班干部文案取 RosterText，与学生名单 CSV 同一口径。
     /// </summary>
     public static class SeatingCsvExporter
     {
@@ -39,28 +40,16 @@ namespace ClassSeating.WinUI.Helpers
                         notes = notes.Length == 0 ? "座位已停用" : notes + "；座位已停用";
                     sb.Append(ClipboardText.CsvField(s.Name)).Append(',')
                       .Append(ClipboardText.CsvField(s.StudentNumber)).Append(',')
-                      .Append(s.HasGender ? GenderText(s.Gender) : "").Append(',')
+                      .Append(s.HasGender ? RosterText.GenderText(s.Gender) : "").Append(',')
                       .Append(s.HasHeight ? s.Height.ToString(CultureInfo.InvariantCulture) : "").Append(',')
-                      .Append(s.VisionText).Append(',')
+                      .Append(ClipboardText.CsvField(s.VisionText)).Append(',')
                       .Append(ClipboardText.CsvField(s.Group)).Append(',')
-                      .Append(s.IsLeader ? "是" : "否").Append(',')
-                      .Append(s.GradeText).Append(',')
+                      .Append(RosterText.LeaderText(s.IsLeader)).Append(',')
+                      .Append(ClipboardText.CsvField(s.GradeText)).Append(',')
                       .Append(ClipboardText.CsvField(notes)).AppendLine();
                 }
             }
             return sb.ToString();
-        }
-
-        // 与界面 Visuals.GenderText 口径一致；单独放在纯函数文件里避免测试/导出层依赖 WinUI。
-        private static string GenderText(Gender g)
-        {
-            return g switch
-            {
-                Gender.Female => "女",
-                Gender.Other => "其他",
-                Gender.Unspecified => "未填",
-                _ => "男",
-            };
         }
     }
 }

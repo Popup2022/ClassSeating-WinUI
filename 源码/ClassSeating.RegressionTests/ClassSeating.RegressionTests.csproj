@@ -76,6 +76,10 @@
     <Compile Include="..\WinUI\Helpers\StatsSnapshotMetrics.cs" Link="Helpers\StatsSnapshotMetrics.cs" />
     <Compile Include="..\WinUI\Helpers\WorkflowText.cs" Link="Helpers\WorkflowText.cs" />
     <Compile Include="..\WinUI\Helpers\SettingsStore.cs" Link="Helpers\SettingsStore.cs" />
+    <Compile Include="..\WinUI\Helpers\ExportFileNames.cs" Link="Helpers\ExportFileNames.cs" />
+    <Compile Include="..\WinUI\Helpers\RosterText.cs" Link="Helpers\RosterText.cs" />
+    <Compile Include="..\WinUI\Helpers\HtmlText.cs" Link="Helpers\HtmlText.cs" />
+    <Compile Include="..\WinUI\Helpers\CommonDialogErrorText.cs" Link="Helpers\CommonDialogErrorText.cs" />
     <Compile Include="..\WinUI\Services\ClassLibraryService.cs" Link="Services\ClassLibraryService.cs" />
     <Compile Include="..\WinUI\Models\AppSettings.cs" Link="Models\AppSettings.cs" />
     <Compile Include="..\WinUI\Services\FairnessAnalyzer.cs" Link="Services\FairnessAnalyzer.cs" />

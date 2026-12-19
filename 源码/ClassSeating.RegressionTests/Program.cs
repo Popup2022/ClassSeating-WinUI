@@ -426,7 +426,13 @@ internal static class Program
             Test("班级设置覆盖值按界面上限生效", SettingsClassOverridesConvergeToUiRanges),
             Test("恢复默认值复位全局并清除本班覆盖", SettingsResetToDefaultsRestoresGlobalsAndFollowGlobal),
             Test("手工编辑的配置取值按等价含义解释", SettingsIniToleratesHandWrittenValues),
-            Test("设置生效范围与结果文案说清落点", SettingsScopeTextsTellWhereChangesLand)
+            Test("设置生效范围与结果文案说清落点", SettingsScopeTextsTellWhereChangesLand),
+            Test("导出文件名清洗与时间戳不受区域影响", ExportFileNamesSanitizeAndStampsAreCultureFree),
+            Test("报告默认文件名带班级名且同样清洗", ReportExportFileNameCarriesClassName),
+            Test("导出属性文案与屏幕用词同一口径", ExportedAttributeTextsMatchScreenVocabulary),
+            Test("两份导出网页共用同一 HTML 转义", ExportedHtmlEscapingSharesOneImplementation),
+            Test("文件对话框错误码区分取消与具体原因", CommonDialogErrorTextDistinguishesCancelAndCauses),
+            Test("预览快照时打印先说清输出对象", PrintWhilePreviewingConfirmExplainsOutputTarget)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -14274,12 +14280,12 @@ internal static class Program
         }
 
         string rawName = "高一<1>:班/测试?*";
-        string safe = SeatingPrintableHtml.SanitizeFileName(rawName);
+        string safe = ExportFileNames.Sanitize(rawName);
         Assert(safe != rawName && safe.Contains('_')
             && safe.IndexOfAny(Path.GetInvalidFileNameChars()) < 0,
             "导出文件名中的非法字符应被替换：" + safe);
-        Assert(SeatingPrintableHtml.SanitizeFileName("   ") == "班级"
-            && SeatingPrintableHtml.SanitizeFileName(null) == "班级",
+        Assert(ExportFileNames.Sanitize("   ") == "班级"
+            && ExportFileNames.Sanitize(null) == "班级",
             "空班级名应回退为“班级”");
         Assert(SeatingPrintableHtml.Html("a<b>&\"") == "a&lt;b&gt;&amp;&quot;",
             "HTML 辅助方法转义口径不正确");
@@ -21649,6 +21655,178 @@ internal static class Program
             text.AddRange(pair.Value);
         }
         File.WriteAllText(path, string.Join(Environment.NewLine, text.ToArray()) + Environment.NewLine);
+    }
+
+    private static void ExportFileNamesSanitizeAndStampsAreCultureFree()
+    {
+        Assert(ExportFileNames.Sanitize("高一<1>:班/测试?*").IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+            && ExportFileNames.Sanitize("  高一(1)班  ") == "高一(1)班"
+            && ExportFileNames.Sanitize("") == ExportFileNames.EmptyClassName
+            && ExportFileNames.Sanitize("   ") == ExportFileNames.EmptyClassName
+            && ExportFileNames.Sanitize(null) == ExportFileNames.EmptyClassName,
+            "导出文件名清洗不符合预期");
+        Assert(ExportFileNames.SnapshotPart("期中调整") == "-期中调整"
+            && ExportFileNames.SnapshotPart(null) == "" && ExportFileNames.SnapshotPart("  ") == "",
+            "快照导出的文件名中段应只在实际预览时出现");
+
+        DateTime stamp = new(2026, 12, 19, 9, 30, 5);
+        Assert(ExportFileNames.StampMinute(stamp) == "20261219-0930"
+            && ExportFileNames.StampSecond(stamp) == "20261219-093005"
+            && ExportFileNames.FullTimestamp(stamp) == "2026-12-19 09:30:05",
+            "导出时间戳格式不符合预期");
+
+        // 佛历区域把 2026 写成 2569、波斯区域把数字写成非 ASCII：文件名必须不受区域影响，
+        // 否则同一台机器换区域后导出物名字会变，备份与损坏副本还会认不出年份。
+        try
+        {
+            System.Globalization.CultureInfo buddhist = new("th-TH");
+            System.Globalization.CultureInfo persian = new("fa-IR");
+            string localMinute = stamp.ToString("yyyyMMdd-HHmm", buddhist);
+            string localFull = stamp.ToString("yyyy-MM-dd HH:mm:ss", persian);
+            Assert(localMinute != ExportFileNames.StampMinute(stamp)
+                && localFull != ExportFileNames.FullTimestamp(stamp),
+                "对照区域未产生差异，说明用例没真正覆盖文化敏感格式（佛历：" + localMinute + "）");
+            string ascii = ExportFileNames.StampMinute(stamp) + ExportFileNames.FullTimestamp(stamp);
+            foreach (char c in ascii)
+            {
+                Assert(c < 128, "导出时间戳出现非 ASCII 字符：" + c);
+                Assert(char.IsDigit(c) || c == '-' || c == ':' || c == ' ',
+                    "导出时间戳含意外字符：" + c);
+            }
+        }
+        catch (System.Globalization.CultureNotFoundException)
+        {
+            // 精简系统可能没有这两个区域数据，跳过对照但不影响格式断言。
+        }
+    }
+
+    private static void ReportExportFileNameCarriesClassName()
+    {
+        Assert(ReportExportPolicy.DefaultFileName == "排座报告.html"
+            && ReportExportPolicy.BuildFileName("高一(1)班") == "高一(1)班排座报告.html"
+            && ReportExportPolicy.BuildFileName("  高一  ") == "高一排座报告.html",
+            "报告默认文件名应带清洗后的班级名，与座位图/名单导出同一口径");
+        Assert(ReportExportPolicy.BuildFileName(null) == "班级排座报告.html"
+            && ReportExportPolicy.BuildFileName("  ") == "班级排座报告.html",
+            "空班级名的报告文件名应回退为“班级排座报告.html”");
+        Assert(ReportExportPolicy.BuildFileName("A/B:C").IndexOf('/') < 0
+            && ReportExportPolicy.BuildFileName("A/B:C").IndexOf(':') < 0,
+            "报告文件名中的非法字符应被替换");
+    }
+
+    private static void ExportedAttributeTextsMatchScreenVocabulary()
+    {
+        Assert(RosterText.GenderText(Gender.Female) == "女"
+            && RosterText.GenderText(Gender.Other) == "其他"
+            && RosterText.GenderText(Gender.Unspecified) == "未填"
+            && RosterText.GenderText((Gender)99) == "男",
+            "性别文案口径不符合预期");
+        Assert(RosterText.DirectionName(ClassroomDirection.North) == "上方"
+            && RosterText.DirectionName(ClassroomDirection.South) == "下方"
+            && RosterText.DirectionName(ClassroomDirection.East) == "右方"
+            && RosterText.DirectionName(ClassroomDirection.West) == "左方",
+            "讲台方向文案口径不符合预期");
+        Assert(RosterText.LeaderText(true) == "是" && RosterText.LeaderText(false) == "否",
+            "班干部文案口径不符合预期");
+
+        // CSV 与学生名单共用同一套属性词；未填性别仍留空列（与界面“只显示已填写属性”一致）。
+        Classroom room = new(1, 3);
+        room.Seats[0, 0].Student = new Student("女生")
+        {
+            Id = "attr-f",
+            Gender = Gender.Female,
+            IsLeader = true,
+            Vision = 4.6,
+            Grade = 88
+        };
+        room.Seats[0, 1].Student = new Student("未知") { Id = "attr-u", Gender = Gender.Unspecified };
+        room.Seats[0, 2].Student = new Student("其他") { Id = "attr-o", Gender = Gender.Other };
+        string csv = SeatingCsvExporter.BuildCsv(room);
+        string[] lines = csv.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+        Assert(lines[1] == "1,1,女生,,女,,4.6,,是,88,", "CSV 属性列与 RosterText 口径不一致：" + lines[1]);
+        Assert(lines[2] == "1,2,未知,,,,,,否,,", "未填性别应在 CSV 留空而不是写“未填”：" + lines[2]);
+        Assert(lines[3].Contains("," + RosterText.GenderText(Gender.Other) + ","),
+            "CSV 性别列应直接取 RosterText 的文案");
+
+        // 可打印网页的讲台方向描述同样取 RosterText，屏幕、系统打印与网页三处用词一致。
+        Classroom east = new(2, 2) { Direction = ClassroomDirection.East };
+        string html = SeatingPrintableHtml.Build(east, "方向班", 0, 0, new DateTime(2026, 12, 19, 9, 30, 0));
+        Assert(html.Contains("讲台在" + RosterText.DirectionName(ClassroomDirection.East)),
+            "可打印网页的讲台方向文案应取 RosterText 单一口径");
+    }
+
+    private static void ExportedHtmlEscapingSharesOneImplementation()
+    {
+        string[] nasty =
+        [
+            "a<b>&\"'", "普通文字", "", "张三<script>", "李四&nbsp;", "王五\"onerror=x"
+        ];
+        foreach (string text in nasty)
+        {
+            Assert(SeatingPrintableHtml.Html(text) == HtmlText.Encode(text),
+                "可打印网页的转义与共用实现不一致：" + text);
+        }
+        Assert(HtmlText.Encode(null) == "" && HtmlText.Encode("甲&乙") == "甲&amp;乙"
+            && HtmlText.Encode("<i>\"") == "&lt;i&gt;&quot;",
+            "共用 HTML 转义行为不符合预期");
+
+        Classroom escRoom = new(1, 1);
+        Student escStudent = new("赵&甲") { Id = "esc-1" };
+        escRoom.Seats[0, 0].Student = escStudent;
+        ClassGroup cls = new() { Name = "高一<1>&\"班", Classroom = escRoom };
+        cls.Students.Add(escStudent);
+        DateTime escTime = new(2026, 12, 19, 9, 30, 0);
+        string printable = SeatingPrintableHtml.Build(escRoom, cls.Name, 1, 0, escTime);
+        string report = SeatingReportHtml.BuildHtml(new SeatingResult(), cls, null);
+        Assert(printable.Contains("高一&lt;1&gt;&amp;&quot;班") && !printable.Contains("高一<1>"),
+            "可打印网页未转义班级名");
+        Assert(report.Contains("高一&lt;1&gt;&amp;&quot;班") && report.Contains("赵&amp;甲")
+            && !report.Contains("赵&甲"),
+            "排座报告未与可打印网页同口径转义");
+    }
+
+    private static void CommonDialogErrorTextDistinguishesCancelAndCauses()
+    {
+        Assert(CommonDialogErrorText.Describe(0) == "",
+            "用户取消（错误码 0）不能返回错误文本，否则导出会被误报成失败");
+        Assert(CommonDialogErrorText.Describe(0x3002).Contains("文件名")
+            && !CommonDialogErrorText.Describe(0x3002).Contains("路径无效"),
+            "FNERR_INVALIDFILENAME 应说明是文件名无效，而不是路径无效");
+        Assert(CommonDialogErrorText.Describe(0x3003).Contains("过长"),
+            "FNERR_BUFFERTOOSMALL 应说明是路径过长");
+        Assert(CommonDialogErrorText.Describe(0xFFFF).Contains("无法创建"),
+            "CDERR_DIALOGFAILURE 应有可读说明，不能落在“未知错误”");
+        Assert(CommonDialogErrorText.Describe(0x0009).Contains("内存不足")
+            && CommonDialogErrorText.Describe(0x000A).Contains("内存不足"),
+            "内存分配/锁定失败应给出内存相关提示");
+        Assert(CommonDialogErrorText.Describe(0x1234) == "未知错误（代码 0x1234）",
+            "未收录的错误码必须保留代码本身便于排查");
+
+        int[] codes = [0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008,
+            0x0009, 0x000A, 0x000B, 0x000C, 0x3001, 0x3002, 0x3003, 0xFFFF];
+        HashSet<string> seen = [];
+        foreach (int code in codes)
+        {
+            string text = CommonDialogErrorText.Describe(code);
+            Assert(!string.IsNullOrEmpty(text) && text.Contains("0x"),
+                "错误码 " + code.ToString("X") + " 缺少可读说明");
+            seen.Add(text);
+        }
+        Assert(seen.Count >= codes.Length - 2,
+            "不同错误码的说明应可区分，实际只有 " + seen.Count + " 种");
+    }
+
+    private static void PrintWhilePreviewingConfirmExplainsOutputTarget()
+    {
+        string named = ConfirmDialogText.PrintWhilePreviewing("期中调整");
+        Assert(named.Contains("期中调整") && named.Contains("当前布局") && named.Contains("退出预览")
+            && named.Contains("继续打印当前布局吗"),
+            "预览中打印的确认文案必须说清输出对象与出路：" + named);
+        string unnamed = ConfirmDialogText.PrintWhilePreviewing(null);
+        Assert(unnamed.Contains("正在预览快照") && !unnamed.Contains("“”"),
+            "快照名为空时确认文案不应出现空引号");
+        Assert(ConfirmDialogText.PrintWhilePreviewing("   ").Contains("正在预览快照"),
+            "空白快照名应走无名字分支");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

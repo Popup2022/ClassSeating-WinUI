@@ -27,12 +27,19 @@ namespace ClassSeating.WinUI.Helpers
         private PrintDocument _printDocument;
         private IPrintDocumentSource _documentSource;
 
+        /// <summary>
+        /// 本次打印会话共用的时间戳。预览分页与实际输出会分多次回调 BuildPage，
+        /// 逐页取当前时间会让同一份纸质座位表上出现不同的“打印时间”，甚至在跨分钟时前后不一致。
+        /// </summary>
+        private DateTime _sessionTime;
+
         /// <summary>最近一次打印失败的用户可读原因（成功为 null；完整异常写入诊断日志）。</summary>
         public string LastError { get; private set; }
 
         public async Task<bool> ShowPrintUIAsync()
         {
             LastError = null;
+            _sessionTime = DateTime.Now;
             try
             {
                 IntPtr hwnd = WindowNative.GetWindowHandle(_window);
@@ -135,7 +142,7 @@ namespace ClassSeating.WinUI.Helpers
             int pageCount = GetPageCount();
             int total = SeatingPrintLayout.GetOrthoTotal(room);
             SeatingPrintLayout.GetPageSlice(room, pageIndex, out int start, out int count);
-            DateTime now = DateTime.Now;
+            DateTime now = _sessionTime == default ? DateTime.Now : _sessionTime;
 
             StackPanel root = new()
             {

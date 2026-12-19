@@ -346,9 +346,8 @@ namespace ClassSeating.WinUI.Helpers
 
         private static string Enc(string text)
         {
-            if (string.IsNullOrEmpty(text)) return "";
-            return text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
-                .Replace("\"", "&quot;");
+            // 与可打印网页共用 HtmlText 的转义实现，避免两份网页各写一套、单边漏转义。
+            return HtmlText.Encode(text);
         }
     }
 }

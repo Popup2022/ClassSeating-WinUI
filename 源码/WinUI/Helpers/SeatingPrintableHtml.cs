@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using System.IO;
 using System.Text;
 using ClassSeating.Models;
 
@@ -11,20 +10,14 @@ namespace ClassSeating.WinUI.Helpers
     /// 入座/容量口径与统计页一致（占用停用座位也计入容量），导出时间固定使用 InvariantCulture。
     /// 分页与系统打印共用 SeatingPrintLayout：每页最多 10 个视觉行（东/西向为 10 列），
     /// 每页重复标题、副标题与页脚（含页码、导出时间），避免大教室在浏览器打印时被裁切或跨页错位。
+    /// 纸面只印“姓名 + 行列”：座位图的学号/性别/视力/身高/小组/班干部开关不影响本网页与排座报告，
+    /// 需要带属性输出时改用 PNG 导出或系统打印（两者直接渲染屏幕上的座位图控件）。
     /// </summary>
     public static class SeatingPrintableHtml
     {
-        public static string SanitizeFileName(string name)
-        {
-            if (string.IsNullOrWhiteSpace(name)) return "班级";
-            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
-            return name;
-        }
-
         public static string Html(string text)
         {
-            if (string.IsNullOrEmpty(text)) return "";
-            return text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+            return HtmlText.Encode(text);
         }
 
         public static string Build(Classroom room, string className, int studentCount, int ruleCount,
@@ -91,7 +84,7 @@ namespace ClassSeating.WinUI.Helpers
                 sb.AppendLine("<div class=\"page\">");
                 sb.AppendLine("<h1>" + Html(titleText) + "</h1>");
                 sb.AppendLine("<p class=\"meta\">" + room.Rows + " 排 × " + room.Columns + " 列 · 讲台在" +
-                    DirectionName(room.Direction) + "</p>");
+                    RosterText.DirectionName(room.Direction) + "</p>");
                 sb.AppendLine("<div class=\"stage\">");
 
                 if (room.Direction == ClassroomDirection.West)
@@ -190,17 +183,6 @@ namespace ClassSeating.WinUI.Helpers
         private static string CssNumber(double value)
         {
             return value.ToString("0.###", CultureInfo.InvariantCulture);
-        }
-
-        private static string DirectionName(ClassroomDirection dir)
-        {
-            return dir switch
-            {
-                ClassroomDirection.South => "下方",
-                ClassroomDirection.East => "右方",
-                ClassroomDirection.West => "左方",
-                _ => "上方",
-            };
         }
     }
 }
