@@ -55,6 +55,9 @@ namespace ClassSeating.Services
         private int _lnsLevelAttempts;
         private int _lnsTargetLevel = -1;
         private string _lnsTargetRuleId = "";
+        // 收尾“补刀—修复交替”的尝试与采纳次数，仅供回归测试核对接受口径，不进入结果与诊断输出。
+        private int _alternateRepairAttempts;
+        private int _alternateRepairAccepted;
         private readonly HashSet<string> _lnsTargetedRuleIds = new(StringComparer.Ordinal);
         private long _temperatureProbeDeadlineMs = long.MaxValue;
         private List<Seat> _activeSeats;
@@ -152,6 +155,8 @@ namespace ClassSeating.Services
         private const int PolishCycleEvaluationCap = 3000;
         private const int PolishChainEvaluationCap = 6000;
         private const int PolishTripleEvaluationCap = 8000;
+        // 收尾“补刀—修复交替”的陡降修复评估预算：只在专项补刀触发时执行一次，用于接住补刀重排后新出现的修复机会。
+        private const int AlternateRepairEvaluations = 1500;
 
         public static int ResolveMaxSeconds(int balancedSeconds, SolveStrength strength)
         {
@@ -321,6 +326,8 @@ namespace ClassSeating.Services
             _lnsTargetLevel = -1;
             _lnsTargetRuleId = "";
             _lnsTargetedRuleIds.Clear();
+            _alternateRepairAttempts = 0;
+            _alternateRepairAccepted = 0;
             _temperatureProbeDeadlineMs = long.MaxValue;
             _initialTemperature = 1.0;
             _minTemperature = 0.01;
@@ -746,6 +753,14 @@ namespace ClassSeating.Services
                         }
                         CaptureCurrentIfBetterExact(ref bestAssignment);
                     }
+                    // 补刀会整桌重排学生，改变涉事座位的排序、遮挡与同桌指标，从而打开补刀前陡降修复未曾覆盖的改进空间；
+                    // 收尾处先追加一轮有限预算陡降修复，只有它真正多满足了一条规则且任何层都未多出未满足规则时才保留，
+                    // 并紧接一次严格逐项补刀尽量回收被让出的低层偏差；否则整体回到交替前的布局与目标。
+                    if (TryAlternateRepairAfterPolish(sw, token, ref bestAssignment))
+                    {
+                        PolishFirstImprovement(token, 12000, ref bestAssignment);
+                        CaptureCurrentIfBetterExact(ref bestAssignment);
+                    }
                 }
                 // 有空座且未触发“同桌成绩互补”专项补刀的确定性实例（例如无同桌、未配置该规则），
                 // 既有补刀阶段不会执行；追加一次普通首次改进补刀并尝试三名学生依次让位到空座，
@@ -915,6 +930,44 @@ namespace ClassSeating.Services
             RememberHardFeasibleAssignment();
             if (_bestViolations[0] == 0) _hardFeasibleAssignment = bestAssignment;
             AdmitBestToPareto();
+        }
+
+        /// <summary>
+        /// 补刀—修复交替：回到最佳快照后追加一轮有限预算的按层陡降修复。
+        /// 只有当修复让某一优先级层的未满足规则数严格减少、且任何层的未满足规则数都不增加时才保留结果，
+        /// 否则把布局与目标整体回滚到交替之前；被让出的较低层偏差和由调用方的严格补刀尽量回收。
+        /// 不改变任何层的比较口径与接受阈值，纯粹是在收尾阶段多给一次定向搜索机会。
+        /// </summary>
+        private bool TryAlternateRepairAfterPolish(Stopwatch sw, CancellationToken token,
+            ref StudentSeatPair[] bestAssignment)
+        {
+            StudentSeatPair[] priorBest = bestAssignment;
+            int[] priorViolations = (int[])_curViolations.Clone();
+            _alternateRepairAttempts++;
+            RepairByPriorityUntil(sw, token, RuleEngine.PriorityLevelCount - 1,
+                FinalRepairBudgetMs, 10, CycleSourceLimit, long.MaxValue, true, AlternateRepairEvaluations);
+            CaptureCurrentIfBetterExact(ref bestAssignment);
+            bool fewerUnmet = false;
+            for (int level = 0; level < RuleEngine.PriorityLevelCount; level++)
+            {
+                if (_curViolations[level] > priorViolations[level])
+                {
+                    RestoreAssignment(priorBest);
+                    bestAssignment = priorBest;
+                    CaptureCurrentIfBetterExact(ref bestAssignment);
+                    return false;
+                }
+                if (_curViolations[level] < priorViolations[level]) fewerUnmet = true;
+            }
+            if (!fewerUnmet)
+            {
+                RestoreAssignment(priorBest);
+                bestAssignment = priorBest;
+                CaptureCurrentIfBetterExact(ref bestAssignment);
+                return false;
+            }
+            _alternateRepairAccepted++;
+            return true;
         }
 
         private void ReportProgress(string stage, int iterations, double temperature, Stopwatch sw,

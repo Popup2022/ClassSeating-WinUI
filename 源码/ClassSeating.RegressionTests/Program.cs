@@ -243,6 +243,7 @@ internal static class Program
             Test("固定基准跨种子确定且LNS回溯生效", FixedBenchmarkDeterministic),
             Test("确定性LNS低层主要违规邻域改善残余", DeterministicLnsLowMajorOffenderNeighborhood),
             Test("确定性LNS空座充足时聚焦低层最大偏差规则", DeterministicLnsLowFocusWithAmpleEmptySeats),
+            Test("收尾补刀修复交替只认未满足规则数净减少", FinalAlternateRepairAcceptsOnlyFewerUnmetRules),
             Test("撤销保存点只认当前保存令牌", UndoSavePointTracksLatestSave),
             Test("撤销历史跨标签导出恢复保持栈顺序", UndoHistoryTransferPreservesStackOrder),
             Test("隐藏页面刷新门闩延迟到激活合并刷新", DeferredRefreshGateSkipsHiddenUntilActivated),
@@ -10582,8 +10583,12 @@ internal static class Program
     }
 
     private static SeatingResult SolveDiagnosticScenario(SeatingQualityDiagnostics.Scenario sc)
+        => SolveDiagnosticScenario(sc, out _);
+
+    private static SeatingResult SolveDiagnosticScenario(SeatingQualityDiagnostics.Scenario sc,
+        out SeatingSolver solver)
     {
-        var solver = new SeatingSolver(sc.Room, sc.Students, sc.Rules)
+        solver = new SeatingSolver(sc.Room, sc.Students, sc.Rules)
         {
             Strength = sc.Strength,
             MaxSeconds = sc.MaxSeconds,
@@ -10594,6 +10599,45 @@ internal static class Program
         };
         if (sc.History.Count > 0) solver.SetHistorySnapshots(sc.History);
         return solver.Solve();
+    }
+
+    /// <summary>
+    /// 收尾“补刀—修复交替”只认未满足规则数的净减少：S5 因交替多满足一条 Medium 规则而被采纳，
+    /// S3 交替后没有减少任何层的未满足规则数，整体回滚到交替前的布局与目标。
+    /// </summary>
+    private static void FinalAlternateRepairAcceptsOnlyFewerUnmetRules()
+    {
+        var improved = SeatingQualityDiagnostics.BuildS5();
+        SeatingResult improvedResult = SolveDiagnosticScenario(improved, out SeatingSolver improvedSolver);
+        Assert(improvedResult.IsSuccess
+            && improvedResult.HardConstraintsSatisfied == improvedResult.HardConstraintsTotal,
+            "收尾交替采纳场景应满足全部硬约束");
+        Assert((int)GetSolverField(improvedSolver, "_alternateRepairAttempts") == 1,
+            "收尾补刀—修复交替未按预期执行一次");
+        Assert((int)GetSolverField(improvedSolver, "_alternateRepairAccepted") == 1,
+            "收尾交替未采纳严格减少未满足规则数的修复结果");
+        Assert(improvedResult.BestObjective[RulePriority.Medium].UnmetCount == 3,
+            "收尾交替采纳后 Medium 未满足规则数偏离预期");
+        Assert(improvedResult.BestObjective[RulePriority.Low].UnmetCount == 1
+            && improvedResult.BestObjective[RulePriority.Low].DeviationSum <= 0.4643 + 1e-9,
+            "收尾交替采纳后低优先级层被额外牺牲");
+        Assert(SeatingQualityDiagnostics.LayoutHash(improved.Room) == "279F83BADD5FA575",
+            "收尾交替采纳后布局指纹漂移：" + SeatingQualityDiagnostics.LayoutHash(improved.Room));
+
+        var rolledBack = SeatingQualityDiagnostics.BuildS3();
+        SeatingResult rolledBackResult = SolveDiagnosticScenario(rolledBack, out SeatingSolver rolledBackSolver);
+        Assert(rolledBackResult.IsSuccess
+            && rolledBackResult.HardConstraintsSatisfied == rolledBackResult.HardConstraintsTotal,
+            "收尾交替回滚场景应满足全部硬约束");
+        Assert((int)GetSolverField(rolledBackSolver, "_alternateRepairAttempts") == 1,
+            "无改善场景未按预期执行交替尝试");
+        Assert((int)GetSolverField(rolledBackSolver, "_alternateRepairAccepted") == 0,
+            "未减少未满足规则数时收尾交替仍改写了结果");
+        Assert(rolledBackResult.BestObjective[RulePriority.Medium].UnmetCount == 3
+            && rolledBackResult.BestObjective[RulePriority.Low].UnmetCount == 2,
+            "收尾交替回滚后各层未满足规则数发生变化");
+        Assert(SeatingQualityDiagnostics.LayoutHash(rolledBack.Room) == "7861676116A3D8E1",
+            "收尾交替回滚后布局指纹漂移：" + SeatingQualityDiagnostics.LayoutHash(rolledBack.Room));
     }
 
     private static void DeterministicLnsLowMajorOffenderNeighborhood()
@@ -10610,7 +10654,8 @@ internal static class Program
             "S3 低优先级违规规则数偏离预期");
         Assert(SeatingQualityDiagnostics.LayoutHash(sc.Room) == "7861676116A3D8E1",
             "S3 诊断指纹漂移：" + SeatingQualityDiagnostics.LayoutHash(sc.Room));
-        Assert(result.Evaluations == 33174,
+        // 收尾交替会多跑一轮有限预算陡降修复；S3 未能减少任何层未满足规则数，布局回滚但评估数计入。
+        Assert(result.Evaluations == 34686,
             "S3 评估次数偏离锁定值：" + result.Evaluations);
     }
 
@@ -10620,16 +10665,20 @@ internal static class Program
         SeatingResult result = SolveDiagnosticScenario(sc);
         Assert(result.IsSuccess && result.HardConstraintsSatisfied == result.HardConstraintsTotal,
             "S5 诊断场景应满足全部硬约束");
-        Assert(result.BestObjective[RulePriority.Medium].UnmetCount == 4
-            && result.BestObjective[RulePriority.Medium].DeviationSum <= 0.1368
-            && result.BestObjective[RulePriority.Medium].WorstDeviation <= 0.0439 + 1e-9,
-            "S5 低层规则聚焦未按预期降低 Medium 偏差");
+        // 收尾“补刀—修复交替”在补刀重排后又多满足了一条 Medium 规则，且未增加任何层的未满足规则数。
+        Assert(result.BestObjective[RulePriority.Medium].UnmetCount == 3
+            && result.BestObjective[RulePriority.Medium].DeviationSum <= 0.111963 + 1e-9
+            && result.BestObjective[RulePriority.Medium].WorstDeviation <= 0.045605 + 1e-9,
+            "S5 收尾交替后未按预期降低 Medium 偏差：未满足="
+            + result.BestObjective[RulePriority.Medium].UnmetCount
+            + "，偏差和=" + result.BestObjective[RulePriority.Medium].DeviationSum.ToString("0.######")
+            + "，最坏=" + result.BestObjective[RulePriority.Medium].WorstDeviation.ToString("0.######"));
         Assert(result.BestObjective[RulePriority.Low].UnmetCount == 1
             && result.BestObjective[RulePriority.Low].DeviationSum <= 0.4643 + 1e-9,
             "S5 低层规则聚焦未按预期降低 Low 偏差");
-        Assert(SeatingQualityDiagnostics.LayoutHash(sc.Room) == "A7C6EE83398C995F",
+        Assert(SeatingQualityDiagnostics.LayoutHash(sc.Room) == "279F83BADD5FA575",
             "S5 诊断指纹漂移：" + SeatingQualityDiagnostics.LayoutHash(sc.Room));
-        Assert(result.Evaluations == 36990,
+        Assert(result.Evaluations == 50501,
             "S5 评估次数偏离锁定值：" + result.Evaluations);
     }
 
