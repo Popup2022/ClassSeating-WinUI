@@ -362,7 +362,7 @@ namespace ClassSeating.Models
         {
             if (rule == null) return "";
             RuleTypeInfo display = RuleCatalog.Get(rule.GetDisplayType());
-            string actionName = display != null ? display.Name : null;
+            string actionName = display != null ? display.Name : RuleCatalog.GetActionName(rule.RuleType);
             string suffix = rule.IsNegativeDirection ? "（禁止出现）" : "";
             if (string.IsNullOrEmpty(rule.Name))
                 return (actionName ?? rule.RuleType.ToString()) + suffix;
@@ -423,7 +423,9 @@ namespace ClassSeating.Models
             // 克隆出的子规则只随新的规则组生效；根副本始终独立可用。
             for (int i = 1; i < result.Count; i++) result[i].Usage = RuleUsage.SubRuleOnly;
             if (result[0].Usage == RuleUsage.SubRuleOnly) result[0].Usage = RuleUsage.Standalone;
-            result[0].Name = (string.IsNullOrEmpty(source.Name) ? source.RuleType.ToString() : source.Name) + " 副本";
+            result[0].Name = (string.IsNullOrEmpty(source.Name)
+                ? RuleCatalog.GetActionName(source.RuleType) ?? source.RuleType.ToString()
+                : source.Name) + " 副本";
             return result;
         }
 

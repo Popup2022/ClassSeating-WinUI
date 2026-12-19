@@ -123,6 +123,10 @@ internal static class Program
             Test("宽泛规则满足程度可分析", BroadRuleSatisfactionAnalysis),
             Test("诊断发现硬约束互相冲突", DiagnosisFindsHardConflicts),
             Test("规则判定口径齐全", CatalogCriteriaComplete),
+            Test("目录参数规格自洽", CatalogParamSpecsSelfConsistent),
+            Test("正反向别名结构一致", CatalogPolarityAliasShapesMatch),
+            Test("预设参数均在目录内", RulePresetParamsDeclared),
+            Test("旧连续规则默认名中文化", LegacyConsecutiveRulesGetNameLocalized),
             Test("软固定座位可移动而硬固定锁死", SoftFixedPositionCanMoveButHardFixedPositionCannot),
             Test("硬固定锁座规则口径统一", MandatoryHardFixedRules),
             Test("软前排规则不在初始化强制落位", SoftMustBeFrontRowIsNotForcedByInitialization),
@@ -1349,6 +1353,227 @@ internal static class Program
                     && !double.IsNaN(level.WorstDeviation) && !double.IsInfinity(level.WorstDeviation),
                     type + " 目标向量产生非法偏差");
         }
+    }
+
+    /// <summary>
+    /// 规则目录逐类型自洽（第 42 轮五面对账）：每种动作的参数都要有标签与取值说明，
+    /// 数值默认值落在可填区间内、枚举默认值在候选项里、布尔默认值写法正确，
+    /// 并且“按目录默认值补齐的新规则”必须能通过编辑器/预检/诊断共用的参数校验。
+    /// </summary>
+    private static void CatalogParamSpecsSelfConsistent()
+    {
+        foreach (RuleTypeInfo info in RuleCatalog.All)
+        {
+            Assert(!string.IsNullOrWhiteSpace(info.Name) && !string.IsNullOrWhiteSpace(info.Help)
+                && !string.IsNullOrWhiteSpace(info.Example),
+                info.Type + " 缺少动作名、用途说明或示例句子");
+            Assert(!string.IsNullOrWhiteSpace(info.Category), info.Type + " 未归入任何分类");
+
+            foreach (RuleParamSpec spec in info.Params)
+            {
+                string tag = info.Type + "." + spec.Key;
+                Assert(!string.IsNullOrWhiteSpace(spec.Key) && !string.IsNullOrWhiteSpace(spec.Label)
+                    && !string.IsNullOrWhiteSpace(spec.Help), tag + " 缺少标签或取值说明");
+                Assert(spec.Label.Trim() == spec.Label && spec.Help.Trim() == spec.Help,
+                    tag + " 的标签或说明首尾有空白");
+                switch (spec.Type)
+                {
+                    case ParamValueType.Int:
+                    case ParamValueType.Double:
+                        Assert(spec.Options == null || spec.Options.Length == 0,
+                            tag + " 数值参数不应带枚举候选项");
+                        Assert(spec.Max > spec.Min, tag + " 可填区间无效：" + spec.Min + "~" + spec.Max);
+                        Assert(spec.Step > 0, tag + " 步进必须为正数：" + spec.Step);
+                        Assert(double.TryParse(spec.DefaultValue,
+                            System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out double value),
+                            tag + " 默认值不是数字：" + spec.DefaultValue);
+                        Assert(value >= spec.Min && value <= spec.Max,
+                            tag + " 默认值 " + spec.DefaultValue + " 超出可填区间 "
+                            + spec.Min + "~" + spec.Max);
+                        if (spec.Type == ParamValueType.Int)
+                        {
+                            Assert(Math.Abs(value - Math.Round(value)) < 1e-9,
+                                tag + " 整数参数的默认值不是整数：" + spec.DefaultValue);
+                            Assert(spec.Min >= 0, tag + " 整数参数允许负数下限：" + spec.Min);
+                        }
+                        break;
+                    case ParamValueType.Enum:
+                        Assert(spec.Options != null && spec.Options.Length > 0,
+                            tag + " 枚举参数没有候选项");
+                        Assert(spec.Options != null
+                            && spec.Options.Contains(spec.DefaultValue),
+                            tag + " 默认值不在候选项里：" + spec.DefaultValue);
+                        break;
+                    case ParamValueType.Bool:
+                        Assert(spec.DefaultValue == "True" || spec.DefaultValue == "False",
+                            tag + " 布尔参数的默认值写法不正确：" + spec.DefaultValue);
+                        break;
+                }
+            }
+
+            var seeded = new SeatingRule(info.Type, info.Name);
+            seeded.ApplyCatalogDefaults();
+            Assert(RuleInput.ValidateParams(seeded, out string problem),
+                info.Type + " 按目录默认值补齐后仍无法通过参数校验：" + problem);
+        }
+    }
+
+    /// <summary>
+    /// 正反向别名结构对账：反向别名必须与正向动作有相同的参数表、作用对象、分类与宽泛标记，
+    /// 并且只由唯一一个正向动作声明，避免旧文件里的别名在编辑器、签名与统计口径里被区别对待。
+    /// </summary>
+    private static void CatalogPolarityAliasShapesMatch()
+    {
+        Dictionary<RuleType, List<RuleType>> owners = [];
+        foreach (RuleTypeInfo info in RuleCatalog.All)
+        {
+            if (info.NegativeEquivalent == null) continue;
+            RuleType alias = info.NegativeEquivalent.Value;
+            Assert(alias != info.Type, info.Type + " 把自己声明成反向别名");
+            if (!owners.TryGetValue(alias, out List<RuleType> list))
+                owners[alias] = list = [];
+            list.Add(info.Type);
+        }
+
+        foreach (RuleTypeInfo info in RuleCatalog.All)
+        {
+            if (info.NegativeEquivalent == null) continue;
+            RuleType alias = info.NegativeEquivalent.Value;
+            RuleTypeInfo negative = RuleCatalog.Get(alias);
+            Assert(negative != null, "反向别名不在目录里，旧文件将无法显示：" + alias);
+            if (negative == null) continue;
+            Assert(negative.NegativeEquivalent == null,
+                "反向别名不应再声明 WithPolarity：" + alias);
+            Assert(owners[alias].Count == 1,
+                "反向别名被多个正向动作声明：" + alias + " → " + string.Join(",", owners[alias]));
+            Assert(negative.Subject == info.Subject,
+                "正反向作用对象不一致：" + info.Type + "/" + alias);
+            Assert(negative.Category == info.Category,
+                "正反向分类不一致：" + info.Type + "/" + alias);
+            Assert(negative.Graded == info.Graded,
+                "正反向宽泛标记不一致：" + info.Type + "/" + alias);
+            Assert(string.IsNullOrWhiteSpace(negative.Criteria)
+                || !string.IsNullOrWhiteSpace(info.Criteria) || !string.IsNullOrWhiteSpace(negative.Criteria),
+                "反向别名判定口径异常：" + alias);
+            // 参数标签可按正/反方向措辞（如“距离上限N”与“距离下限N”），但键、类型、
+            // 默认值与可填区间必须一致：旧文件直接存反向别名时，加载会改写成正向动作并按
+            // 正向条目补默认值，区间或默认值不同会让同一条规则的取值发生变化。
+            string PositiveSpecs(RuleTypeInfo entry) => string.Join(",", entry.Params.Select(spec =>
+                spec.Key + ":" + spec.Type + ":" + spec.DefaultValue + ":" + spec.Min + "~" + spec.Max
+                + "/" + spec.Step));
+            Assert(PositiveSpecs(info) == PositiveSpecs(negative),
+                "正反向参数的键/类型/默认值/区间不一致：" + info.Type + "=[" + PositiveSpecs(info)
+                + "] " + alias + "=[" + PositiveSpecs(negative) + "]");
+
+            // 同一份判定写成“正向动作 + 禁止出现”或旧文件里的“反向别名”，签名与句子必须等价。
+            var folded = new SeatingRule(info.Type, "对账") { Polarity = RulePolarity.Negative };
+            RuleDefaults.Apply(folded);
+            var stored = new SeatingRule(alias, "对账");
+            RuleDefaults.Apply(stored);
+            Assert(folded.GetSemanticSignature() == stored.GetSemanticSignature(),
+                "反向别名与正向加禁止出现的语义签名不一致：" + alias);
+            Assert(stored.RuleType == folded.RuleType && stored.Polarity == folded.Polarity,
+                "旧文件里的反向别名未规范成与“正向动作 + 禁止出现”完全相同的存储形态：" + alias);
+        }
+    }
+
+    /// <summary>
+    /// 预设参数与目录声明对账（第 42 轮）：场景预设与规则子预设写入的每个参数键都必须是
+    /// 该动作在目录里声明过的参数，座位范围只能写给“使用座位范围”的动作，
+    /// 并且设成“禁止出现”的预设必须真的带反向语义，避免方向设置在五面里静默失效。
+    /// </summary>
+    private static void RulePresetParamsDeclared()
+    {
+        HashSet<string> presetNames = [];
+        foreach (RulePreset preset in RulePresets.All())
+        {
+            Assert(presetNames.Add(preset.Name), "场景预设重名：" + preset.Name);
+            foreach (SeatingRule rule in preset.Rules)
+                AssertPresetParamsDeclared(rule, "场景预设“" + preset.Name + "”");
+        }
+
+        foreach (RuleSubPreset sub in RuleSubPresetCatalog.All)
+        {
+            Assert(RuleCatalog.Get(sub.TargetType) != null,
+                "规则子预设的动作不在目录里：" + sub.Id);
+            if (sub.SeatRange.HasValue)
+            {
+                Assert(RuleCatalog.UsesSeatRange(sub.TargetType),
+                    "规则子预设给不使用座位范围的动作设了座位范围：" + sub.Id);
+            }
+            else
+            {
+                Assert(string.IsNullOrEmpty(sub.SeatRangeValue),
+                    "规则子预设没有选座位范围却写了范围取值：" + sub.Id);
+            }
+            AssertPresetParamsDeclared(sub.CreateRule(), "规则子预设“" + sub.Id + "”");
+        }
+    }
+
+    private static void AssertPresetParamsDeclared(SeatingRule rule, string tag)
+    {
+        RuleTypeInfo info = RuleCatalog.Get(rule.GetEffectiveType());
+        Assert(info != null, tag + " 的动作不在目录里：" + rule.RuleType);
+        if (info == null) return;
+        Assert(!RuleCatalog.IsNegativeOnlyType(rule.RuleType),
+            tag + " 的预设动作是隐藏的反向别名，应存成正向动作加方向：" + rule.RuleType);
+        Assert(rule.Polarity != RulePolarity.Negative || rule.IsNegativeDirection,
+            tag + " 设了“禁止出现”却没有反向语义：" + rule.RuleType);
+        HashSet<string> declared = [];
+        foreach (RuleParamSpec spec in info.Params) declared.Add(spec.Key);
+        foreach (KeyValuePair<string, string> kv in rule.Parameters)
+        {
+            Assert(declared.Contains(kv.Key), tag + " 设置了目录未声明的参数 "
+                + kv.Key + "（动作 " + rule.RuleType + "）");
+            Assert(!string.IsNullOrWhiteSpace(kv.Value), tag + " 参数 " + kv.Key + " 的预设值为空");
+        }
+        string sentence = rule.GetSentence([]);
+        Assert(!string.IsNullOrWhiteSpace(sentence)
+            && !sentence.Contains(rule.RuleType.ToString())
+            && !sentence.Contains(rule.GetEffectiveType().ToString()),
+            tag + " 预设规则的说明出现了英文类型名：" + sentence);
+    }
+
+    /// <summary>
+    /// 旧版“不能连续N次坐最后一排/第一排”缺少规则名时，五面（列表、句子、报告、诊断、编辑）
+    /// 都要按迁移后的目录动作显示中文名，不能把英文枚举名当成规则名写回文件。
+    /// </summary>
+    private static void LegacyConsecutiveRulesGetNameLocalized()
+    {
+        string migratedName = RuleCatalog.Get(RuleType.NotConsecutiveInSeatRange).Name;
+        Assert(RuleCatalog.GetActionName(RuleType.NotBackRowConsecutive) == migratedName
+            && RuleCatalog.GetActionName(RuleType.NotFrontRowConsecutive) == migratedName
+            && RuleCatalog.GetActionName(RuleType.MustBeFrontRow) == "坐在前N排",
+            "旧迁移类型的动作名兜底不正确");
+
+        string path = TempFile("legacy-consecutive-name.seat");
+        WriteLegacyRuleFile(path,
+            "Rule=Id=consec-no-name|Type=NotBackRowConsecutive|Selector=Individual|Students=a|Params=N=1",
+            "Rule=Id=consec-empty-name|Type=NotFrontRowConsecutive|Name=|Selector=Individual|Students=a|Params=Count=2");
+        ClassGroup loaded = ClassFileService.Load(path);
+        Assert(loaded.Rules.Count == 2, "旧连续规则加载数量异常：" + loaded.Rules.Count);
+        foreach (SeatingRule rule in loaded.Rules)
+        {
+            Assert(rule.RuleType == RuleType.NotConsecutiveInSeatRange,
+                "旧连续类型未按通用座位范围规则加载：" + rule.Id);
+            Assert(!rule.Name.Contains("Consecutive"),
+                "缺少名称的旧连续规则把英文枚举名当成了规则名：" + rule.Name);
+            Assert(RuleTree.DisplayName(rule) == migratedName,
+                "旧连续规则在规则列表里未显示目录动作名：" + RuleTree.DisplayName(rule));
+            string sentence = rule.GetSentence(loaded.Students);
+            Assert(sentence.Contains(migratedName) && !sentence.Contains("Consecutive"),
+                "旧连续规则的句子化描述出现英文类型名：" + sentence);
+        }
+        Assert(loaded.Rules[0].Name == migratedName,
+            "缺名的旧连续规则未按迁移后的目录动作命名：" + loaded.Rules[0].Name);
+
+        string savedPath = TempFile("legacy-consecutive-name-saved.seat");
+        ClassFileService.Save(loaded, savedPath);
+        string saved = File.ReadAllText(savedPath);
+        Assert(saved.Contains("Name=" + migratedName)
+            && !saved.Contains("NotBackRowConsecutive") && !saved.Contains("NotFrontRowConsecutive"),
+            "旧连续规则保存后仍带英文类型名或英文规则名");
     }
 
     private static void CompositeTreeAndCache()

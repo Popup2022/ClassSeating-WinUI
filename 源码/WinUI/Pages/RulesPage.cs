@@ -3106,9 +3106,7 @@ namespace ClassSeating.WinUI.Pages
             if (!EnsureCurrentClass(group, "保存规则")) return;
 
             // 自定义备注（没有可执行条件）不参与评分，也不要求座位范围。
-            bool customNote = info.Type == RuleType.Custom
-                && (rule.StudentSelector != StudentSelectorType.ByCustom
-                    || string.IsNullOrWhiteSpace(rule.StudentSelectorValue));
+            bool customNote = info.Type == RuleType.Custom && rule.IsCustomNote();
             if ((NeedsSeatRange(info.Type) || info.Subject == RuleSubjectKind.SeatRange)
                 && !customNote
                 && !RuleInput.ValidateSeatRange(rule.SeatRange, rule.SeatRangeValue,
@@ -3230,9 +3228,7 @@ namespace ClassSeating.WinUI.Pages
 
         private static bool IsCustomNoteRule(SeatingRule rule)
         {
-            return rule != null && rule.GetEffectiveType() == RuleType.Custom
-                && (rule.StudentSelector != StudentSelectorType.ByCustom
-                    || string.IsNullOrWhiteSpace(rule.StudentSelectorValue));
+            return rule != null && rule.IsCustomNote();
         }
 
         /// <summary>

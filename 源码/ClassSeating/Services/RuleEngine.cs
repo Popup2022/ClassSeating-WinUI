@@ -261,10 +261,7 @@ namespace ClassSeating.Services
         /// <summary>自定义备注：条件为空或未使用自定义选择器时只作文字记录，不参与判定与评分。</summary>
         private static bool IsCustomNote(SeatingRule rule)
         {
-            if (rule == null) return false;
-            return rule.GetEffectiveType() == RuleType.Custom
-                && (rule.StudentSelector != StudentSelectorType.ByCustom
-                    || string.IsNullOrWhiteSpace(rule.StudentSelectorValue));
+            return rule != null && rule.IsCustomNote();
         }
 
         /// <summary>
@@ -1562,10 +1559,7 @@ namespace ClassSeating.Services
                 || type == RuleType.Custom)
             {
                 // 自定义备注（条件为空）不定位座位；按条件筛选的规则与“坐在座位范围”一致。
-                if (type == RuleType.Custom
-                    && (rule.StudentSelector != StudentSelectorType.ByCustom
-                        || string.IsNullOrWhiteSpace(rule.StudentSelectorValue)))
-                    return;
+                if (type == RuleType.Custom && rule.IsCustomNote()) return;
                 bool forbidden = type == RuleType.NotInSeatRange
                     || (type == RuleType.Custom && rule.Polarity == RulePolarity.Negative);
                 List<string> names = [];

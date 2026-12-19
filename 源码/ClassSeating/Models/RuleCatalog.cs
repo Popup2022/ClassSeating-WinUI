@@ -672,6 +672,23 @@ namespace ClassSeating.Models
         }
 
         /// <summary>
+        /// 取动作名（规则没有自定义名称时的统一兜底）。旧版“连续坐最后一排/第一排”
+        /// 只在读取时兼容、不在目录里登记，这里按其迁移后的目录动作返回，
+        /// 避免规则列表、句子化描述与报告把这些旧类型显示成英文枚举名。
+        /// </summary>
+        public static string GetActionName(RuleType type)
+        {
+            RuleTypeInfo info = Get(type);
+            if (info != null) return info.Name;
+            if (type == RuleType.NotBackRowConsecutive || type == RuleType.NotFrontRowConsecutive)
+            {
+                RuleTypeInfo migrated = Get(RuleType.NotConsecutiveInSeatRange);
+                if (migrated != null) return migrated.Name;
+            }
+            return null;
+        }
+
+        /// <summary>
         /// 该动作是否使用规则的“座位范围”选择器（编辑、校验、签名、规则引擎共用同一口径）。
         /// 仅表示 SeatRange/SeatRangeValue 字段有意义；具体规则是否把范围当作唯一对象由调用方结合 Subject 判断。
         /// </summary>

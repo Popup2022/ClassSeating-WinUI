@@ -773,6 +773,17 @@ namespace ClassSeating.Models
         }
 
         /// <summary>
+        /// 自定义备注：规则是“自定义条件 + 座位要求”却没有可用的自定义条件时，
+        /// 只作文字记录，不参与判定与评分。预检、诊断、规则页与统计共用这一口径。
+        /// </summary>
+        public bool IsCustomNote()
+        {
+            return GetEffectiveType() == RuleType.Custom
+                && (StudentSelector != StudentSelectorType.ByCustom
+                    || string.IsNullOrWhiteSpace(StudentSelectorValue));
+        }
+
+        /// <summary>
         /// 判断学生是否符合本规则的学生选择器条件
         /// </summary>
         public bool IsStudentMatch(Student student)
@@ -1117,7 +1128,9 @@ namespace ClassSeating.Models
                 sb.Append(subject).Append(" · ");
 
             // 2. 动作（谓语，始终保持正向）
-            string action = info != null ? info.Name : (Name ?? RuleType.ToString());
+            string action = info != null ? info.Name
+                : !string.IsNullOrEmpty(Name) ? Name
+                : RuleCatalog.GetActionName(RuleType) ?? RuleType.ToString();
             sb.Append(action);
 
             // 3. 方向：正向动作 + 必须满足 / 禁止出现

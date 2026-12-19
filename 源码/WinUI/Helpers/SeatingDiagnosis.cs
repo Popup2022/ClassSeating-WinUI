@@ -103,10 +103,7 @@ namespace ClassSeating.WinUI.Helpers
 
         private static bool IsCustomNote(SeatingRule rule)
         {
-            if (rule == null) return false;
-            return rule.GetEffectiveType() == RuleType.Custom
-                && (rule.StudentSelector != StudentSelectorType.ByCustom
-                    || string.IsNullOrWhiteSpace(rule.StudentSelectorValue));
+            return rule != null && rule.IsCustomNote();
         }
 
         private static CompositeOperator GetCompositeOperator(SeatingRule rule)

@@ -1016,8 +1016,7 @@ namespace ClassSeating.Services
             rule.RuleType = knownType ? parsedType : RuleType.Custom;
             rule.TypeUnknown = !knownType;
             rule.OriginalTypeName = knownType ? null : originalTypeName;
-            rule.Name = Get(map, "Name", RuleCatalog.Get(rule.RuleType) != null
-                ? RuleCatalog.Get(rule.RuleType).Name : rule.RuleType.ToString());
+            rule.Name = Get(map, "Name", RuleCatalog.GetActionName(rule.RuleType) ?? rule.RuleType.ToString());
             rule.FolderId = Get(map, "FolderId", "");
             string ruleLabel = "规则“" + (rule.Name ?? "") + "”的";
             rule.Priority = PEnumWithWarning(RulePriority.Medium, Get(map, "Priority", "Medium"),
