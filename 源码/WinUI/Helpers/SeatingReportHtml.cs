@@ -22,6 +22,9 @@ namespace ClassSeating.WinUI.Helpers
             return "未使用（没有启用历史对比类规则）";
         }
 
+        /// <summary>违规座位列表最多展开的座位数，超出时汇总为“等 N 处”；对话框与导出报告共用同一数量。</summary>
+        public const int SeatListLimit = 12;
+
         public static string BuildHtml(SeatingResult result, ClassGroup cls, List<string> diagnosis)
         {
             StringBuilder sb = new();
@@ -232,9 +235,16 @@ namespace ClassSeating.WinUI.Helpers
             sb.AppendLine("<div class=\"card\">" + Enc(label) + "<b>" + Enc(value) + "</b></div>");
         }
 
-        private static string DescribeSeats(RuleViolation v, ClassGroup cls)
+        public static string DescribeSeats(RuleViolation v, ClassGroup cls)
         {
-            if (v.Seats == null || v.Seats.Count == 0) return "";
+            return DescribeSeats(v, cls, SeatListLimit);
+        }
+
+        /// <summary>违规座位列表文案：最多展开 limit 个座位，其余以“等 N 处”保留总数（HTML、纯文本与报告对话框共用）。</summary>
+        public static string DescribeSeats(RuleViolation v, ClassGroup cls, int limit)
+        {
+            if (v?.Seats == null || v.Seats.Count == 0) return "";
+            int cap = Math.Max(1, limit);
             StringBuilder sb = new();
             int shown = 0;
             foreach (SeatRef seat in v.Seats)
@@ -243,7 +253,7 @@ namespace ClassSeating.WinUI.Helpers
                 sb.Append("第" + (seat.Row + 1) + "排第" + (seat.Column + 1) + "列");
                 string name = FindName(cls, seat.StudentId);
                 if (!string.IsNullOrEmpty(name)) sb.Append("(" + name + ")");
-                if (++shown >= 12) break;
+                if (++shown >= cap) break;
             }
             if (v.Seats.Count > shown) sb.Append(" 等 " + v.Seats.Count + " 处");
             return sb.ToString();

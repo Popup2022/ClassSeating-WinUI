@@ -143,9 +143,9 @@ namespace ClassSeating.WinUI.Helpers
                     if (!string.IsNullOrEmpty(v.Reason)) detail += " · " + v.Reason;
                     stack.Children.Add(MakeText(detail, 11, false));
 
-                    string seats = DescribeSeats(v, cls);
+                    string seats = SeatingReportHtml.DescribeSeats(v, cls);
                     if (!string.IsNullOrEmpty(seats))
-                        stack.Children.Add(MakeText(seats, 11, false));
+                        stack.Children.Add(MakeText("座位：" + seats, 11, false));
 
                     card.Child = stack;
                     panel.Children.Add(card);
@@ -353,32 +353,6 @@ namespace ClassSeating.WinUI.Helpers
             TextBlock block = MakeText("· " + text, 12, false);
             if (warning && warningBrush != null) block.Foreground = warningBrush;
             return block;
-        }
-
-        private static string DescribeSeats(RuleViolation v, ClassGroup cls)
-        {
-            if (v.Seats == null || v.Seats.Count == 0) return "";
-            StringBuilder sb = new();
-            sb.Append("座位：");
-            int shown = 0;
-            foreach (SeatRef seat in v.Seats)
-            {
-                if (shown > 0) sb.Append("、");
-                sb.Append("第" + (seat.Row + 1) + "排第" + (seat.Column + 1) + "列");
-                string name = FindName(cls, seat.StudentId);
-                if (!string.IsNullOrEmpty(name)) sb.Append("(" + name + ")");
-                if (++shown >= 10) break;
-            }
-            if (v.Seats.Count > shown) sb.Append(" 等 " + v.Seats.Count + " 处");
-            return sb.ToString();
-        }
-
-        private static string FindName(ClassGroup cls, string id)
-        {
-            if (cls == null || string.IsNullOrEmpty(id)) return "";
-            foreach (Student s in cls.Students)
-                if (s != null && s.Id == id) return s.Name;
-            return "";
         }
     }
 }

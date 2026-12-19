@@ -37,6 +37,54 @@ namespace ClassSeating.WinUI.Helpers
             return snapshot.CreateTime.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
         }
 
+        /// <summary>
+        /// 为一组快照生成互不重复的简称，供趋势图 X 轴标签、数据点悬停文案与“最近取值”共用：
+        /// 默认沿用 <see cref="SnapshotShortName"/>；同一分钟内有多份快照时，这些条目补到秒，
+        /// 仍重复（同一秒或时间完全相同）再追加 <c>#n</c> 兜底，避免出现两个无法区分、读屏也念成一样的标签。
+        /// 返回顺序与入参一致；无创建时间的快照本就是唯一的 <c>#n</c>，不参与改名。
+        /// </summary>
+        public static List<string> SnapshotLabels(IReadOnlyList<SeatingSnapshot> snapshots,
+            IReadOnlyList<int> zeroBasedIndexes)
+        {
+            List<string> labels = [];
+            if (snapshots == null || snapshots.Count == 0) return labels;
+            bool[] timed = new bool[snapshots.Count];
+            string[] baseLabels = new string[snapshots.Count];
+            Dictionary<string, int> baseCount = [];
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                SeatingSnapshot snapshot = snapshots[i];
+                timed[i] = snapshot != null && snapshot.CreateTime != DateTime.MinValue;
+                baseLabels[i] = SnapshotShortName(snapshot, IndexAt(zeroBasedIndexes, i));
+                labels.Add(baseLabels[i]);
+                if (!timed[i]) continue;
+                baseCount.TryGetValue(baseLabels[i], out int seen);
+                baseCount[baseLabels[i]] = seen + 1;
+            }
+            Dictionary<string, int> secondCount = [];
+            for (int i = 0; i < labels.Count; i++)
+            {
+                if (!timed[i] || baseCount[baseLabels[i]] <= 1) continue;
+                labels[i] = snapshots[i].CreateTime.ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                secondCount.TryGetValue(labels[i], out int seen);
+                secondCount[labels[i]] = seen + 1;
+            }
+            for (int i = 0; i < labels.Count; i++)
+            {
+                if (!timed[i] || baseCount[baseLabels[i]] <= 1) continue;
+                if (secondCount[labels[i]] <= 1) continue;
+                labels[i] = labels[i] + " #"
+                    + (IndexAt(zeroBasedIndexes, i) + 1).ToString(CultureInfo.InvariantCulture);
+            }
+            return labels;
+        }
+
+        private static int IndexAt(IReadOnlyList<int> indexes, int position)
+        {
+            if (indexes == null || position >= indexes.Count) return position;
+            return Math.Max(0, indexes[position]);
+        }
+
         public static string AxisTick(double value)
         {
             if (double.IsNaN(value) || double.IsInfinity(value)) return "";

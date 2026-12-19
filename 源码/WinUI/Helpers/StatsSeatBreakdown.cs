@@ -36,6 +36,25 @@ namespace ClassSeating.WinUI.Helpers
         public Dictionary<string, int> GroupTotal { get; private set; } = [];
         public Dictionary<string, int> GroupSeated { get; private set; } = [];
 
+        /// <summary>每排已入座人数的最大值：每排分布条形以此为满格，与行首显示的数字同基准。</summary>
+        public int RowSeatedMax { get; private set; }
+
+        /// <summary>小组已入座人数的最大值：小组分布条形以此为满格，与行首显示的数字同基准。</summary>
+        public int GroupSeatedMax { get; private set; }
+
+        /// <summary>
+        /// 分布条形长度换算：分子取该行显示的首个数字，分母取本区块用于比较的该数字最大值
+        /// （每排为 <see cref="RowSeatedMax"/>、小组为 <see cref="GroupSeatedMax"/>），
+        /// 分母非正时归零、结果始终落在 0..1。小组分布不再用名单人数充当分母，
+        /// 避免出现“条形长度与行首已入座人数不成比例”。
+        /// </summary>
+        public static double BarRatio(int value, int max)
+        {
+            if (max <= 0) return 0;
+            double ratio = (double)Math.Max(0, value) / max;
+            return ratio <= 0 ? 0 : (ratio >= 1 ? 1 : ratio);
+        }
+
         public static StatsSeatBreakdown Build(Classroom room, IList<Student> students)
         {
             StatsSeatBreakdown breakdown = new();
@@ -146,6 +165,10 @@ namespace ClassSeating.WinUI.Helpers
             }
 
             breakdown.Occupancy = SeatOccupancySummary.FromUsage(activeSeats, seated, occupiedActive, studentCount);
+            for (int r = 0; r < breakdown.RowSeated.Length; r++)
+                breakdown.RowSeatedMax = Math.Max(breakdown.RowSeatedMax, breakdown.RowSeated[r]);
+            foreach (int value in breakdown.GroupSeated.Values)
+                breakdown.GroupSeatedMax = Math.Max(breakdown.GroupSeatedMax, value);
             return breakdown;
         }
 

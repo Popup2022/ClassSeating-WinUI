@@ -311,6 +311,9 @@ internal static class Program
             Test("设置恢复默认值复位数据卡开关并保留用户路径", SettingsResetDataCardPreservesUserPaths),
             Test("报告导出策略与统计口径及耗时格式一致", ReportExportPolicyMatchesStatsLabels),
             Test("统计座位分布单次扫描边界对账", StatsSeatBreakdownBoundariesReconcile),
+            Test("统计座位条形满格与数字同基准", StatsBarRatioMatchesDisplayedNumber),
+            Test("趋势图坐标轴与标签布局不重叠不裁切", StatsTrendChartAxisLayout),
+            Test("同分钟快照标签可区分", StatsSnapshotLabelsDistinct),
             Test("公平性累计批量口径与逐项参考一致", FairnessBatchMatchesReference),
             Test("跨快照指标序列与批量汇总口径一致", CrossSnapshotBatchMatchesReference),
             Test("快照列表签名仅随可见内容变化", SnapshotListSignatureTracksVisibleItems),
@@ -12248,6 +12251,20 @@ internal static class Program
             "报告座位图不应因违规列表截断而丢座，实际单元格 " + Regex.Matches(html, "<br>").Count);
         foreach (Student s in cls.Students)
             Assert(html.Contains(s.Name), "报告座位图缺少学生：" + s.Name);
+
+        // 排座报告对话框与导出报告共用同一份座位描述，截断数量与文案不能各写一套。
+        Assert(SeatingReportHtml.SeatListLimit == 12, "违规座位列表上限应是共享常量 12");
+        string seats = SeatingReportHtml.DescribeSeats(violation, cls);
+        Assert(Regex.Matches(seats, "第\\d+排第\\d+列").Count == 12
+            && seats.Contains("等 30 处") && seats.StartsWith("第1排第1列(学生0)", StringComparison.Ordinal)
+            && plain.Contains(seats),
+            "共用座位描述应与导出报告一致，实际：" + seats);
+        Assert(SeatingReportHtml.DescribeSeats(null, cls).Length == 0
+            && SeatingReportHtml.DescribeSeats(new RuleViolation(), cls).Length == 0,
+            "无违规座位时不应输出空括号或多余分隔符");
+        string oneSeat = SeatingReportHtml.DescribeSeats(violation, cls, 0);
+        Assert(oneSeat.StartsWith("第1排第1列", StringComparison.Ordinal) && !oneSeat.Contains("、"),
+            "非正上限应至少展示 1 处座位，实际：" + oneSeat);
     }
 
     private static void AtomicExportDoesNotCreateBackup()
@@ -14768,6 +14785,184 @@ internal static class Program
         Assert(html.Contains("<div class=\"card\">耗时<b>1.5s</b></div>")
             && !html.Contains("1500 ms"),
             "HTML 报告耗时应与统计页/结果对比共用 FormatElapsed 格式");
+    }
+
+    private static void StatsBarRatioMatchesDisplayedNumber()
+    {
+        Assert(StatsSeatBreakdown.BarRatio(3, 6) == 0.5
+            && StatsSeatBreakdown.BarRatio(6, 6) == 1
+            && StatsSeatBreakdown.BarRatio(0, 6) == 0
+            && StatsSeatBreakdown.BarRatio(7, 0) == 0
+            && StatsSeatBreakdown.BarRatio(-2, 5) == 0
+            && StatsSeatBreakdown.BarRatio(9, 5) == 1,
+            "分布条形换算应归一到 0..1 且分母非正时归零");
+
+        // 每排/小组条形必须以行首显示的“已入座人数”为基准，名单人数只出现在数值文本里。
+        var room = new Classroom(2, 3);
+        Student a = Student("a", "甲");
+        Student b = Student("b", "乙");
+        Student c = Student("c", "丙");
+        Student off = Student("d", "丁");
+        a.Group = "大组";
+        b.Group = "大组";
+        off.Group = "大组";
+        c.Group = "小组";
+        room.Seats[0, 0].Student = a;
+        room.Seats[0, 1].Student = b;
+        room.Seats[1, 0].Student = c;
+        StatsSeatBreakdown bd = StatsSeatBreakdown.Build(room, [a, b, c, off]);
+        Assert(bd.GroupTotal["大组"] == 3 && bd.GroupSeated["大组"] == 2
+            && bd.GroupTotal["小组"] == 1 && bd.GroupSeated["小组"] == 1
+            && bd.GroupSeatedMax == 2 && bd.RowSeatedMax == 2,
+            "小组条形满格应取各组已入座人数的最大值：" + bd.GroupSeatedMax + "/" + bd.RowSeatedMax);
+        Assert(StatsSeatBreakdown.BarRatio(bd.GroupSeated["大组"], bd.GroupSeatedMax) == 1
+            && StatsSeatBreakdown.BarRatio(bd.GroupSeated["小组"], bd.GroupSeatedMax) == 0.5,
+            "已入座最多的小组应满格，其余按比例，不应以名单人数充当分母");
+        Assert(StatsSeatBreakdown.BarRatio(bd.GroupSeated["大组"], 3) < 1
+            && StatsSeatBreakdown.BarRatio(bd.GroupSeated["小组"], 3) < 0.5,
+            "以名单人数为分母会同时缩短所有小组条形，与行首显示人数不成比例");
+
+        // 无人入座时条形全部归零，不能出现除零或满格。
+        var idle = new Classroom(2, 2);
+        StatsSeatBreakdown idleBd = StatsSeatBreakdown.Build(idle, [Student("x", "甲")]);
+        Assert(idleBd.RowSeatedMax == 0 && idleBd.GroupSeatedMax == 0
+            && StatsSeatBreakdown.BarRatio(0, idleBd.RowSeatedMax) == 0
+            && StatsSeatBreakdown.BarRatio(0, idleBd.GroupSeatedMax) == 0,
+            "空布局的分布条形应归零而不是除零");
+    }
+
+    private static void StatsTrendChartAxisLayout()
+    {
+        // 全相同取值：撑开 ±1，刻度不会出现 0 跨度或折线贴在网格线上。
+        StatsChartLayout.AxisRange([5, 5, 5], out double sameMin, out double sameMax);
+        Assert(Math.Abs(sameMin - 4) < 0.0001 && Math.Abs(sameMax - 6) < 0.0001,
+            "全相同取值的纵轴范围应撑开为取值 ±1：" + sameMin + "~" + sameMax);
+
+        // 大幅波动：上下各留 12% 余量，最高/最低点不会压到网格线。
+        StatsChartLayout.AxisRange([1, 3600], out double wideMin, out double wideMax);
+        Assert(wideMin < 1 && wideMax > 3600
+            && Math.Abs((1 - wideMin) - (wideMax - 3600)) < 0.0001
+            && Math.Abs((wideMax - wideMin) - 3599 * 1.24) < 0.01,
+            "极值差值应上下对称留 12% 余量：" + wideMin + "~" + wideMax);
+
+        // 空序列与全无效取值回退为可用区间，避免除零。
+        StatsChartLayout.AxisRange([], out double emptyMin, out double emptyMax);
+        StatsChartLayout.AxisRange([double.NaN, double.PositiveInfinity], out double nanMin, out double nanMax);
+        Assert(emptyMax > emptyMin && nanMax > nanMin,
+            "无有效取值时纵轴应回退为可用区间而不是 0 跨度");
+
+        List<double> centers = [];
+        List<string> labels = StatsDisplayFormatter.SnapshotLabels(
+            [new SeatingSnapshot { CreateTime = new DateTime(2026, 3, 15, 10, 0, 0) }], [0]);
+        Assert(labels.Count == 1, "趋势图标签数量应与样本数一致");
+
+        for (int count = 2; count <= 80; count += 6)
+        {
+            foreach (double canvasWidth in new double[] { 120, 200, 320, 480, 760, 1200, 1920 })
+            {
+                centers.Clear();
+                double plot = Math.Max(10, canvasWidth
+                    - StatsChartLayout.LeftGutter - StatsChartLayout.RightGutter);
+                for (int i = 0; i < count; i++)
+                    centers.Add(StatsChartLayout.LeftGutter + plot * i / (count - 1));
+                List<int> picked = StatsChartLayout.PickLabelIndices(centers, canvasWidth);
+                Assert(picked.Count >= 1
+                    && picked.Count <= Math.Min(StatsChartLayout.MaxAxisLabels, count)
+                    && picked[picked.Count - 1] == count - 1,
+                    "X 轴标签应至少保留最新一份快照且不超过上限：count=" + count
+                    + " width=" + canvasWidth + " 条数=" + picked.Count);
+                double previous = double.NegativeInfinity;
+                foreach (int index in picked)
+                {
+                    double left = StatsChartLayout.LabelLeft(index, count, centers[index], canvasWidth);
+                    Assert(left >= StatsChartLayout.EdgePadding - 0.001
+                        && left + StatsChartLayout.AxisLabelWidth <= canvasWidth + 0.001,
+                        "X 轴标签不应被裁到画布外：count=" + count + " width=" + canvasWidth
+                        + " left=" + left);
+                    Assert(previous < 0 || left - previous + 0.001 >= StatsChartLayout.AxisLabelWidth,
+                        "X 轴标签不应互相压字：count=" + count + " width=" + canvasWidth
+                        + " 间距=" + (left - previous));
+                    previous = left;
+                }
+                if (count > StatsChartLayout.MaxAxisLabels && canvasWidth >= 1000)
+                {
+                    Assert(picked[0] == 0, "宽画布下最早一份快照也应有刻度：" + canvasWidth);
+                }
+            }
+        }
+
+        // 窄窗口/高 DPI 缩放（逻辑宽度不足）时标签条数应减少而不是叠字；宽画布仍保留 6 条。
+        List<double> series = [];
+        double plotWide = 1200 - StatsChartLayout.LeftGutter - StatsChartLayout.RightGutter;
+        double plotNarrow = 260 - StatsChartLayout.LeftGutter - StatsChartLayout.RightGutter;
+        for (int i = 0; i < 60; i++) series.Add(StatsChartLayout.LeftGutter + plotWide * i / 59);
+        List<int> widePicked = StatsChartLayout.PickLabelIndices(series, 1200);
+        List<double> narrow = [];
+        for (int i = 0; i < 60; i++) narrow.Add(StatsChartLayout.LeftGutter + plotNarrow * i / 59);
+        List<int> narrowPicked = StatsChartLayout.PickLabelIndices(narrow, 260);
+        Assert(widePicked.Count == StatsChartLayout.MaxAxisLabels
+                && widePicked[0] == 0 && widePicked[^1] == 59,
+            "宽画布 60 份快照应保留首尾与中间共 6 条刻度，实际 " + string.Join(",", widePicked));
+        Assert(narrowPicked.Count < widePicked.Count
+                && narrowPicked[narrowPicked.Count - 1] == 59,
+            "画布变窄时应减少刻度条数并保留最新一份，实际 " + narrowPicked.Count + " 对 " + widePicked.Count);
+
+        // 快照数少于上限时逐份标注；补秒后的更宽标签同样不重叠。
+        List<double> few = [];
+        double plotFew = 900 - StatsChartLayout.LeftGutter - StatsChartLayout.RightGutter;
+        for (int i = 0; i < 4; i++) few.Add(StatsChartLayout.LeftGutter + plotFew * i / 3);
+        Assert(StatsChartLayout.PickLabelIndices(few, 900, 96).Count == 4,
+            "4 份快照在宽画布下应逐份标注（含补秒后的更宽标签）");
+        Assert(StatsChartLayout.PickLabelIndices(null, 800).Count == 0
+            && StatsChartLayout.PickLabelIndices([], 800).Count == 0
+            && StatsChartLayout.PickLabelIndices([120], 800).Count == 1,
+            "空数据与单点数据不应影响标签挑选");
+    }
+
+    private static void StatsSnapshotLabelsDistinct()
+    {
+        DateTime baseTime = new(2026, 3, 15, 10, 0, 0);
+        List<SeatingSnapshot> sameMinute =
+        [
+            new SeatingSnapshot { Name = "A", CreateTime = baseTime.AddSeconds(5) },
+            new SeatingSnapshot { Name = "B", CreateTime = baseTime.AddSeconds(40) },
+            new SeatingSnapshot { Name = "C", CreateTime = baseTime.AddMinutes(5) }
+        ];
+        List<string> labels = StatsDisplayFormatter.SnapshotLabels(sameMinute, [0, 1, 2]);
+        Assert(labels.Count == 3 && labels[0] == "03-15 10:00:05"
+            && labels[1] == "03-15 10:00:40" && labels[2] == "03-15 10:05",
+            "同一分钟内的多份快照应补到秒、其余保持分钟精度，实际：" + string.Join(" | ", labels));
+
+        List<SeatingSnapshot> apart =
+        [
+            new SeatingSnapshot { CreateTime = baseTime },
+            new SeatingSnapshot { CreateTime = baseTime.AddHours(1) }
+        ];
+        List<string> plain = StatsDisplayFormatter.SnapshotLabels(apart, [0, 1]);
+        Assert(plain[0] == "03-15 10:00" && plain[1] == "03-15 11:00"
+            && plain[0] == StatsDisplayFormatter.SnapshotShortName(apart[0], 0),
+            "无同分钟冲突时简称不应变化：" + string.Join(" | ", plain));
+
+        List<SeatingSnapshot> identical =
+        [
+            new SeatingSnapshot { CreateTime = baseTime },
+            new SeatingSnapshot { CreateTime = baseTime },
+            new SeatingSnapshot { CreateTime = DateTime.MinValue }
+        ];
+        List<string> fallback = StatsDisplayFormatter.SnapshotLabels(identical, [3, 4, 5]);
+        Assert(fallback[0] == "03-15 10:00:00 #4" && fallback[1] == "03-15 10:00:00 #5"
+            && fallback[2] == "#6",
+            "同一秒的重复快照应追加 #n 兜底、无创建时间的仍为 #n，实际：" + string.Join(" | ", fallback));
+        Assert(fallback.Distinct(StringComparer.Ordinal).Count() == 3
+            && labels.Distinct(StringComparer.Ordinal).Count() == 3
+            && plain.Distinct(StringComparer.Ordinal).Count() == 2,
+            "同一组快照简称必须互不重复，否则趋势图标签与读屏无法区分");
+
+        Assert(StatsDisplayFormatter.SnapshotLabels(null, null).Count == 0
+            && StatsDisplayFormatter.SnapshotLabels([], []).Count == 0
+            && StatsDisplayFormatter.SnapshotLabels([null], [7]).Count == 1
+            && StatsDisplayFormatter.SnapshotLabels([null], [7])[0] == "#8",
+            "空列表与无时间快照应回退为 #n");
     }
 
     private static void StatsSeatBreakdownBoundariesReconcile()
