@@ -211,6 +211,22 @@ namespace ClassSeating.WinUI.Pages
             return true;
         }
 
+        /// <summary>
+        /// 破坏性操作确认的统一入口：文案负责“影响什么、能否撤销”，这里负责把“确认框本身没显示出来”
+        /// 与“用户点了取消”区分开——前者必须在状态栏说明，否则点了按钮像是毫无反应。
+        /// </summary>
+        private async Task<bool> ConfirmDestructiveAsync(string title, string message, string primaryText)
+        {
+            ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, title,
+                message, primaryText, true);
+            if (!string.IsNullOrEmpty(confirm.Error))
+            {
+                _state.RaiseStatus("确认框未能显示，未做修改：" + confirm.Error);
+                return false;
+            }
+            return confirm.Ok;
+        }
+
         private void RefreshAll()
         {
             if (!HasClass)
@@ -648,7 +664,7 @@ namespace ClassSeating.WinUI.Pages
             }
             _state.RenameClass(text);
             _state.RaiseDocumentInfoChanged();
-            _state.RaiseStatus("班级名称已修改为：" + text);
+            _state.RaiseStatus(ConfirmDialogText.ClassNameStatus(text));
         }
 
         private void TxtClassName_LostFocus(object sender, RoutedEventArgs e)
@@ -706,9 +722,8 @@ namespace ClassSeating.WinUI.Pages
                 if (group == null || group.Classroom == null) return;
                 if (_state.Settings.ConfirmOnClear)
                 {
-                    bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "清空座位",
-                        "确定清空所有座位上的学生吗？此操作可以用 Ctrl+Z 撤销。", "清空", true);
-                    if (!ok) return;
+                    if (!await ConfirmDestructiveAsync("清空座位",
+                        "确定清空所有座位上的学生吗？" + ConfirmDialogText.UndoableTail, "清空")) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {
                         _state.RaiseStatus("班级已切换，本次清空已取消");
@@ -957,7 +972,8 @@ namespace ClassSeating.WinUI.Pages
                         {
                             ClassGroup group = _state.Class;
                             if (group == null) return;
-                            Student edited = await StudentEditorDialog.ShowAsync(this.XamlRoot, student, group.Students);
+                            Student edited = await StudentEditorDialog.ShowAsync(this.XamlRoot, student, group.Students,
+                                (string reason) => _state.RaiseStatus("编辑学生的对话框未能打开：" + reason));
                             if (edited == null) return;
                             if (!ReferenceEquals(_state.Class, group))
                             {
@@ -1046,9 +1062,8 @@ namespace ClassSeating.WinUI.Pages
                     }
                     if (!targetActive && liveSeat.IsActive && liveSeat.Student != null)
                     {
-                        bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "停用座位",
-                            "该座位上有学生，停用后该学生会被移出座位。确定停用吗？", "停用", true);
-                        if (!ok) return;
+                        if (!await ConfirmDestructiveAsync("停用座位",
+                            ConfirmDialogText.SeatDisableSingle(liveSeat.Student.Name), "停用")) return;
                         if (!ReferenceEquals(_state.Class, group))
                         {
                             _state.RaiseStatus("班级已切换，本次操作已取消");
@@ -1190,7 +1205,15 @@ namespace ClassSeating.WinUI.Pages
             dialog.IsPrimaryButtonEnabled = false;
             dialog.Opened += (_, _) => { search.Focus(FocusState.Programmatic); };
 
-            ContentDialogResult result = await DialogHelper.ShowAsync(dialog);
+            string pickError = null;
+            ContentDialogResult result = await DialogHelper.ShowAsync(dialog,
+                (string reason) => { pickError = reason; });
+            if (!string.IsNullOrEmpty(pickError))
+            {
+                // 选择框没打开≠用户取消：说清原因，否则点击座位像是没反应。
+                _state.RaiseStatus("安排学生的选择框未能打开：" + pickError);
+                return;
+            }
             if (!ReferenceEquals(_state.Class, group))
             {
                 _state.RaiseStatus("班级已切换，本次安排已取消");
@@ -1711,8 +1734,15 @@ namespace ClassSeating.WinUI.Pages
             }
             // 一键保存：默认用时间命名，需要时可在下方重命名，避免每次保存都弹窗打断操作。
             string name = "快照 " + DateTime.Now.ToString("MM-dd HH:mm:ss");
+            ClassGroup group = _state.Class;
+            int before = group == null || group.Snapshots == null ? 0 : group.Snapshots.Count;
             if (_state.SaveSnapshot(name, SnapshotType.Manual))
-                _state.RaiseStatus("已保存快照：" + name + "（可重命名）");
+            {
+                int after = group == null || group.Snapshots == null ? before : group.Snapshots.Count;
+                // 达到上限时最早一条会被挤掉，过去完全没提示；这里按前后条数说明被移除的快照。
+                _state.RaiseStatus(ConfirmDialogText.SnapshotSavedStatus(name,
+                    ConfirmDialogText.CountEvicted(before, after)));
+            }
         }
 
         private void BtnRestoreSnapshot_Click(object sender, RoutedEventArgs e)
@@ -1758,6 +1788,13 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("快照名称不能为空");
                 return;
             }
+            string trimmed = name.Trim();
+            if (trimmed == (snap.Name ?? ""))
+            {
+                // 输入与原名称相同：过去点了确定毫无反馈，现在明确说明“没有改动”。
+                _state.RaiseStatus(ConfirmDialogText.UnchangedStatus("快照名称"));
+                return;
+            }
             if (!ReferenceEquals(_state.Class, group))
             {
                 _state.RaiseStatus("班级已切换，本次重命名已取消");
@@ -1793,9 +1830,8 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("请先在右侧选择一个快照");
                 return;
             }
-            bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "删除快照",
-                "确定删除快照“" + snap.Name + "”吗？此操作可以用 Ctrl+Z 撤销。", "删除", true);
-            if (!ok) return;
+            if (!await ConfirmDestructiveAsync("删除快照",
+                "确定删除快照“" + snap.Name + "”吗？" + ConfirmDialogText.UndoableTail, "删除")) return;
             if (!ReferenceEquals(_state.Class, group))
             {
                 _state.RaiseStatus("班级已切换，本次删除已取消");
@@ -1810,7 +1846,7 @@ namespace ClassSeating.WinUI.Pages
             }
             if (_state.DeleteSnapshot(current))
             {
-                _state.RaiseStatus("已删除快照：" + snap.Name);
+                _state.RaiseStatus("已删除快照：" + snap.Name + "（可撤销）");
                 FocusSelectedSnapshot();
             }
         }
@@ -1822,9 +1858,9 @@ namespace ClassSeating.WinUI.Pages
                 if (!EnsureSnapshotsEditable()) return;
                 ClassGroup group = _state.Class;
                 if (group == null || group.Snapshots.Count == 0) return;
-                bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "清空快照",
-                    "确定清空全部快照吗？此操作可以用 Ctrl+Z 撤销。", "清空", true);
-                if (!ok) return;
+                if (!await ConfirmDestructiveAsync("清空快照",
+                    "确定清空全部 " + group.Snapshots.Count + " 条快照吗？" + ConfirmDialogText.UndoableTail,
+                    "清空")) return;
                 if (!ReferenceEquals(_state.Class, group))
                 {
                     _state.RaiseStatus("班级已切换，本次清空已取消");

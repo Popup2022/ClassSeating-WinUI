@@ -17,6 +17,23 @@ namespace ClassSeating.WinUI.Helpers
         public string Error { get; set; }
     }
 
+    /// <summary>三按钮确认框的选择结果：把“取消/关闭/Esc”与两个前进选项分开。</summary>
+    public enum ConfirmChoice
+    {
+        /// <summary>未作出选择（点了关闭按钮、按 Esc 或对话框显示失败）。</summary>
+        None = 0,
+        Primary = 1,
+        Secondary = 2
+    }
+
+    /// <summary>三按钮确认框结果。</summary>
+    public sealed class ConfirmOutcome
+    {
+        public ConfirmChoice Choice { get; set; }
+        /// <summary>非空表示对话框未能显示；此时 Choice 为 None，调用方不能当成“用户选了取消”。</summary>
+        public string Error { get; set; }
+    }
+
     /// <summary>ContentDialog 封装：提示、确认、文本输入。</summary>
     public static class DialogHelper
     {
@@ -138,6 +155,49 @@ namespace ClassSeating.WinUI.Helpers
             ConfirmResult outcome = new()
             {
                 Ok = result == ContentDialogResult.Primary,
+                Error = error
+            };
+            return outcome;
+        }
+
+        /// <summary>
+        /// 三按钮确认框：主按钮执行破坏性动作、次按钮执行“较温和的另一条前进路径”、
+        /// 关闭按钮（含 Esc）表示什么都不做。用于旧口径把“取消”当成一种前进路径的场景
+        /// （如切换数据目录时“取消=仍然切换但不复制”）。
+        /// <paramref name="destructive"/> 为真时主按钮用危险样式且默认聚焦“取消”，避免回车误触。
+        /// </summary>
+        public static async Task<ConfirmOutcome> ConfirmWithOptionsAsync(XamlRoot root, string title,
+            string message, string primaryText, string secondaryText, string closeText, bool destructive)
+        {
+            ContentDialog dialog = new()
+            {
+                XamlRoot = root,
+                Title = title,
+                Content = CreateMessageContent(message),
+                PrimaryButtonText = primaryText,
+                SecondaryButtonText = secondaryText,
+                CloseButtonText = string.IsNullOrWhiteSpace(closeText) ? "取消" : closeText
+            };
+            if (destructive)
+            {
+                dialog.PrimaryButtonStyle = Application.Current.Resources["DangerButtonStyle"] as Style;
+                dialog.DefaultButton = ContentDialogButton.Close;
+            }
+            else
+            {
+                dialog.DefaultButton = ContentDialogButton.Primary;
+            }
+            string error = null;
+            ContentDialogResult result = await ShowSerializedAsync(dialog, (string message2) => { error = message2; });
+            ConfirmChoice choice = result switch
+            {
+                ContentDialogResult.Primary => ConfirmChoice.Primary,
+                ContentDialogResult.Secondary => ConfirmChoice.Secondary,
+                _ => ConfirmChoice.None
+            };
+            ConfirmOutcome outcome = new()
+            {
+                Choice = choice,
                 Error = error
             };
             return outcome;

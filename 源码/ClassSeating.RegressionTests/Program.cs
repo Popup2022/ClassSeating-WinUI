@@ -405,7 +405,15 @@ internal static class Program
             Test("规则参数控件保留越界与目录外旧取值", RuleEditorParamControlsKeepLegacyValues),
             Test("座位范围切换保留仍有效取值", RuleEditorSeatRangeKeepsStillValidValues),
             Test("规则草稿名与副本名避免重复", RuleEditorNamesAvoidDuplicateDisplayNames),
-            Test("跨班粘贴提示按显示名指认规则", CrossClassRuleWarningsNameRulesClearly)
+            Test("跨班粘贴提示按显示名指认规则", CrossClassRuleWarningsNameRulesClearly),
+            Test("布局数值按字段顺序报第一处并指出该聚焦的框", LayoutFieldErrorsPointToFirstBadField),
+            Test("讲台宽度冲突与列数越界分别提示", LayoutPodiumWidthConflictIsReported),
+            Test("布局留空沿用当前值并写明说明", LayoutBlankInputKeepsCurrentValue),
+            Test("每桌人数表单范围与模型文件一致", PerDeskFieldRangeMatchesModel),
+            Test("设置数字项说明允许范围与实际生效值", SettingsNumericFieldsStateRangeAndApplied),
+            Test("停用座位确认写明受影响学生与可撤销", SeatDisableConfirmsStateImpactAndUndo),
+            Test("危险操作确认区分取消与不可逆后果", DestructiveConfirmWordingSeparatesCancel),
+            Test("无变化提交与快照挤出均有明确反馈", UnchangedAndEvictedFeedbackIsExplicit)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -20814,6 +20822,201 @@ internal static class Program
             "跨班粘贴提示出现空规则名：" + string.Join(" | ", warnings));
         Assert(warnings.Exists(w => w.Contains("规则“" + label + "”", StringComparison.Ordinal)),
             "跨班粘贴提示未按显示名指认规则：" + string.Join(" | ", warnings));
+    }
+
+    private static void LayoutFieldErrorsPointToFirstBadField()
+    {
+        // 布局数值按界面上的字段顺序报第一处问题，并指出该聚焦哪个框，避免多条提示互相遮挡。
+        string error = FormValidationPolicy.FirstLayoutError(100, "100", 8, "8", 4, "4", 2, "2",
+            true, out string bad);
+        Assert(bad == "rows" && error.Contains("排数", StringComparison.Ordinal)
+            && error.Contains("1–60", StringComparison.Ordinal) && error.Contains("100", StringComparison.Ordinal),
+            "排数越界未按字段与范围提示：" + error);
+        error = FormValidationPolicy.FirstLayoutError(6, "6", 8, "8", 4, "4", 9, "9", true, out bad);
+        Assert(bad == "perDesk" && error.Contains("每桌人数", StringComparison.Ordinal),
+            "每桌人数越界未指向该框：" + error);
+        // 同桌模式关闭时“每桌人数”不参与生效，越界值不该拦住“应用布局”。
+        error = FormValidationPolicy.FirstLayoutError(6, "6", 8, "8", 4, "4", 9, "9", false, out bad);
+        Assert(string.IsNullOrEmpty(error) && bad == null, "同桌关闭时仍按每桌人数报错：" + error);
+        // 框里是文本但不是数字：校验关闭后输入会留下，必须说明框内内容而不是被控件抹掉。
+        error = FormValidationPolicy.FirstLayoutError(6, "六", 8, "8", 4, "4", 2, "2", true, out bad);
+        Assert(bad == "rows" && error.Contains("六", StringComparison.Ordinal)
+            && error.Contains("需要填写数字", StringComparison.Ordinal), "非法数字文本未说明：" + error);
+        // 留空沿用当前值，既不算错误，也不能被当成 0。
+        error = FormValidationPolicy.FirstLayoutError(double.NaN, "", 8, "8", 4, "4", 2, "2", true, out bad);
+        Assert(string.IsNullOrEmpty(error), "排数留空被当成错误：" + error);
+        // 带千分位的可解析文本不算“非法文本”，按数值本身越界提示。
+        Assert(FormValidationPolicy.ParsesAsNumber("1,000") && FormValidationPolicy.ParsesAsNumber(" 6.5 ")
+            && !FormValidationPolicy.ParsesAsNumber("六") && !FormValidationPolicy.ParsesAsNumber(""),
+            "数字文本可解析判定异常");
+        error = FormValidationPolicy.FirstLayoutError(6, "6", 8, "8", double.NaN, "", 2, "2", true, out bad);
+        Assert(string.IsNullOrEmpty(error), "讲台宽度留空被当成错误：" + error);
+    }
+
+    private static void LayoutPodiumWidthConflictIsReported()
+    {
+        // 旧口径把讲台宽度静默按列数取小；现在要写明冲突的两个字段并指向讲台宽度框。
+        string error = FormValidationPolicy.FirstLayoutError(6, "6", 8, "8", 12, "12", 2, "2",
+            true, out string bad);
+        Assert(bad == "podium" && error.Contains("不能超过列数", StringComparison.Ordinal)
+            && error.Contains("8 列", StringComparison.Ordinal) && error.Contains("填的是 12", StringComparison.Ordinal),
+            "讲台宽度超过列数未提示冲突：" + error);
+        Assert(string.IsNullOrEmpty(FormValidationPolicy.PodiumWidthHint(4, 8))
+            && string.IsNullOrEmpty(FormValidationPolicy.PodiumWidthHint(0, 8)), "合法讲台宽度被误报");
+        // 列数本身越界时先报列数，不把两条提示混在一起。
+        error = FormValidationPolicy.FirstLayoutError(6, "6", 90, "90", 12, "12", 2, "2", true, out bad);
+        Assert(bad == "cols", "列数越界未先于讲台宽度报错：" + error);
+    }
+
+    private static void LayoutBlankInputKeepsCurrentValue()
+    {
+        // 留空 = 沿用当前已应用值，并把这一点写进应用结果，避免用户以为改成了 0。
+        Assert(LayoutInputResolver.Resolve(double.NaN, 6) == 6, "留空未回退到当前值");
+        Assert(LayoutInputResolver.Resolve(7.4, 6) == 7, "小数未按四舍五入取值");
+        Assert(LayoutInputResolver.Resolve(double.PositiveInfinity, 5) == 5, "无穷值未回退到当前值");
+        string note = FormValidationPolicy.BlankKeepNote("排数", true, "6");
+        Assert(note.Contains("留空", StringComparison.Ordinal) && note.Contains("当前 6", StringComparison.Ordinal),
+            "留空说明缺字段名或沿用值：" + note);
+        Assert(string.IsNullOrEmpty(FormValidationPolicy.BlankKeepNote("排数", false, "6")),
+            "非留空场景多出一句说明");
+        string joined = FormValidationPolicy.JoinNotes(["排数留空，沿用当前 6", "", "每排列数留空，沿用当前 8"]);
+        Assert(joined.StartsWith("（", StringComparison.Ordinal) && joined.EndsWith("）", StringComparison.Ordinal)
+            && joined.Contains("；", StringComparison.Ordinal), "多条说明合并格式错误：" + joined);
+        Assert(string.IsNullOrEmpty(FormValidationPolicy.JoinNotes([null, "  "])),
+            "空说明合并后仍产出括号");
+        Assert(FormValidationPolicy.FormatNumber(6) == "6" && FormValidationPolicy.FormatNumber(6.5) == "6.5"
+            && FormValidationPolicy.FormatNumber(double.NaN) == "", "数值提示格式错误");
+    }
+
+    private static void PerDeskFieldRangeMatchesModel()
+    {
+        // 界面下限不得低于模型与 .seat 文件允许的范围：每桌 1 人（每列单独成桌）是合法值。
+        Assert(FormValidationPolicy.MinPerDesk == 1 && FormValidationPolicy.MaxPerDesk == 6,
+            "每桌人数的表单范围与模型口径不一致");
+        Assert(FormValidationPolicy.MinGridSize == 1 && FormValidationPolicy.MaxGridSize == 60,
+            "排数/列数的表单范围异常");
+        var room = new Classroom(2, 4) { HasDeskmates = true, StudentsPerDesk = 1 };
+        Assert(room.StudentsPerDesk == 1, "模型不接受每桌 1 人");
+        room.ResetDeskmateGroupsToDefault();
+        Assert(room.DeskmateGroups.Count == 4 && room.DeskmateGroups.TrueForAll(g => g.Count == 1),
+            "每桌 1 人的默认分组错误");
+        var cls = new ClassGroup { Classroom = room };
+        string path = TempFile("per-desk-one.seat");
+        ClassFileService.Save(cls, path);
+        Classroom loaded = ClassFileService.Load(path).Classroom;
+        Assert(loaded.StudentsPerDesk == 1, "每桌 1 人保存后被改写：" + loaded.StudentsPerDesk);
+        Assert(string.IsNullOrEmpty(FormValidationPolicy.OutOfRangeHint("每桌人数", 1,
+                FormValidationPolicy.MinPerDesk, FormValidationPolicy.MaxPerDesk)),
+            "每桌 1 人被判定越界");
+        room.StudentsPerDesk = 0;
+        Assert(room.StudentsPerDesk == FormValidationPolicy.MinPerDesk, "模型下限与表单下限不一致");
+    }
+
+    private static void SettingsNumericFieldsStateRangeAndApplied()
+    {
+        // 设置页数字项：先给可见范围，越界被按边界生效时要说明填了多少、按多少生效。
+        Assert(FormValidationPolicy.RangeCaption(0, 50, "秒") == "允许 0–50 秒", "范围文案缺少单位");
+        Assert(FormValidationPolicy.RangeCaption(1, 100, "") == "允许 1–100", "无单位时范围文案多余空格");
+        Assert(FormValidationPolicy.ClampSetting(500, 0, 50) == 50
+            && FormValidationPolicy.ClampSetting(-3, 1, 100) == 1, "设置值未按边界钳制");
+        string hint = FormValidationPolicy.ClampedSettingHint("自动保存间隔", 500, 0, 50, 50);
+        Assert(hint.Contains("500", StringComparison.Ordinal) && hint.Contains("0–50", StringComparison.Ordinal)
+            && hint.Contains("已按 50 生效", StringComparison.Ordinal), "越界生效说明不完整：" + hint);
+        Assert(string.IsNullOrEmpty(FormValidationPolicy.ClampedSettingHint("自动保存间隔", 30, 0, 50, 30)),
+            "未越界仍提示按边界生效");
+        string pair = FormValidationPolicy.SeatWidthPairHint(90, 90, 60);
+        Assert(pair.Contains("最大座位宽", StringComparison.Ordinal) && pair.Contains("同步为 90", StringComparison.Ordinal),
+            "最小/最大座位宽联动没有说明：" + pair);
+        Assert(string.IsNullOrEmpty(FormValidationPolicy.SeatWidthPairHint(40, 60, 60)), "座位宽未联动却提示");
+    }
+
+    private static void SeatDisableConfirmsStateImpactAndUndo()
+    {
+        // 停用座位的确认要说清“谁会被移出、能否撤销”，各入口共用同一套文案。
+        string single = ConfirmDialogText.SeatDisableSingle("张三");
+        Assert(single.Contains("张三", StringComparison.Ordinal)
+            && single.Contains(ConfirmDialogText.UndoableTail, StringComparison.Ordinal)
+            && single.Contains("移出座位", StringComparison.Ordinal), "单个停用确认缺学生或撤销说明：" + single);
+        single = ConfirmDialogText.SeatDisableSingle("");
+        Assert(single.Contains("该座位上有学生", StringComparison.Ordinal)
+            && !single.Contains("“”", StringComparison.Ordinal), "空姓名时停用确认渲染成空引用：" + single);
+        string range = ConfirmDialogText.SeatDisableRange("第 3 排", 7);
+        Assert(range.StartsWith("第 3 排", StringComparison.Ordinal) && range.Contains("7 个座位", StringComparison.Ordinal)
+            && range.Contains(ConfirmDialogText.UndoableTail, StringComparison.Ordinal), "批量停用确认文案错误：" + range);
+        range = ConfirmDialogText.SeatDisableRange("", 1);
+        Assert(range.Contains("所选座位", StringComparison.Ordinal), "批量停用确认缺少标签兜底：" + range);
+        string all = ConfirmDialogText.SeatDisableAll();
+        Assert(all.Contains("清空所有学生座位", StringComparison.Ordinal)
+            && all.Contains(ConfirmDialogText.UndoableTail, StringComparison.Ordinal), "全部停用确认未说明清空后果：" + all);
+        string apply = ConfirmDialogText.LayoutApplyConfirm(4);
+        Assert(apply.Contains("4 名学生", StringComparison.Ordinal)
+            && apply.Contains(ConfirmDialogText.UndoableTail, StringComparison.Ordinal),
+            "应用布局确认缺少影响范围与撤销说明：" + apply);
+    }
+
+    private static void DestructiveConfirmWordingSeparatesCancel()
+    {
+        // 三按钮对话框里“取消”必须真的等于什么都不做，不能再当成一种前进路径。
+        string migrate = ConfirmDialogText.DataDirectoryMigrationConfirm("旧的自动保存目录");
+        Assert(migrate.Contains("复制到新目录", StringComparison.Ordinal)
+            && migrate.Contains("只切换不复制", StringComparison.Ordinal)
+            && migrate.Contains("“取消”不切换目录", StringComparison.Ordinal),
+            "切换数据目录确认未写清三个选项：" + migrate);
+        Assert(ConfirmDialogText.DataDirectoryBlockedNote("").Contains("已保持原目录", StringComparison.Ordinal)
+            && ConfirmDialogText.DataDirectoryBlockedNote("文件占用").Contains("文件占用", StringComparison.Ordinal),
+            "迁移受阻说明缺少保持原目录的结论");
+        string folder = ConfirmDialogText.FolderDeleteConfirm("视力优先", 3, 2);
+        Assert(folder.Contains("不会删除其中的规则", StringComparison.Ordinal)
+            && folder.Contains("3 条规则", StringComparison.Ordinal) && folder.Contains("2 个子规则架", StringComparison.Ordinal)
+            && folder.Contains(ConfirmDialogText.UndoableTail, StringComparison.Ordinal), "删除规则架确认文案错误：" + folder);
+        folder = ConfirmDialogText.FolderDeleteConfirm("空架", 0, 0);
+        Assert(!folder.Contains("其中的 0", StringComparison.Ordinal), "空规则架仍提示 0 条");
+        string close = ConfirmDialogText.CloseUnsavedTabConfirm("未命名班级");
+        Assert(close.Contains("不保存", StringComparison.Ordinal)
+            && close.Contains("无法用 Ctrl+Z 找回", StringComparison.Ordinal), "关闭未保存标签未说明丢弃后果：" + close);
+        // 恢复默认设置：班级设置进撤销栈、全局设置直接写文件，两句必须区分。
+        string restore = ConfirmDialogText.RestoreDefaultsConfirm(true);
+        Assert(restore.Contains("可用 Ctrl+Z 撤销", StringComparison.Ordinal)
+            && restore.Contains("不能撤销", StringComparison.Ordinal), "恢复默认未区分撤销范围：" + restore);
+        restore = ConfirmDialogText.RestoreDefaultsConfirm(false);
+        Assert(restore.Contains("不能用 Ctrl+Z 撤销", StringComparison.Ordinal), "恢复默认把全局设置说成可撤销：" + restore);
+        // 规则草稿从没写进模型，放弃后不在撤销记录里，确认文案不能只说“确定放弃吗”。
+        string draft = ConfirmDialogText.RuleDraftDiscardConfirm();
+        Assert(draft.Contains("不会进入撤销记录", StringComparison.Ordinal)
+            && draft.Contains("无法用 Ctrl+Z 找回", StringComparison.Ordinal), "放弃草稿确认未说明不可恢复：" + draft);
+    }
+
+    private static void UnchangedAndEvictedFeedbackIsExplicit()
+    {
+        // 提交与当前值相同要说“没有变化”，快照被上限挤掉要说挤掉几条，两者过去都是静默的。
+        Assert(ConfirmDialogText.UnchangedStatus("快照名称").Contains("没有变化", StringComparison.Ordinal)
+            && ConfirmDialogText.UnchangedStatus("").Contains("内容没有变化", StringComparison.Ordinal),
+            "无变化提交提示缺主体");
+        var cls = new ClassGroup { Classroom = new Classroom(2, 4) };
+        cls.AddSnapshot(SeatingSnapshot.FromClassroom(cls.Classroom, "A", SnapshotType.Manual), 2);
+        int before = cls.Snapshots.Count;
+        cls.AddSnapshot(SeatingSnapshot.FromClassroom(cls.Classroom, "B", SnapshotType.Manual), 2);
+        Assert(ConfirmDialogText.CountEvicted(before, cls.Snapshots.Count) == 0, "未达上限却报挤掉快照");
+        cls.AddSnapshot(SeatingSnapshot.FromClassroom(cls.Classroom, "C", SnapshotType.Manual), 2);
+        int evicted = ConfirmDialogText.CountEvicted(before + 1, cls.Snapshots.Count);
+        Assert(cls.Snapshots.Count == 2 && evicted == 1, "快照达上限未如实说明挤掉条数：" + evicted);
+        Assert(cls.Snapshots[0].Name == "C" && cls.Snapshots[1].Name == "B", "快照挤出顺序与新增在前的口径不符");
+        string saved = ConfirmDialogText.SnapshotSavedStatus("快照 C", 1);
+        Assert(saved.Contains("快照 C", StringComparison.Ordinal)
+            && saved.Contains("最早的 1 条已移除", StringComparison.Ordinal)
+            && saved.Contains("可撤销", StringComparison.Ordinal), "保存快照状态提示错误：" + saved);
+        saved = ConfirmDialogText.SnapshotSavedStatus("快照 C", 0);
+        Assert(!saved.Contains("移除", StringComparison.Ordinal), "未挤掉快照却提示移除：" + saved);
+        Assert(ConfirmDialogText.CountEvicted(20, 20) == 1 && ConfirmDialogText.CountEvicted(3, 4) == 0,
+            "挤出条数计算错误");
+        Assert(ConfirmDialogText.ClassNameStatus("").Contains("标签页将改用文件名显示", StringComparison.Ordinal)
+            && ConfirmDialogText.ClassNameStatus(" 六(2)班 ").Contains("六(2)班", StringComparison.Ordinal),
+            "班级名称内联修改提示错误");
+        Assert(ConfirmDialogText.ClassNameStatus("").EndsWith("显示", StringComparison.Ordinal),
+            "清空班级名称的提示仍带冒号");
+        Assert(ConfirmDialogText.Combine("已应用", "").Equals("已应用", StringComparison.Ordinal)
+            && ConfirmDialogText.Combine("a", "b").Contains("；", StringComparison.Ordinal)
+            && string.IsNullOrEmpty(ConfirmDialogText.Combine("", "")), "状态合并口径错误");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

@@ -63,6 +63,8 @@
     <Compile Include="..\WinUI\Helpers\DataDirectoryMigrator.cs" Link="Helpers\DataDirectoryMigrator.cs" />
     <Compile Include="..\WinUI\Helpers\PathIdentity.cs" Link="Helpers\PathIdentity.cs" />
     <Compile Include="..\WinUI\Helpers\InteractionPolicy.cs" Link="Helpers\InteractionPolicy.cs" />
+    <Compile Include="..\WinUI\Helpers\FormValidationPolicy.cs" Link="Helpers\FormValidationPolicy.cs" />
+    <Compile Include="..\WinUI\Helpers\ConfirmDialogText.cs" Link="Helpers\ConfirmDialogText.cs" />
     <Compile Include="..\WinUI\Helpers\SeatOccupancySummary.cs" Link="Helpers\SeatOccupancySummary.cs" />
     <Compile Include="..\WinUI\Helpers\StatsSeatBreakdown.cs" Link="Helpers\StatsSeatBreakdown.cs" />
     <Compile Include="..\WinUI\Helpers\StatsRuleDisplay.cs" Link="Helpers\StatsRuleDisplay.cs" />

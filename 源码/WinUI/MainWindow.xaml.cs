@@ -1358,7 +1358,7 @@ namespace ClassSeating.WinUI
             string nextNotes = notes.Text ?? "";
             if (UndoChangeGuard.ClassInfoUnchanged(cls, nextName, nextGrade, nextNotes))
             {
-                _state.RaiseStatus("班级信息没有变化");
+                _state.RaiseStatus(ConfirmDialogText.UnchangedStatus("班级信息"));
                 return;
             }
             if (!_state.PushUndo("编辑班级信息")) return;
@@ -2960,11 +2960,18 @@ namespace ClassSeating.WinUI
                 {
                     XamlRoot = this.Content.XamlRoot,
                     Title = "保存更改",
-                    Content = "“" + tab.DisplayName + "”还有未保存到文件的修改。关闭标签页前要保存吗？",
+                    Content = new TextBlock
+                    {
+                        Text = ConfirmDialogText.CloseUnsavedTabConfirm(tab.DisplayName),
+                        TextWrapping = TextWrapping.Wrap,
+                        MaxWidth = 520
+                    },
                     PrimaryButtonText = "保存",
                     SecondaryButtonText = "不保存",
                     CloseButtonText = "取消",
-                    DefaultButton = ContentDialogButton.Primary
+                    // 三个选项里只有“取消”是什么都不做；回车/Esc 都应落在这个安全侧，
+                    // 不能让一次回车就保存文件并关闭标签。
+                    DefaultButton = ContentDialogButton.Close
                 };
                 string dialogError = null;
                 ContentDialogResult result = await DialogHelper.ShowAsync(dialog,
@@ -3420,10 +3427,20 @@ namespace ClassSeating.WinUI
             string name = await DialogHelper.InputAsync(DocTabs.XamlRoot, "重命名标签页",
                 "只改变标签显示名称，不会修改班级名称或文件名。留空可恢复默认名称。", current);
             if (name == null) return;
-            tab.DisplayNameOverride = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+            string next = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+            // 提交内容与当前显示一致（含留空且本来就用默认名）：不能报“已重命名”，
+            // 也不能顺手把显示名钉死成同一个文本，否则后续班级改名会被这个覆盖挡住。
+            if ((next ?? "") == (tab.DisplayNameOverride ?? "") || (next != null && next == current))
+            {
+                _state?.RaiseStatus(ConfirmDialogText.UnchangedStatus("标签显示名称"));
+                return;
+            }
+            tab.DisplayNameOverride = next;
             UpdateTabHeaders();
             SaveSessionState();
-            _state?.RaiseStatus("已重命名标签页：" + tab.DisplayName);
+            _state?.RaiseStatus(next == null
+                ? "已恢复标签页默认名称：" + tab.DisplayName
+                : "已重命名标签页：" + tab.DisplayName);
         }
 
         private async Task DuplicateTabAsync(DocumentTab tab)

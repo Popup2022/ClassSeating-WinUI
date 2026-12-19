@@ -815,7 +815,8 @@ namespace ClassSeating.WinUI.Pages
             if (!EnsureCanModifyStudents()) return;
             ClassGroup group = _state.Class;
             if (group == null) return;
-            Student student = await StudentEditorDialog.ShowAsync(this.XamlRoot, new Student(), group.Students);
+            Student student = await StudentEditorDialog.ShowAsync(this.XamlRoot, new Student(), group.Students,
+                (string reason) => _state.RaiseStatus("添加学生的编辑框未能打开：" + reason));
             if (student == null) return;
             if (!ReferenceEquals(_state.Class, group))
             {
@@ -909,7 +910,8 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             // 编辑器在副本上校验，取消时不会改动原对象；保存成功后才记录撤销点。
-            Student edited = await StudentEditorDialog.ShowAsync(this.XamlRoot, student, group.Students);
+            Student edited = await StudentEditorDialog.ShowAsync(this.XamlRoot, student, group.Students,
+                (string reason) => _state.RaiseStatus("编辑学生的对话框未能打开：" + reason));
             if (edited == null)
             {
                 FocusListSelection();
@@ -956,8 +958,16 @@ namespace ClassSeating.WinUI.Pages
             string message = selected.Count == 1
                 ? "确定删除学生“" + selected[0].Name + "”吗？该学生会同时从座位、规则和快照中移除，此操作可撤销。"
                 : "确定删除选中的 " + selected.Count + " 名学生吗？他们会同时从座位、规则和快照中移除，此操作可撤销。";
-            bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "删除学生", message, "删除", true);
-            if (!ok)
+            ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, "删除学生",
+                message, "删除", true);
+            if (!string.IsNullOrEmpty(confirm.Error))
+            {
+                // 确认框没能显示≠用户取消：写明原因，焦点仍留在名单上便于再试。
+                _state.RaiseStatus("确认框未能显示，未做修改：" + confirm.Error);
+                FocusListSelection();
+                return;
+            }
+            if (!confirm.Ok)
             {
                 FocusListSelection();
                 return;
@@ -1211,7 +1221,8 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             long revisionAtStart = _state.Revision;
-            StudentImportPlan plan = await ImportPreviewDialog.ShowAsync(this.XamlRoot, rows, group.Students);
+            StudentImportPlan plan = await ImportPreviewDialog.ShowAsync(this.XamlRoot, rows, group.Students,
+                (string reason) => _state.RaiseStatus("导入预览框未能打开：" + reason));
             if (plan == null) return;
             if (!ReferenceEquals(_state.Class, group))
             {
@@ -1257,7 +1268,8 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("请先选择要修改的学生");
                 return;
             }
-            BulkEditValues values = await BulkEditDialog.ShowAsync(this.XamlRoot, selected.Count);
+            BulkEditValues values = await BulkEditDialog.ShowAsync(this.XamlRoot, selected.Count,
+                (string reason) => _state.RaiseStatus("批量修改框未能打开：" + reason));
             if (values == null) return;
             if (!ReferenceEquals(_state.Class, group))
             {

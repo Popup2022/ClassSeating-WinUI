@@ -11,7 +11,9 @@ namespace ClassSeating.WinUI.Helpers
     /// <summary>批量修改学生属性（一次撤销）。</summary>
     public static class BulkEditDialog
     {
-        public static async Task<BulkEditValues> ShowAsync(XamlRoot root, int count)
+        /// <summary>批量修改学生属性（一次撤销）。<paramref name="onShowError"/> 区分“取消”与“对话框没显示”。</summary>
+        public static async Task<BulkEditValues> ShowAsync(XamlRoot root, int count,
+            Action<string> onShowError = null)
         {
             if (count <= 0) return null;
             Style sectionStyle = Application.Current.Resources["SubsectionTitleStyle"] as Style;
@@ -231,7 +233,7 @@ namespace ClassSeating.WinUI.Helpers
                 values = result;
             };
 
-            ContentDialogResult dialogResult = await DialogHelper.ShowAsync(dialog);
+            ContentDialogResult dialogResult = await DialogHelper.ShowAsync(dialog, onShowError);
             return dialogResult == ContentDialogResult.Primary ? values : null;
         }
 

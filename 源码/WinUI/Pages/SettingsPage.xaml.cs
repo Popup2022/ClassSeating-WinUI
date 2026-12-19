@@ -26,6 +26,8 @@ namespace ClassSeating.WinUI.Pages
         private readonly Dictionary<string, FrameworkElement> _editors = [];
         private bool _loading;
         private bool _classSettingChanged;
+        // 本轮提交里“被按边界生效/被联动改动”的说明，用于把静默钳制变成可见反馈。
+        private readonly List<string> _clampNotes = [];
         private string _category = "全部";
 
         private TextBox _txtDataDir;
@@ -480,16 +482,22 @@ namespace ClassSeating.WinUI.Pages
 
             if (desc.Kind == SettingKind.Int)
             {
+                // 关闭控件自带的“非法输入被覆盖”：越界或清空时把原样留在框里，
+                // 由提交逻辑按边界生效并在状态栏说明改了哪一项、按哪个值生效。
+                string rangeCaption = FormValidationPolicy.RangeCaption(desc.Min, desc.Max, desc.Unit);
                 NumberBox number = new()
                 {
                     Minimum = desc.Min,
                     Maximum = desc.Max,
+                    ValidationMode = NumberBoxValidationMode.Disabled,
                     SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
                     Width = 150,
+                    Header = rangeCaption,
                     Value = Clamp(ParseInt(GetSetting(desc.Key), desc.Min), desc.Min, desc.Max)
                 };
+                ToolTipService.SetToolTip(number, rangeCaption);
                 if (!string.IsNullOrEmpty(desc.Unit))
-                    number.Header = desc.Unit;
+                    AutomationProperties.SetHelpText(number, desc.Unit);
                 number.Tag = desc.Key;
                 number.ValueChanged += Number_ValueChanged;
                 return number;
@@ -535,6 +543,10 @@ namespace ClassSeating.WinUI.Pages
             _state.ApplyThemeSettings();
             _state.RaiseSeatingChanged();
             SyncClampedEditorValues();
+            // 越界/留空/联动的改动会被按边界生效，界面数字框随即跳成另一个数；
+            // 不在状态栏说明，用户只看到“我填的数字自己变了”。
+            if (_clampNotes.Count > 0)
+                _state.RaiseStatus(string.Join("；", _clampNotes.ToArray()));
             // 通知所有订阅方：本次批量修改结束，执行一次整体刷新。
             _state.Settings.NotifyChanged();
         }
@@ -563,6 +575,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void ApplyEditors()
         {
+            _clampNotes.Clear();
             foreach (KeyValuePair<string, FrameworkElement> pair in _editors)
             {
                 SettingDescriptor desc = SettingsCatalog.Find(pair.Key);
@@ -579,9 +592,20 @@ namespace ClassSeating.WinUI.Pages
                 if (number != null)
                 {
                     int current = ParseInt(GetSetting(desc.Key), desc.Min);
-                    int value = double.IsNaN(number.Value) || double.IsInfinity(number.Value)
-                        ? current : (int)Math.Round(number.Value);
-                    SetSetting(desc.Key, Clamp(value, desc.Min, desc.Max).ToString());
+                    bool blank = double.IsNaN(number.Value) || double.IsInfinity(number.Value);
+                    // 留空沿用当前值：以前毫无说明，用户会以为数字框被自动填了个奇怪的值。
+                    int value = blank ? current : (int)Math.Round(number.Value);
+                    int applied = Clamp(value, desc.Min, desc.Max);
+                    if (blank)
+                    {
+                        _clampNotes.Add("“" + desc.Title + "”留空，保持当前 " + applied);
+                    }
+                    else if (applied != value)
+                    {
+                        _clampNotes.Add(FormValidationPolicy.ClampedSettingHint(
+                            desc.Title, value, desc.Min, desc.Max, applied));
+                    }
+                    SetSetting(desc.Key, applied.ToString());
                     continue;
                 }
 
@@ -595,7 +619,14 @@ namespace ClassSeating.WinUI.Pages
             }
 
             AppSettings s = _state.Settings;
-            if (s.MaxSeatWidth < s.MinSeatWidth) s.MaxSeatWidth = s.MinSeatWidth;
+            if (s.MaxSeatWidth < s.MinSeatWidth)
+            {
+                // 抬高最大值是为了让两项自洽，但它改的是用户没碰过的那一项，必须说明。
+                int previousMax = s.MaxSeatWidth;
+                s.MaxSeatWidth = s.MinSeatWidth;
+                _clampNotes.Add(FormValidationPolicy.SeatWidthPairHint(
+                    s.MinSeatWidth, s.MaxSeatWidth, previousMax));
+            }
         }
 
         private static int Clamp(int value, int min, int max)
@@ -1033,17 +1064,25 @@ namespace ClassSeating.WinUI.Pages
                 List<string> createdDirectories = [];
                 if (hasOldData)
                 {
-                    ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, "迁移自动保存数据",
-                        "旧目录中已有自动保存/备份文件：\n" + oldDir
-                        + "\n\n是否复制到新目录？选择“取消”则只切换目录，旧文件保留在原处。",
-                        "复制到新目录", false);
+                    ConfirmOutcome confirm = await DialogHelper.ConfirmWithOptionsAsync(this.XamlRoot,
+                        "迁移自动保存数据",
+                        ConfirmDialogText.DataDirectoryMigrationConfirm(oldDir),
+                        "复制到新目录", "只切换不复制", "取消", true);
                     if (!string.IsNullOrEmpty(confirm.Error))
                     {
                         LblSaved.Text = "无法显示确认对话框，未切换目录：" + confirm.Error;
                         _state.RaiseStatus("无法确认是否迁移自动保存数据，已保持原目录：" + confirm.Error);
                         return false;
                     }
-                    bool copy = confirm.Ok;
+                    // “取消/关闭/Esc”必须真的什么都不做：旧口径把它当成“只切换不复制”，
+                    // 等于按 Esc 也会改数据目录。现在只切换由独立按钮表达。
+                    if (confirm.Choice == ConfirmChoice.None)
+                    {
+                        LblSaved.Text = "已取消切换自动保存目录，仍为：" + oldDir;
+                        _state.RaiseStatus(ConfirmDialogText.DataDirectoryBlockedNote("已取消，保持原目录"));
+                        return false;
+                    }
+                    bool copy = confirm.Choice == ConfirmChoice.Primary;
                     if (copy)
                     {
                         try
@@ -1261,11 +1300,8 @@ namespace ClassSeating.WinUI.Pages
 
         private async Task ResetAllSettingsAsync()
         {
-            bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "恢复默认值",
-                "确定把所有设置恢复为默认值吗？修改会立即生效并写入配置文件（自动保存目录不变）。",
-                "恢复默认", true);
-            if (!ok) return;
-
+            // 先算出本班是否有会被重置的覆盖项，确认框才能说实话：
+            // 只有班级覆盖项会进撤销栈，全局设置项是直接写配置文件的。
             bool classSettingsWillChange = false;
             if (_state.Class != null)
             {
@@ -1279,6 +1315,18 @@ namespace ClassSeating.WinUI.Pages
                     }
                 }
             }
+            ConfirmResult reset = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, "恢复默认值",
+                ConfirmDialogText.RestoreDefaultsConfirm(classSettingsWillChange),
+                "恢复默认", true);
+            if (!string.IsNullOrEmpty(reset.Error))
+            {
+                // 确认框没能显示≠用户点了取消：写明原因，避免点了按钮像没反应却被当成“已取消”。
+                LblSaved.Text = "无法显示确认对话框，未恢复默认值：" + reset.Error;
+                _state.RaiseStatus("无法确认是否恢复默认值，未做修改：" + reset.Error);
+                return;
+            }
+            if (!reset.Ok) return;
+
             if (classSettingsWillChange && !_state.PushUndo("修改班级设置")) return;
 
             foreach (SettingDescriptor desc in SettingsCatalog.All)

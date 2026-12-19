@@ -12,8 +12,12 @@ namespace ClassSeating.WinUI.Helpers
     /// <summary>导入预览：逐行显示冲突状态，支持筛选/截断提示，并选择跳过 / 覆盖 / 改名策略。</summary>
     public static class ImportPreviewDialog
     {
+        /// <summary>
+        /// 导入预览。<paramref name="onShowError"/> 用来区分“用户取消导入”与“预览框没能显示”，
+        /// 后者必须让调用方给出反馈，不能静默当成取消。
+        /// </summary>
         public static async Task<StudentImportPlan> ShowAsync(XamlRoot root, List<StudentImportRow> rows,
-            List<Student> existing)
+            List<Student> existing, Action<string> onShowError = null)
         {
             if (rows == null || rows.Count == 0) return null;
 
@@ -142,7 +146,7 @@ namespace ClassSeating.WinUI.Helpers
             dialog.Opened += (_, _) => { strategy.Focus(FocusState.Programmatic); };
             refresh();
 
-            ContentDialogResult result = await DialogHelper.ShowAsync(dialog);
+            ContentDialogResult result = await DialogHelper.ShowAsync(dialog, onShowError);
             if (result != ContentDialogResult.Primary) return null;
             return current;
         }

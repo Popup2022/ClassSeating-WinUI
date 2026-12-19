@@ -39,10 +39,10 @@ namespace ClassSeating.WinUI.Pages
                 BuildPreview();
             };
             // 预览所见即所得：控件值变化立即重建预览，无需等“应用布局”。
-            NumRows.ValueChanged += (_, _) => { if (!_suppress) BuildPreview(); };
-            NumCols.ValueChanged += (_, _) => { if (!_suppress) BuildPreview(); };
-            NumPodium.ValueChanged += (_, _) => { if (!_suppress) BuildPreview(); };
-            NumPerDesk.ValueChanged += (_, _) => { if (!_suppress) BuildPreview(); };
+            NumRows.ValueChanged += (_, _) => { if (!_suppress) { RevalidateLayoutInputs(); BuildPreview(); }; };
+            NumCols.ValueChanged += (_, _) => { if (!_suppress) { RevalidateLayoutInputs(); BuildPreview(); }; };
+            NumPodium.ValueChanged += (_, _) => { if (!_suppress) { RevalidateLayoutInputs(); BuildPreview(); }; };
+            NumPerDesk.ValueChanged += (_, _) => { if (!_suppress) { RevalidateLayoutInputs(); BuildPreview(); }; };
             CboDirection.SelectionChanged += (_, _) => { if (!_suppress) BuildPreview(); };
 
             _state.ClassChanged += OnClassChanged;
@@ -50,6 +50,9 @@ namespace ClassSeating.WinUI.Pages
             _state.SeatingChanged += OnSeatingChanged;
             this.ActualThemeChanged += (_, _) =>
             {
+                // 主题切换后重取提示色，避免深色主题下沿用浅色主题的报错颜色。
+                if (LblLayoutError != null && LblLayoutError.Visibility == Visibility.Visible)
+                    ShowLayoutError(LblLayoutError.Text);
                 if (_refreshGate.CanRefreshNow()) BuildPreview();
                 else _pendingSeatingChange = true;
             };
@@ -141,6 +144,7 @@ namespace ClassSeating.WinUI.Pages
             Classroom room = _state.Class.Classroom;
 
             _suppress = true;
+            ClearLayoutError();
             NumRows.Value = room.Rows;
             NumCols.Value = room.Columns;
             CboDirection.SelectedIndex = (int)room.Direction;
@@ -455,9 +459,7 @@ namespace ClassSeating.WinUI.Pages
             if (seat.IsActive && seat.Student != null)
             {
                 string studentName = seat.Student.Name;
-                bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "停用座位",
-                    "该座位上有学生（" + studentName + "），停用后会被移出座位。继续吗？", "停用", true);
-                if (!ok) return;
+                if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableSingle(studentName), group)) return;
                 if (!ReferenceEquals(_state.Class, group))
                 {
                     _state.RaiseStatus("班级已切换，本次座位调整已取消");
@@ -566,9 +568,7 @@ namespace ClassSeating.WinUI.Pages
                 if (!targetActive && seat.IsActive && seat.Student != null)
                 {
                     string studentName = seat.Student.Name;
-                    bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "停用座位",
-                        "该座位上有学生（" + studentName + "），停用后会被移出座位。继续吗？", "停用", true);
-                    if (!ok) return;
+                    if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableSingle(studentName), group)) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {
                         _state.RaiseStatus("班级已切换，本次座位调整已取消");
@@ -697,9 +697,7 @@ namespace ClassSeating.WinUI.Pages
                 int occupied = targets.FindAll(s => s.IsActive && s.Student != null).Count;
                 if (occupied > 0)
                 {
-                    bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "停用座位",
-                        label + "有 " + occupied + " 个座位上有学生，停用后学生会被移出座位。继续吗？", "停用", true);
-                    if (!ok) return;
+                    if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableRange(label, occupied), group)) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {
                         _state.RaiseStatus("班级已切换，本次调整已取消");
@@ -738,10 +736,40 @@ namespace ClassSeating.WinUI.Pages
             _state.RaiseStatus(label + "已" + (active ? "启用 " : "停用 ") + liveTargets.Count + " 个座位");
         }
 
+        /// <summary>
+        /// 停用座位的确认：文案说明“谁会受影响、能不能撤销”，破坏性操作默认聚焦“取消”。
+        /// 确认框本身没能显示时不能伪装成“用户取消”，要在状态栏写明原因，否则点了按钮像毫无反应。
+        /// </summary>
+        private async Task<bool> ConfirmSeatDisableAsync(string message, ClassGroup group,
+            string title = "停用座位")
+        {
+            ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, title,
+                message, "停用", true);
+            if (!string.IsNullOrEmpty(confirm.Error))
+            {
+                _state.RaiseStatus("确认框未能显示，未做修改：" + confirm.Error);
+                return false;
+            }
+            return confirm.Ok;
+        }
+
         private void BtnResetDeskmate_Click(object sender, RoutedEventArgs e)
         {
             if (_suppress || _state.Class == null || _state.Class.Classroom == null) return;
             Classroom room = _state.Class.Classroom;
+            bool deskmatesOn = TglDeskmates.IsOn;
+            string fieldError = FormValidationPolicy.FirstLayoutError(
+                NumRows.Value, InputText(NumRows), NumCols.Value, InputText(NumCols),
+                NumPodium.Value, InputText(NumPodium), NumPerDesk.Value, InputText(NumPerDesk),
+                deskmatesOn, out string badField);
+            if (!string.IsNullOrEmpty(fieldError))
+            {
+                ShowLayoutError(fieldError);
+                FocusLayoutField(badField);
+                _state.RaiseStatus("同桌分组未恢复：" + fieldError);
+                return;
+            }
+            ClearLayoutError();
             int rows = Math.Max(1, Math.Min(60,
                 LayoutInputResolver.Resolve(NumRows.Value, room.Rows)));
             int cols = Math.Max(1, Math.Min(60,
@@ -889,6 +917,20 @@ namespace ClassSeating.WinUI.Pages
             ClassGroup group = _state.Class;
             if (group == null || group.Classroom == null) return;
             Classroom room = group.Classroom;
+            bool hasDeskmates = TglDeskmates.IsOn;
+            // 越界与非法输入先就地提示并聚焦出问题的框，不再由控件静默改数或被 Math.Clamp 悄悄收进范围。
+            string fieldError = FormValidationPolicy.FirstLayoutError(
+                NumRows.Value, InputText(NumRows), NumCols.Value, InputText(NumCols),
+                NumPodium.Value, InputText(NumPodium), NumPerDesk.Value, InputText(NumPerDesk),
+                hasDeskmates, out string badField);
+            if (!string.IsNullOrEmpty(fieldError))
+            {
+                ShowLayoutError(fieldError);
+                FocusLayoutField(badField);
+                _state.RaiseStatus("布局参数有错误，未应用：" + fieldError);
+                return;
+            }
+            ClearLayoutError();
             // 数值框被清空时保持当前已应用布局的值，与预览的“所见即所得”口径一致。
             int rows = Math.Max(1, Math.Min(60,
                 LayoutInputResolver.Resolve(NumRows.Value, room.Rows)));
@@ -899,18 +941,29 @@ namespace ClassSeating.WinUI.Pages
             int perDesk = Math.Max(1, Math.Min(6,
                 LayoutInputResolver.Resolve(NumPerDesk.Value, room.StudentsPerDesk)));
             ClassroomDirection pickedDir = (ClassroomDirection)Math.Max(0, Math.Min(3, CboDirection.SelectedIndex));
+            // 留空=沿用当前值要说出来，否则用户以为留空把该项改成了 0。
+            string keepNote = FormValidationPolicy.JoinNotes(new[]
+            {
+                FormValidationPolicy.BlankKeepNote("排数", FormValidationPolicy.IsBlank(NumRows.Value),
+                    FormValidationPolicy.FormatNumber(room.Rows)),
+                FormValidationPolicy.BlankKeepNote("每排列数", FormValidationPolicy.IsBlank(NumCols.Value),
+                    FormValidationPolicy.FormatNumber(room.Columns)),
+                FormValidationPolicy.BlankKeepNote("讲台宽度", FormValidationPolicy.IsBlank(NumPodium.Value),
+                    FormValidationPolicy.FormatNumber(room.PodiumWidth)),
+                hasDeskmates ? FormValidationPolicy.BlankKeepNote("每桌人数",
+                    FormValidationPolicy.IsBlank(NumPerDesk.Value),
+                    FormValidationPolicy.FormatNumber(room.StudentsPerDesk)) : ""
+            });
             int lost = 0;
             for (int r = 0; r < room.Rows; r++)
                 for (int c = 0; c < room.Columns; c++)
                     if (room.Seats[r, c].Student != null && (r >= rows || c >= cols))
                         lost++;
 
-            bool hasDeskmates = TglDeskmates.IsOn;
             if (lost > 0)
             {
                 bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "应用布局",
-                    "有 " + lost + " 名学生位于新布局范围之外，应用后他们会变为未入座。继续吗？",
-                    "应用布局", true);
+                    ConfirmDialogText.LayoutApplyConfirm(lost), "应用布局", true);
                 if (!ok) return;
             }
             if (!ReferenceEquals(_state.Class, group))
@@ -920,8 +973,101 @@ namespace ClassSeating.WinUI.Pages
             }
 
             if (_state.ApplyClassroomLayout(rows, cols, pickedDir, podium, hasDeskmates, perDesk))
-                _state.RaiseStatus(string.Format("布局已应用：{0} 排 × {1} 列，讲台在{2}", rows, cols, Visuals.DirectionName(pickedDir)));
+                _state.RaiseStatus(string.Format("布局已应用：{0} 排 × {1} 列，讲台在{2}{3}", rows, cols,
+                    Visuals.DirectionName(pickedDir), keepNote));
+            else if (rows == room.Rows && cols == room.Columns && pickedDir == room.Direction
+                && podium == room.PodiumWidth && hasDeskmates == room.HasDeskmates
+                && perDesk == room.StudentsPerDesk)
+            {
+                // 各项都与当前布局相同：要给“没改动”的反馈，但呈现模式/排座中之类原因已由状态自行说明。
+                _state.RaiseStatus(ConfirmDialogText.UnchangedStatus("布局参数") + keepNote);
+            }
             });
+        }
+
+        /// <summary>
+        /// 取数值框里当前输入的原始文本。校验模式关闭后，无法解析的输入会留在框里但不改变 Value，
+        /// 只能从模板内的文本框读出，才能把“输入 abc 却没生效”说清楚；模板尚未应用时返回空串，
+        /// 空串按“留空”口径处理，不会误报。
+        /// </summary>
+        private static string InputText(NumberBox box)
+        {
+            if (box == null) return "";
+            try
+            {
+                TextBox inner = FindTextBox(box, 0);
+                return inner == null ? "" : (inner.Text ?? "");
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static TextBox FindTextBox(DependencyObject root, int depth)
+        {
+            if (root == null || depth > 8) return null;
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(root, i);
+                if (child is TextBox box) return box;
+                TextBox nested = FindTextBox(child, depth + 1);
+                if (nested != null) return nested;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 已经报过布局错误时，随输入即时复算：改成合法值就撤掉提示，仍然越界就换成最新数值，
+        /// 避免红字停留在已经修好的字段上继续误导。
+        /// </summary>
+        private void RevalidateLayoutInputs()
+        {
+            if (LblLayoutError == null || LblLayoutError.Visibility != Visibility.Visible) return;
+            ClassGroup group = _state.Class;
+            if (group == null || group.Classroom == null) return;
+            string error = FormValidationPolicy.FirstLayoutError(
+                NumRows.Value, InputText(NumRows), NumCols.Value, InputText(NumCols),
+                NumPodium.Value, InputText(NumPodium), NumPerDesk.Value, InputText(NumPerDesk),
+                TglDeskmates.IsOn, out _);
+            if (string.IsNullOrEmpty(error)) ClearLayoutError();
+            else ShowLayoutError(error);
+        }
+
+        private void ShowLayoutError(string message)
+        {
+            if (LblLayoutError == null) return;
+            LblLayoutError.Text = message ?? "";
+            LblLayoutError.Foreground = Visuals.CriticalTextBrush(this);
+            LblLayoutError.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void ClearLayoutError()
+        {
+            if (LblLayoutError == null) return;
+            LblLayoutError.Text = "";
+            LblLayoutError.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>把焦点交给报错的那个框，避免用户在一堆参数里找哪一项有问题。</summary>
+        private void FocusLayoutField(string badField)
+        {
+            NumberBox box = badField switch
+            {
+                "rows" => NumRows,
+                "cols" => NumCols,
+                "podium" => NumPodium,
+                "perDesk" => NumPerDesk,
+                _ => null
+            };
+            if (box == null) return;
+            try
+            {
+                box.StartBringIntoView();
+                box.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+            }
+            catch { }
         }
 
         private void BtnAllActive_Click(object sender, RoutedEventArgs e)
@@ -936,9 +1082,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 ClassGroup group = _state.Class;
                 if (group == null || group.Classroom == null) return;
-                bool ok = await DialogHelper.ConfirmAsync(this.XamlRoot, "停用全部座位",
-                    "停用全部座位会同时清空所有学生座位，确定继续吗？（可撤销）", "停用", true);
-                if (!ok) return;
+                if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableAll(), group, "停用全部座位")) return;
                 if (!ReferenceEquals(_state.Class, group))
                 {
                     _state.RaiseStatus("班级已切换，本次停用已取消");

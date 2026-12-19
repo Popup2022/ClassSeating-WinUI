@@ -225,8 +225,9 @@ namespace ClassSeating.WinUI.Pages
         private async Task<bool> ConfirmDiscardEditorAsync()
         {
             if (!_editorDirty) return true;
-            return await DialogHelper.ConfirmAsync(DialogRoot, "放弃修改",
-                "当前规则还有未应用的修改，确定放弃吗？", "放弃修改", true);
+            // 草稿不在撤销栈里，确认文案必须说“放弃后找不回”；确认框没能显示时也不能当成用户取消。
+            return await ConfirmDestructiveAsync("放弃修改", ConfirmDialogText.RuleDraftDiscardConfirm(),
+                "放弃修改");
         }
 
         /// <summary>规则编辑器是否存在尚未点击“应用”的草稿（含新增规则表单）。</summary>
@@ -361,6 +362,22 @@ namespace ClassSeating.WinUI.Pages
             if (ReferenceEquals(_state.Class, group)) return true;
             _state.RaiseStatus("班级已切换，本次" + actionName + "已取消");
             return false;
+        }
+
+        /// <summary>
+        /// 删除类确认的统一入口：破坏性操作默认聚焦“取消”，并且把“确认框没能显示”与
+        /// “用户点了取消”分开说明——前者过去会被当成取消，点了删除却毫无反馈。
+        /// </summary>
+        private async Task<bool> ConfirmDestructiveAsync(string title, string message, string primaryText)
+        {
+            ConfirmResult result = await DialogHelper.ConfirmWithErrorAsync(DialogRoot, title,
+                message, primaryText, true);
+            if (!string.IsNullOrEmpty(result.Error))
+            {
+                _state.RaiseStatus("确认框未能显示，未做修改：" + result.Error);
+                return false;
+            }
+            return result.Ok;
         }
 
         public void OnPageDeactivated()
@@ -3433,7 +3450,11 @@ namespace ClassSeating.WinUI.Pages
                     _state.RaiseStatus("目标规则架已不存在，本次重命名已取消");
                     return;
                 }
-                if (name == liveFolder.Name) return;
+                if (name == liveFolder.Name)
+                {
+                    _state.RaiseStatus(ConfirmDialogText.UnchangedStatus("规则架名称"));
+                    return;
+                }
                 if (!_state.PushUndo("重命名规则架")) return;
                 liveFolder.Name = name;
                 _state.MarkDirty();
@@ -3452,12 +3473,8 @@ namespace ClassSeating.WinUI.Pages
                 int ruleCount = CountRulesInFolder(folder.Id);
                 int childCount = group.RuleFolders == null ? 0
                     : group.RuleFolders.Count(f => f.ParentId == folder.Id);
-                string message = "删除规则架“" + folder.Name + "”不会删除其中的规则。";
-                if (ruleCount > 0)
-                    message += "\n其中的 " + ruleCount + " 条规则将移回上级规则架。";
-                if (childCount > 0)
-                    message += "\n其中的 " + childCount + " 个子规则架也会移回上级。";
-                if (!await DialogHelper.ConfirmAsync(DialogRoot, "删除规则架", message, "删除", true)) return;
+                if (!await ConfirmDestructiveAsync("删除规则架",
+                    ConfirmDialogText.FolderDeleteConfirm(folder.Name, ruleCount, childCount), "删除")) return;
                 if (!EnsureCurrentClass(group, "删除规则架")) return;
                 RuleFolder liveFolder = group.RuleFolders?.Find(f => f != null && f.Id == folder.Id);
                 if (liveFolder == null)
@@ -3481,7 +3498,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.MarkDirty();
                 _state.RaiseSeatingChanged();
                 RefreshRules();
-                _state.RaiseStatus("已删除规则架（规则已保留）");
+                _state.RaiseStatus("已删除规则架“" + liveFolder.Name + "”（规则已保留，可撤销）");
             });
         }
 
@@ -3657,8 +3674,8 @@ namespace ClassSeating.WinUI.Pages
                 ClassGroup group = _state.Class;
                 List<SeatingRule> rules = GetCheckedRules();
                 if (rules.Count == 0 || group == null) return;
-                if (!await DialogHelper.ConfirmAsync(DialogRoot, "批量删除规则",
-                    "确定删除已勾选的 " + rules.Count + " 条规则吗？此操作可撤销。", "删除", true)) return;
+                if (!await ConfirmDestructiveAsync("批量删除规则",
+                    "确定删除已勾选的 " + rules.Count + " 条规则吗？此操作可撤销。", "删除")) return;
                 if (!EnsureCurrentClass(group, "批量删除规则")) return;
 
                 // 撤销/重做会替换规则对象，只保留按 Id 仍存在于当前列表中的活规则。
@@ -4216,9 +4233,8 @@ namespace ClassSeating.WinUI.Pages
                 ClassGroup group = _state.Class;
                 SeatingRule rule = GetSelectedRule();
                 if (rule == null || group == null) return;
-                bool ok = await DialogHelper.ConfirmAsync(DialogRoot, "删除规则",
-                    "确定删除规则“" + RuleTree.DisplayName(rule) + "”吗？此操作可撤销。", "删除", true);
-                if (!ok) return;
+                if (!await ConfirmDestructiveAsync("删除规则",
+                    "确定删除规则“" + RuleTree.DisplayName(rule) + "”吗？此操作可撤销。", "删除")) return;
                 if (!EnsureCurrentClass(group, "删除规则")) return;
                 // 等待确认期间可能撤销/重做，原引用不再是当前规则列表中的对象。
                 SeatingRule liveRule = RuleTree.Find(group.Rules, rule.Id);
@@ -4245,7 +4261,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseSeatingChanged();
                 RefreshRules();
                 QueueFocusRuleList(true);
-                _state.RaiseStatus("已删除规则");
+                _state.RaiseStatus("已删除规则：" + RuleTree.DisplayName(liveRule) + "（可撤销）");
             });
         }
 

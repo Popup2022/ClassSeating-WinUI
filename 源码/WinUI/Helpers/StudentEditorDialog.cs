@@ -24,8 +24,11 @@ namespace ClassSeating.WinUI.Helpers
 
         /// <summary>
         /// 带同学名单校验的编辑：重复学号直接拒绝；同名不同学号需再次点击“保存”确认。
+        /// <paramref name="onShowError"/> 用于区分“用户取消”与“对话框没能显示”，返回 null 时调用方
+        /// 需要知道到底是哪一种，否则点了“添加学生”会像没反应。
         /// </summary>
-        public static async Task<Student> ShowAsync(XamlRoot root, Student student, IEnumerable<Student> peers)
+        public static async Task<Student> ShowAsync(XamlRoot root, Student student, IEnumerable<Student> peers,
+            Action<string> onShowError = null)
         {
             if (student == null) return null;
 
@@ -275,7 +278,7 @@ namespace ClassSeating.WinUI.Helpers
                 draft.Notes = notes.Text ?? "";
             };
 
-            ContentDialogResult result = await DialogHelper.ShowAsync(dialog);
+            ContentDialogResult result = await DialogHelper.ShowAsync(dialog, onShowError);
             return result == ContentDialogResult.Primary ? draft : null;
 
             void ShowError(string message, Control focusTarget)
