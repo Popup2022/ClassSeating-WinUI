@@ -58,6 +58,7 @@
     <Compile Include="..\WinUI\Helpers\InlineRenameSession.cs" Link="Helpers\InlineRenameSession.cs" />
     <Compile Include="..\WinUI\Helpers\RulePresetApplicator.cs" Link="Helpers\RulePresetApplicator.cs" />
     <Compile Include="..\WinUI\Helpers\RuleSelectorOptions.cs" Link="Helpers\RuleSelectorOptions.cs" />
+    <Compile Include="..\WinUI\Helpers\RuleEditorFieldPolicy.cs" Link="Helpers\RuleEditorFieldPolicy.cs" />
     <Compile Include="..\WinUI\Helpers\DataDirectoryPolicy.cs" Link="Helpers\DataDirectoryPolicy.cs" />
     <Compile Include="..\WinUI\Helpers\DataDirectoryMigrator.cs" Link="Helpers\DataDirectoryMigrator.cs" />
     <Compile Include="..\WinUI\Helpers\PathIdentity.cs" Link="Helpers\PathIdentity.cs" />

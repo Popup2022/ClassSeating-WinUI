@@ -51,6 +51,8 @@ namespace ClassSeating.WinUI.Pages
         private SeatingRule _editing;
         private bool _editorDirty;
         private bool _typeSelectionChanged;
+        // 编辑器当前实际显示的动作：用来区分“用户真的换了动作”和“分类下拉重填列表导致的选中项抖动”。
+        private RuleType? _lastEditorType;
         private bool _suppress;
         private readonly bool _initialized;
         private bool _pasteBusy;
@@ -165,7 +167,8 @@ namespace ClassSeating.WinUI.Pages
             TxtName.TextChanged += (_, _) => { MarkEditorDirty(); };
             TxtDescription.TextChanged += (_, _) => { MarkEditorDirty(); };
             TxtSeatRangeValue.TextChanged += (_, _) => { MarkEditorDirty(); };
-            CboRuleType.SelectionChanged += (_, _) => { MarkEditorDirty(); };
+            // 动作下拉的“脏”标记放在 CboRuleType_SelectionChanged 里：
+            // 只有真正换了动作才算修改，分类筛选重填列表不应当成用户编辑。
             CboUsage.SelectionChanged += (_, _) => { MarkEditorDirty(); };
             CboPriority.SelectionChanged += (_, _) => { MarkEditorDirty(); };
             CboSelector.SelectionChanged += (_, _) => { MarkEditorDirty(); };
@@ -494,6 +497,8 @@ namespace ClassSeating.WinUI.Pages
             }
             if (typeIndex < 0 && CboRuleType.Items.Count > 0) typeIndex = 0;
             CboRuleType.SelectedIndex = typeIndex;
+            // 记录真正落到的动作：分类下拉重填时列表会被清空再重选，落回同一动作不算用户切换类型。
+            _lastEditorType = typeIndex >= 0 ? _typeInfos[typeIndex].Type : null;
             _suppress = wasSuppress;
         }
 
@@ -518,7 +523,15 @@ namespace ClassSeating.WinUI.Pages
         private void CboRuleType_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (!_initialized || _suppress) return;
+            // 分类筛选重填动作列表时，选中项会先清成“无”、再落到新列表第一项；
+            // 落回的还是当前动作时不算用户切换类型：误判会把未应用的草稿清成默认参数，
+            // 还会抹掉旧文件未知规则类型的兼容标记（TypeUnknown/OriginalTypeName）。
+            RuleTypeInfo current = CurrentTypeInfo();
+            if (current == null || !RuleEditorFieldPolicy.ResetsEditorForTypeSwitch(_lastEditorType, current.Type))
+                return;
+            _lastEditorType = current.Type;
             _typeSelectionChanged = true;
+            MarkEditorDirty();
             // 在“且/或/异或/非”规则组之间切换时保留已勾选的子规则和规则链顺序；
             // 切到普通规则或从普通规则切到规则组时才清空子规则选择。
             bool wasComposite = SecComposite.Visibility == Visibility.Visible;
@@ -1828,8 +1841,12 @@ namespace ClassSeating.WinUI.Pages
             foreach (RuleParamSpec spec in info.Params)
             {
                 string value = spec.DefaultValue;
+                bool hasStoredValue = false;
                 if (seed != null && seed.HasParam(spec.Key))
+                {
                     value = seed.GetParamString(spec.Key, spec.DefaultValue);
+                    hasStoredValue = true;
+                }
 
                 Grid row = new() { ColumnSpacing = 8 };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
@@ -1848,22 +1865,27 @@ namespace ClassSeating.WinUI.Pages
                 row.Children.Add(label);
 
                 FrameworkElement input;
+                string paramHintOverride = null;
                 if (spec.Type == ParamValueType.Int || spec.Type == ParamValueType.Double)
                 {
-                    NumberBox box = new()
-                    {
-                        Minimum = spec.Min,
-                        Maximum = spec.Max <= spec.Min ? spec.Min + 1000 : spec.Max,
-                        SmallChange = spec.Step <= 0 ? 1 : spec.Step,
-                        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-                        HorizontalAlignment = HorizontalAlignment.Stretch
-                    };
                     double number = double.NaN;
                     if (double.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out double parsed)
                         && double.IsFinite(parsed))
                         number = parsed;
                     else if (double.TryParse(value, out double parsedCurrent) && double.IsFinite(parsedCurrent))
                         number = parsedCurrent;
+                    // 旧文件里的越界数值先按原值显示，再交给保存前的参数校验提示修正；
+                    // 直接用目录范围约束控件会让越界值在打开规则时被静默改写。
+                    RuleEditorFieldPolicy.NumberBounds(spec.Min, spec.Max, number,
+                        out double minValue, out double maxValue, out bool outOfRange);
+                    NumberBox box = new()
+                    {
+                        Minimum = minValue,
+                        Maximum = maxValue,
+                        SmallChange = spec.Step <= 0 ? 1 : spec.Step,
+                        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+                        HorizontalAlignment = HorizontalAlignment.Stretch
+                    };
                     box.Value = number;
                     _paramGetters[spec.Key] = () =>
                     {
@@ -1875,32 +1897,61 @@ namespace ClassSeating.WinUI.Pages
                         return v.ToString("0.###", CultureInfo.InvariantCulture);
                     };
                     input = box;
+                    if (outOfRange)
+                        paramHintOverride = RuleEditorFieldPolicy.NumberOutOfRangeHint(
+                            true, number, spec.Min, spec.Max);
                 }
                 else if (spec.Type == ParamValueType.Bool)
                 {
+                    bool parsedBool = bool.TryParse(value, out bool b);
+                    bool fallbackBool = !parsedBool && bool.TryParse(spec.DefaultValue, out bool d) && d;
                     ToggleSwitch toggle = new()
                     {
                         OnContent = "是",
                         OffContent = "否",
                         VerticalAlignment = VerticalAlignment.Center,
-                        IsOn = bool.TryParse(value, out bool b) ? b : true
+                        // 无法识别的旧取值回落到目录默认值，而不是写死“是”；开关无法表达“未选择”，
+                        // 因此必须说明按默认值显示，避免用户以为看到的仍是文件里的原值。
+                        IsOn = parsedBool ? b : fallbackBool
                     };
                     _paramGetters[spec.Key] = () => { return toggle.IsOn ? "True" : "False"; };
                     input = toggle;
+                    if (hasStoredValue && !parsedBool)
+                    {
+                        paramHintOverride = "当前取值“" + (value ?? "") + "”不是可识别的是/否，"
+                            + "界面已按目录默认显示为“" + (fallbackBool ? "是" : "否") + "”，请在保存前确认。";
+                    }
                 }
                 else if (spec.Type == ParamValueType.Enum && spec.Options != null)
                 {
+                    // 目录里没有的旧取值补进下拉末尾：直接落到第一个选项会在保存时静默改掉规则语义。
+                    List<string> options = RuleEditorFieldPolicy.EnumOptions(spec.Options, value);
                     ComboBox combo = new()
                     {
                         HorizontalAlignment = HorizontalAlignment.Stretch
                     };
-                    foreach (string option in spec.Options) combo.Items.Add(option);
-                    combo.SelectedIndex = Math.Max(0, Array.IndexOf(spec.Options, value));
+                    foreach (string option in options) combo.Items.Add(option);
+                    bool emptyEnum = hasStoredValue && string.IsNullOrWhiteSpace(value);
+                    // 文件里该参数是空值时不预选：落到第一个选项会让“不能为空”的校验永远不触发。
+                    combo.SelectedIndex = emptyEnum
+                        ? -1
+                        : Math.Max(0, RuleEditorFieldPolicy.IndexOfEnumOption(options, value));
                     _paramGetters[spec.Key] = () =>
                     {
                         return combo.SelectedItem == null ? value : combo.SelectedItem.ToString();
                     };
                     input = combo;
+                    if (emptyEnum)
+                    {
+                        paramHintOverride = "该参数在文件里是空值，未选择任何可选值，"
+                            + "请选择其一后再保存（可选值：" + string.Join(" / ", spec.Options) + "）。";
+                    }
+                    else if (options.Count > (spec.Options?.Length ?? 0))
+                    {
+                        string stale = value == null ? "" : value.Trim();
+                        paramHintOverride = "当前取值“" + stale + "”不在该参数的可选值里，保存前请改选："
+                            + string.Join(" / ", spec.Options) + "。";
+                    }
                 }
                 else
                 {
@@ -1919,13 +1970,18 @@ namespace ClassSeating.WinUI.Pages
                 row.Children.Add(input);
                 WatchEditorInput(input);
 
-                if (!string.IsNullOrEmpty(spec.Help))
+                string hintText = string.IsNullOrEmpty(paramHintOverride)
+                    ? spec.Help
+                    : (string.IsNullOrEmpty(spec.Help) ? paramHintOverride : paramHintOverride + "\n" + spec.Help);
+                if (!string.IsNullOrEmpty(hintText))
                 {
                     TextBlock hint = new()
                     {
-                        Text = spec.Help,
+                        Text = hintText,
                         FontSize = 11,
-                        Foreground = Visuals.Brush(Visuals.Palette(this).SeatSubText),
+                        Foreground = Visuals.Brush(string.IsNullOrEmpty(paramHintOverride)
+                            ? Visuals.Palette(this).SeatSubText
+                            : Visuals.Palette(this).VisionAlert),
                         TextWrapping = TextWrapping.Wrap,
                         Margin = new Thickness(0, 2, 0, 0)
                     };
@@ -1966,6 +2022,14 @@ namespace ClassSeating.WinUI.Pages
                     AddSmallHint("作用于班级里的所有学生。两人关系规则会按完整名单两两判定，人数较多时计算量会明显增加，建议允许时手动指定。");
                 else
                     AddSmallHint(type == StudentSelectorType.All ? "作用于班级里的所有学生。" : "作用于所有非班干部学生。");
+                // 旧文件里“所有学生 + 显式名单”的写法仍在评价层生效，界面上必须说明，
+                // 否则用户以为名单仍然可编辑、或以为保存后名单会保留。
+                if (type == StudentSelectorType.All
+                    && RuleEditorFieldPolicy.KeepsLegacyRoster(_editing, StudentSelectorType.All))
+                {
+                    string legacy = RuleEditorFieldPolicy.LegacyRosterHint(_editing.StudentIds.Count);
+                    if (!string.IsNullOrEmpty(legacy)) AddSmallHint(legacy);
+                }
                 _selectorValueGetter = () => { return ""; };
                 return;
             }
@@ -1976,6 +2040,14 @@ namespace ClassSeating.WinUI.Pages
                 AddSmallHint(exclude
                     ? "勾选需要排除的学生，其余学生全部参与本规则（适合“全班除个别学生外”的要求）。"
                     : "勾选需要参与这条规则的学生（可多选；两人关系规则请至少勾选 2 人）。");
+                string rosterHint = RuleEditorFieldPolicy.RosterEmptyHint(_state.Class, exclude);
+                if (!string.IsNullOrEmpty(rosterHint))
+                {
+                    // 没有名单可列时不再生成空白列表，也避免在没有班级的情况下取用学生表。
+                    AddSmallHint(rosterHint);
+                    _selectorValueGetter = () => { return ""; };
+                    return;
+                }
                 ListView list = new()
                 {
                     Height = 150,
@@ -2008,25 +2080,35 @@ namespace ClassSeating.WinUI.Pages
 
             if (type == StudentSelectorType.ByGender)
             {
-                ComboBox combo = MakeValueCombo("性别", new[] { "男", "女", "其他" });
-                int index = 0;
-                if (!string.IsNullOrEmpty(seedValue))
-                {
-                    if (seedValue == "Female" || seedValue == "女" || seedValue == "女生") index = 1;
-                    else if (seedValue == "Other" || seedValue == "其他") index = 2;
-                }
-                combo.SelectedIndex = index;
+                // 旧文件里无法识别的性别取值补进下拉末尾，让用户看见原值，
+                // 而不是静默落到第一个选项（男）。
+                List<string> genderOptions = RuleEditorFieldPolicy.GenderOptions(seedValue);
+                ComboBox combo = MakeValueCombo("性别", genderOptions.ToArray());
+                combo.SelectedIndex = Math.Max(0, RuleEditorFieldPolicy.IndexOfGenderOption(genderOptions, seedValue));
                 SelectorValueHost.Children.Add(combo);
-                _selectorValueGetter = () => { return combo.SelectedIndex == 1 ? "Female" : (combo.SelectedIndex == 2 ? "Other" : "Male"); };
+                string staleGender = genderOptions.Count > 3 ? genderOptions[3] : "";
+                _selectorValueGetter = () =>
+                {
+                    int picked = combo.SelectedIndex;
+                    if (picked == 1) return "Female";
+                    if (picked == 2) return "Other";
+                    if (picked >= 3 && !string.IsNullOrEmpty(staleGender)) return staleGender;
+                    return "Male";
+                };
+                if (!string.IsNullOrEmpty(staleGender))
+                    AddSmallHint("当前取值“" + staleGender + "”不是可识别的性别，保存前请改选男/女/其他。");
                 return;
             }
 
             if (type == StudentSelectorType.ByGroup)
             {
-                List<string> groups = RuleSelectorOptions.BuildGroupOptions(_state.Class.Students, seedValue);
+                List<string> groups = RuleSelectorOptions.BuildGroupOptions(
+                    _state.Class?.Students, seedValue);
                 ComboBox combo = MakeValueCombo("小组", groups.ToArray());
                 combo.SelectedIndex = RuleSelectorOptions.IndexOfGroup(groups, seedValue);
                 SelectorValueHost.Children.Add(combo);
+                string groupHint = RuleEditorFieldPolicy.GroupOptionsHint(_state.Class, groups);
+                if (!string.IsNullOrEmpty(groupHint)) AddSmallHint(groupHint);
                 _selectorValueGetter = () =>
                 {
                     return combo.SelectedItem == null ? "" : combo.SelectedItem.ToString();
@@ -2181,8 +2263,14 @@ namespace ClassSeating.WinUI.Pages
         private void CboSeatRangeType_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (!_initialized || _suppress) return;
-            // 不同范围类型的取值格式不同（如单座需要“排,列”），切换后旧值往往失效，直接给默认示例。
-            TxtSeatRangeValue.Text = DefaultSeatRangeValue();
+            // 不同范围类型的取值格式不同（如单座需要“排,列”），切换后旧值往往失效；
+            // 这里按新类型自己的校验口径判断：仍能接受当前文本就保留（如前N排↔后N排的“2”），
+            // 否则才回到该类型的示例默认值，避免把用户已填的范围大小悄悄改掉。
+            SeatRangeType type = (SeatRangeType)Math.Max(0, CboSeatRangeType.SelectedIndex);
+            string current = TxtSeatRangeValue.Text ?? "";
+            bool keep = RuleEditorFieldPolicy.KeepsSeatRangeValue(type, current,
+                _state.Class?.Classroom?.Rows ?? 0, _state.Class?.Classroom?.Columns ?? 0);
+            TxtSeatRangeValue.Text = keep ? current : DefaultSeatRangeValue();
             UpdateSeatPickerButton();
             UpdateSeatRangeHint();
         }
@@ -2861,22 +2949,8 @@ namespace ClassSeating.WinUI.Pages
                 rule.HasInvalidCompositeReferences = _editing.HasInvalidCompositeReferences;
             }
 
-            string name = (TxtName.Text ?? "").Trim();
-            if (name.Length == 0)
-            {
-                name = info.Name;
-                // 新建规则自动取不重复的名称，便于在规则层级里区分多个同类规则组
-                if (_editing == null)
-                {
-                    string baseName = name;
-                    int suffix = 2;
-                    while (_state.Class != null && _state.Class.Rules.Exists(r => r != null && r.Name == name))
-                    {
-                        name = baseName + " " + suffix;
-                        suffix++;
-                    }
-                }
-            }
+            string name = RuleEditorFieldPolicy.ResolveDraftName(
+                TxtName.Text, info.Name, _state.Class?.Rules, _editing == null);
             rule.Name = name;
             rule.Description = TxtDescription.Text ?? "";
             rule.Priority = (RulePriority)Math.Max(0, Math.Min(3, CboPriority.SelectedIndex));
@@ -2914,9 +2988,13 @@ namespace ClassSeating.WinUI.Pages
                 {
                     rule.StudentSelector = CurrentSelectorType();
                     rule.StudentSelectorValue = _selectorValueGetter == null ? "" : (_selectorValueGetter() ?? "");
+                    // 旧文件的“所有学生 + 显式名单”在评价层仍然按名单取人，界面上没有名单控件可改，
+                    // 保存时清空会把规则悄悄改成对全班生效，因此按原样保留。
                     rule.StudentIds = rule.StudentSelector == StudentSelectorType.Individual
                         || rule.StudentSelector == StudentSelectorType.AllExcept
-                        ? ReadStudentIds() : [];
+                        ? ReadStudentIds()
+                        : (RuleEditorFieldPolicy.KeepsLegacyRoster(_editing, rule.StudentSelector)
+                            ? [.. _editing.StudentIds] : []);
                 }
                 else
                 {
@@ -2973,9 +3051,11 @@ namespace ClassSeating.WinUI.Pages
                 if (rule.StudentIds != null && rule.StudentIds.Count > 0
                     && (rule.StudentSelector == StudentSelectorType.Individual
                         || rule.StudentSelector == StudentSelectorType.AllExcept
-                        || rule.StudentSelector == StudentSelectorType.All)
-                    && RuleInput.CountMissingStudentIds(rule.StudentIds, students) > 0)
-                    return "名单中包含当前班级已不存在的学生，请重新选择学生。";
+                        || rule.StudentSelector == StudentSelectorType.All))
+                {
+                    int missing = RuleInput.CountMissingStudentIds(rule.StudentIds, students);
+                    if (missing > 0) return RuleEditorFieldPolicy.MissingRosterHint(rule.StudentSelector, missing);
+                }
                 return null;
             }
             switch (issue.Kind)
@@ -3023,7 +3103,13 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             ClassGroup group = _state.Class;
-            if (group == null) return;
+            if (group == null)
+            {
+                // 新建规则时“应用”始终可点，无班级若静默返回会让用户以为已经保存成功。
+                await DialogHelper.ShowMessageAsync(DialogRoot, "无法保存", WorkflowText.NoClassStatus);
+                _state.RaiseStatus(WorkflowText.NoClassStatus);
+                return;
+            }
             List<SeatingRule> rules = group.Rules;
 
             bool studentSubject = !rule.IsComposite
@@ -3868,6 +3954,9 @@ namespace ClassSeating.WinUI.Pages
                 List<SeatingRule> clones = RuleTree.CloneSubtree(group.Rules, liveSource);
                 if (clones.Count == 0) return;
                 SeatingRule copy = clones[0];
+                // 连续复制同一条规则时 CloneSubtree 只会给一个固定的“X 副本”，列表里会出现两条同名；
+                // 这里在插入前按列表显示名口径补序号，和保存新规则用同一套去重规则。
+                copy.Name = RuleEditorFieldPolicy.NextCopyName(RuleTree.DisplayName(liveSource), group.Rules);
                 int index = IndexOfRule(liveSource);
                 if (index < 0 || index >= group.Rules.Count) index = group.Rules.Count - 1;
                 if (!_state.PushUndo("复制规则")) return;

@@ -398,7 +398,14 @@ internal static class Program
             Test("导入表头同义列名与整表错位提示", ImportHeaderSynonymsAndShiftWarnings),
             Test("导入数值格式越界与不可打印字符提示", ImportNumericAndControlCharacterWarnings),
             Test("导入文件编码识别与二进制拒绝", ImportFileEncodingAndBinaryRejection),
-            Test("导入预览计数与落盘名单规则引用一致", ImportPreviewCountsMatchAppliedRoster)
+            Test("导入预览计数与落盘名单规则引用一致", ImportPreviewCountsMatchAppliedRoster),
+            Test("规则编辑器切换动作仅在真实变化时重置", RuleEditorTypeSwitchResetsOnlyOnRealChange),
+            Test("规则编辑器名单与小组空态及旧全员名单口径", RuleEditorRosterHintsCoverEmptyAndLegacyCases),
+            Test("旧全员名单规则往返保留与缺失学生提示", RuleEditorLegacyAllRosterSurvivesFileRoundTrip),
+            Test("规则参数控件保留越界与目录外旧取值", RuleEditorParamControlsKeepLegacyValues),
+            Test("座位范围切换保留仍有效取值", RuleEditorSeatRangeKeepsStillValidValues),
+            Test("规则草稿名与副本名避免重复", RuleEditorNamesAvoidDuplicateDisplayNames),
+            Test("跨班粘贴提示按显示名指认规则", CrossClassRuleWarningsNameRulesClearly)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -20609,6 +20616,204 @@ internal static class Program
                 "往返后座位字段变化（第 " + i + " 条）");
         }
         Assert(File.ReadAllText(path) == firstText, "载入不应改动源文件");
+    }
+
+    private static void RuleEditorTypeSwitchResetsOnlyOnRealChange()
+    {
+        // 分类下拉重填列表会让动作选中项先落为“无”再回到原动作，这种抖动不能清空未保存的草稿参数。
+        Assert(!RuleEditorFieldPolicy.ResetsEditorForTypeSwitch(null, null)
+            && !RuleEditorFieldPolicy.ResetsEditorForTypeSwitch(RuleType.SameRowRequired, null)
+            && !RuleEditorFieldPolicy.ResetsEditorForTypeSwitch(RuleType.SameRowRequired, RuleType.SameRowRequired),
+            "动作没有真正变化时不应重置规则编辑器");
+        Assert(RuleEditorFieldPolicy.ResetsEditorForTypeSwitch(null, RuleType.SameRowRequired)
+            && RuleEditorFieldPolicy.ResetsEditorForTypeSwitch(RuleType.SameRowRequired, RuleType.MustInSeatRange),
+            "首次选定动作或真正切换动作时应重置参数控件与座位范围");
+    }
+
+    private static void RuleEditorRosterHintsCoverEmptyAndLegacyCases()
+    {
+        ClassGroup empty = new() { Name = "空班" };
+        ClassGroup withStudents = new() { Name = "有名单" };
+        withStudents.Students.Add(Student("r1", "甲"));
+        withStudents.Students.Add(Student("r2", "乙"));
+
+        Assert(RuleEditorFieldPolicy.RosterEmptyHint(null, false).Contains("没有打开班级", StringComparison.Ordinal)
+            && RuleEditorFieldPolicy.RosterEmptyHint(withStudents, false).Length == 0,
+            "名单选择器的无班级提示与可用态判定错误");
+        Assert(RuleEditorFieldPolicy.RosterEmptyHint(empty, true).Contains("排除", StringComparison.Ordinal)
+            && RuleEditorFieldPolicy.RosterEmptyHint(empty, false).Contains("参与本规则", StringComparison.Ordinal),
+            "空名单提示未按勾选/排除口径区分");
+
+        Assert(RuleEditorFieldPolicy.GroupOptionsHint(null, ["一组"])
+                .Contains("没有打开班级", StringComparison.Ordinal)
+            && RuleEditorFieldPolicy.GroupOptionsHint(empty, []).Contains("还没有学生", StringComparison.Ordinal)
+            && RuleEditorFieldPolicy.GroupOptionsHint(withStudents, [""]).Contains("填写小组", StringComparison.Ordinal)
+            && RuleEditorFieldPolicy.GroupOptionsHint(withStudents, ["", "一组", ""]).Length == 0
+            && RuleEditorFieldPolicy.GroupOptionsHint(withStudents, null).Contains("填写小组", StringComparison.Ordinal),
+            "按小组选择的空态提示口径错误");
+
+        // 旧文件的“所有学生 + 显式名单”在界面上没有名单控件，只有原规则确实是该形态才允许沿用。
+        SeatingRule legacyAll = new(RuleType.SameRowRequired, "旧全员")
+        {
+            StudentSelector = StudentSelectorType.All,
+            StudentIds = ["r1", "r2"]
+        };
+        SeatingRule plainAll = new(RuleType.SameRowRequired, "全班")
+        {
+            StudentSelector = StudentSelectorType.All,
+            StudentIds = []
+        };
+        Assert(RuleEditorFieldPolicy.KeepsLegacyRoster(legacyAll, StudentSelectorType.All)
+            && !RuleEditorFieldPolicy.KeepsLegacyRoster(legacyAll, StudentSelectorType.ByGender)
+            && !RuleEditorFieldPolicy.KeepsLegacyRoster(null, StudentSelectorType.All)
+            && !RuleEditorFieldPolicy.KeepsLegacyRoster(plainAll, StudentSelectorType.All)
+            && RuleEditorFieldPolicy.LegacyRosterHint(0).Length == 0,
+            "旧全员名单的保留判定与界面说明不一致");
+        Assert(RuleEditorFieldPolicy.LegacyRosterHint(3).Contains("3 名学生", StringComparison.Ordinal)
+            && RuleEditorFieldPolicy.LegacyRosterHint(3).Contains("所有学生", StringComparison.Ordinal),
+            "旧全员名单说明缺少可照做的下一步");
+    }
+
+    private static void RuleEditorLegacyAllRosterSurvivesFileRoundTrip()
+    {
+        string path = TempFile("legacy-all-roster.seat");
+        ClassGroup group = new() { Name = "旧全员班" };
+        group.Students.Add(Student("r1", "甲"));
+        group.Students.Add(Student("r2", "乙"));
+        group.Rules.Add(new SeatingRule(RuleType.FixedPosition, "旧固定座位")
+        {
+            StudentSelector = StudentSelectorType.All,
+            StudentIds = ["r1", "r2"]
+        });
+        Assert(ClassFileService.Save(group, path), "旧全员名单规则保存失败");
+        ClassGroup back = ClassFileService.Load(path);
+        SeatingRule loaded = back.Rules.Find(r => r.Name == "旧固定座位");
+        Assert(loaded != null && loaded.StudentSelector == StudentSelectorType.All
+            && loaded.StudentIds.Count == 2 && loaded.StudentIds.Contains("r1"),
+            "旧文件的“所有学生 + 显式名单”被载入流程丢弃，编辑器无从保留");
+
+        Assert(RuleEditorFieldPolicy.MissingRosterHint(StudentSelectorType.Individual, 0).Length == 0
+            && RuleEditorFieldPolicy.MissingRosterHint(StudentSelectorType.Individual, 2)
+                .Contains("请重新选择学生", StringComparison.Ordinal),
+            "手动名单缺失学生的提示口径变化");
+        string allHint = RuleEditorFieldPolicy.MissingRosterHint(StudentSelectorType.All, 1);
+        Assert(allHint.Contains("手动指定学生", StringComparison.Ordinal)
+            && allHint.Contains("1 名学生", StringComparison.Ordinal),
+            "旧全员名单缺失学生时未给出可照做的下一步：" + allHint);
+    }
+
+    private static void RuleEditorParamControlsKeepLegacyValues()
+    {
+        // 越界数值：控件范围放宽到实际取值并提示修正，而不是打开规则时静默改写旧值。
+        RuleEditorFieldPolicy.NumberBounds(1, 4, 9, out double min, out double max, out bool outOfRange);
+        Assert(outOfRange && min == 1 && max == 9, "越界数值未放宽控件上限：" + min + "-" + max);
+        Assert(RuleEditorFieldPolicy.NumberOutOfRangeHint(outOfRange, 9, 1, 4)
+            .Contains("超出该参数允许范围", StringComparison.Ordinal), "越界数值缺少保存前提示");
+        RuleEditorFieldPolicy.NumberBounds(1, 4, 0, out min, out max, out outOfRange);
+        Assert(outOfRange && min == 0 && max == 4, "低于下限的旧值未放宽控件范围：" + min + "-" + max);
+        RuleEditorFieldPolicy.NumberBounds(1, 4, 3, out min, out max, out outOfRange);
+        Assert(!outOfRange && min == 1 && max == 4, "范围内数值不应改变控件取值范围");
+        RuleEditorFieldPolicy.NumberBounds(1, 4, double.NaN, out min, out max, out outOfRange);
+        Assert(!outOfRange && min == 1 && max == 4, "非有限数值不应改变控件取值范围");
+        RuleEditorFieldPolicy.NumberBounds(2, 2, 7, out min, out max, out outOfRange);
+        Assert(!outOfRange && min == 2 && max == 1002, "目录区间无效时未退回可显示范围：" + min + "-" + max);
+        Assert(RuleEditorFieldPolicy.NumberOutOfRangeHint(false, 3, 1, 4).Length == 0,
+            "范围内数值不应给出越界提示");
+
+        // 枚举参数：目录外的旧取值补到列表末尾，打开旧规则时看到的仍是原值。
+        List<string> options = RuleEditorFieldPolicy.EnumOptions(["First", "Last"], "Middle");
+        Assert(options.Count == 3 && options[2] == "Middle"
+            && RuleEditorFieldPolicy.IndexOfEnumOption(options, "Middle") == 2
+            && RuleEditorFieldPolicy.IndexOfEnumOption(options, "last") == 1
+            && RuleEditorFieldPolicy.IndexOfEnumOption(options, "") == 0
+            && RuleEditorFieldPolicy.IndexOfEnumOption(options, "Other") == -1,
+            "枚举下拉未保留目录外的旧取值：" + string.Join(",", options));
+        Assert(RuleEditorFieldPolicy.EnumOptions(["A", "A"], "A").Count == 1
+            && RuleEditorFieldPolicy.EnumOptions(null, "  ").Count == 0
+            && RuleEditorFieldPolicy.EnumOptions([], "X").Count == 1,
+            "枚举下拉补齐与去重口径错误");
+
+        // 性别选择器：无法识别的旧取值同样必须能在界面上看到，不能静默落到“男”。
+        List<string> genders = RuleEditorFieldPolicy.GenderOptions("未知");
+        Assert(genders.Count == 4 && genders[3] == "未知"
+            && RuleEditorFieldPolicy.IndexOfGenderOption(genders, "未知") == 3
+            && RuleEditorFieldPolicy.IndexOfGenderOption(genders, "女生") == 1
+            && RuleEditorFieldPolicy.IndexOfGenderOption(genders, "Female") == 1,
+            "性别下拉未保留无法识别的旧取值：" + string.Join(",", genders));
+        List<string> knownGenders = RuleEditorFieldPolicy.GenderOptions("男");
+        Assert(knownGenders.Count == 3 && RuleEditorFieldPolicy.IndexOfGenderOption(knownGenders, "") == 0,
+            "可识别性别取值不应补齐选项，空取值应落回第一项");
+    }
+
+    private static void RuleEditorSeatRangeKeepsStillValidValues()
+    {
+        // 奇偶排/列不需要取值；其余类型只要新类型仍能接受当前文本就保留，否则回到示例默认值。
+        Assert(!RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.OddRows, "3", 6, 8)
+            && !RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.EvenColumns, "3", 6, 8),
+            "奇偶座位范围不应沿用取值");
+        Assert(RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.SingleRow, "3", 6, 8)
+            && RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.RowList, "3", 6, 8)
+            && RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.SingleColumn, "3", 6, 8)
+            && RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.FrontRows, "3", 6, 8),
+            "新座位范围类型仍有效的取值被清掉");
+        Assert(!RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.SingleRow, "9", 6, 8)
+            && !RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.SingleColumn, "9", 6, 8)
+            && !RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.SingleSeat, "3", 6, 8)
+            && !RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.SingleRow, "  ", 6, 8)
+            && !RuleEditorFieldPolicy.KeepsSeatRangeValue(SeatRangeType.SingleRow, null, 6, 8),
+            "越界或格式不符的座位范围取值未退回默认值");
+    }
+
+    private static void RuleEditorNamesAvoidDuplicateDisplayNames()
+    {
+        SeatingRule anonymous = new() { RuleType = RuleType.SameRowRequired, Name = "" };
+        string actionName = RuleTree.DisplayName(anonymous);
+        Assert(actionName.Length > 0, "未命名规则缺少兜底显示名");
+        SeatingRule named = new(RuleType.MustInSeatRange, "") { Name = actionName };
+        List<SeatingRule> rules = [named];
+
+        Assert(RuleEditorFieldPolicy.ResolveDraftName("我的规则", actionName, rules, true) == "我的规则"
+            && RuleEditorFieldPolicy.ResolveDraftName("  ", actionName, [], true) == actionName,
+            "规则名兜底口径变化");
+        Assert(RuleEditorFieldPolicy.ResolveDraftName("", actionName, rules, true) == actionName + " 2",
+            "新建规则留空兜底名与已有规则重名时未补序号");
+        Assert(RuleEditorFieldPolicy.ResolveDraftName(actionName, actionName, [anonymous], true) == actionName + " 2",
+            "未命名规则的兜底动作名同样算占用");
+        // 编辑已有规则不改名：名称不参与规则语义判重。
+        Assert(RuleEditorFieldPolicy.ResolveDraftName("", actionName, rules, false) == actionName
+            && RuleEditorFieldPolicy.ResolveDraftName(actionName, actionName, rules, false) == actionName,
+            "编辑已有规则时不应改名");
+
+        List<SeatingRule> pool = [named];
+        string first = RuleEditorFieldPolicy.NextCopyName(RuleTree.DisplayName(named), pool);
+        pool.Add(new SeatingRule(RuleType.MustInSeatRange, "") { Name = first });
+        string second = RuleEditorFieldPolicy.NextCopyName(RuleTree.DisplayName(named), pool);
+        Assert(first == actionName + " 副本" && second == actionName + " 副本 2",
+            "连续复制规则出现同名：" + first + " / " + second);
+        Assert(RuleEditorFieldPolicy.NextCopyName("", pool) == "副本"
+            && RuleEditorFieldPolicy.NextCopyName(null, pool) == "副本",
+            "空显示名的副本兜底错误");
+    }
+
+    private static void CrossClassRuleWarningsNameRulesClearly()
+    {
+        // 未命名规则跨班粘贴时提示要按列表显示名指认规则，不能渲染成 规则“”。
+        SeatingRule orphan = new()
+        {
+            RuleType = RuleType.SameRowRequired,
+            Name = "",
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = ["ghost"]
+        };
+        List<string> warnings = [];
+        List<SeatingRule> imported = CrossClassClipboard.ImportRules([orphan],
+            new HashSet<string>(StringComparer.Ordinal) { "a" }, warnings);
+        string label = RuleTree.DisplayName(orphan);
+        Assert(imported.Count == 1 && !imported[0].IsEnabled, "跨班粘贴未停用失效规则");
+        Assert(warnings.Count > 0 && !string.Join("|", warnings).Contains("规则“”", StringComparison.Ordinal),
+            "跨班粘贴提示出现空规则名：" + string.Join(" | ", warnings));
+        Assert(warnings.Exists(w => w.Contains("规则“" + label + "”", StringComparison.Ordinal)),
+            "跨班粘贴提示未按显示名指认规则：" + string.Join(" | ", warnings));
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

@@ -137,6 +137,15 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>
+        /// 提示语里的规则称谓：未命名规则按动作名显示，与规则列表同口径。
+        /// 直接用 rule.Name 会让提示渲染成 规则“”，用户看不出说的是哪一条。
+        /// </summary>
+        private static string RuleLabel(SeatingRule rule)
+        {
+            return RuleTree.DisplayName(rule);
+        }
+
+        /// <summary>
         /// 导入规则：全部生成新 Id、重映射父子关系，并清除目标班不存在的学生引用。
         /// 无法确定作用对象的规则保留但停用，交由用户重新选择，不按姓名猜测映射。
         /// </summary>
@@ -171,19 +180,19 @@ namespace ClassSeating.WinUI.Helpers
                         string newChild;
                         if (childId == null || !idMap.TryGetValue(childId, out newChild))
                         {
-                            warnings?.Add("规则“" + rule.Name + "”的子规则之一不在复制内容中，已移除该引用。");
+                            warnings?.Add("规则“" + RuleLabel(rule) + "”的子规则之一不在复制内容中，已移除该引用。");
                             continue;
                         }
                         if (newChild == rule.Id)
                         {
                             // 自引用：原样保留会让规则组把自己当子规则，导致整组静默失效。
                             invalidReference = true;
-                            warnings?.Add("规则组“" + rule.Name + "”包含自引用的子规则，已移除；该规则组将按未满足处理。");
+                            warnings?.Add("规则组“" + RuleLabel(rule) + "”包含自引用的子规则，已移除；该规则组将按未满足处理。");
                             continue;
                         }
                         if (!seenChildren.Add(newChild))
                         {
-                            warnings?.Add("规则组“" + rule.Name + "”包含重复的子规则引用，已去重。");
+                            warnings?.Add("规则组“" + RuleLabel(rule) + "”包含重复的子规则引用，已去重。");
                             continue;
                         }
                         mapped.Add(newChild);
@@ -201,7 +210,7 @@ namespace ClassSeating.WinUI.Helpers
                 if (rule.ChildRuleIds == null || rule.ChildRuleIds.Count == 0)
                 {
                     rule.IsEnabled = false;
-                    warnings?.Add("规则组“" + rule.Name + "”导入后没有有效子规则，已停用，请重新选择。");
+                    warnings?.Add("规则组“" + RuleLabel(rule) + "”导入后没有有效子规则，已停用，请重新选择。");
                 }
             }
 
@@ -215,7 +224,7 @@ namespace ClassSeating.WinUI.Helpers
                 {
                     if (string.IsNullOrEmpty(rule.FolderId)) continue;
                     if (folders.Contains(rule.FolderId)) continue;
-                    warnings?.Add("规则“" + rule.Name + "”所属规则架在目标班级不存在，已移出规则架。");
+                    warnings?.Add("规则“" + RuleLabel(rule) + "”所属规则架在目标班级不存在，已移出规则架。");
                     rule.FolderId = "";
                 }
             }
@@ -231,7 +240,7 @@ namespace ClassSeating.WinUI.Helpers
             {
                 if (rule.Usage != RuleUsage.SubRuleOnly || referencedChildren.Contains(rule.Id)) continue;
                 rule.Usage = RuleUsage.Standalone;
-                warnings?.Add("规则“" + rule.Name + "”的父规则未包含在复制内容中，已改为独立规则。");
+                warnings?.Add("规则“" + RuleLabel(rule) + "”的父规则未包含在复制内容中，已改为独立规则。");
             }
 
             foreach (SeatingRule rule in result)
@@ -260,7 +269,7 @@ namespace ClassSeating.WinUI.Helpers
                 }
                 rule.StudentIds = keptStudents;
                 if (removedStudents > 0 && warnings != null)
-                    warnings.Add("规则“" + rule.Name + "”已移除 " + removedStudents + " 个目标班不存在的学生引用。");
+                    warnings.Add("规则“" + RuleLabel(rule) + "”已移除 " + removedStudents + " 个目标班不存在的学生引用。");
 
                 if (rule.IsComposite || rule.StudentSelector != StudentSelectorType.Individual) continue;
                 RuleTypeInfo info = RuleCatalog.Get(rule.GetEffectiveType());
@@ -269,7 +278,7 @@ namespace ClassSeating.WinUI.Helpers
                 {
                     rule.IsEnabled = false;
                     if (warnings != null)
-                        warnings.Add("规则“" + rule.Name + "”的有效作用对象"
+                        warnings.Add("规则“" + RuleLabel(rule) + "”的有效作用对象"
                             + (needsPair ? "不足两人" : "为空") + "，已停用，请重新选择学生。");
                 }
             }
@@ -313,7 +322,7 @@ namespace ClassSeating.WinUI.Helpers
                                     node.HasInvalidCompositeReferences = true;
                             rule.HasInvalidCompositeReferences = true;
                             rule.ChildRuleIds.RemoveAt(i);
-                            warnings?.Add("规则组“" + rule.Name + "”存在循环引用（“" + child.Name
+                            warnings?.Add("规则组“" + RuleLabel(rule) + "”存在循环引用（“" + RuleLabel(child)
                                 + "”），已断开该引用；相关规则组将按未满足处理。");
                             continue;
                         }
