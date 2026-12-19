@@ -310,6 +310,30 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>
+        /// 按“创建时间新→旧”稳定归一快照顺序：快照列表通常按新→旧存储，但旧文件或被外部
+        /// 改写的列表未必满足该假设。规则引擎内部已按同一口径排序，统计页的“上一快照对比”
+        /// “连续坐前/后排”与趋势图也必须用真正的最近顺序，否则会与规则判定口径互相矛盾。
+        /// 创建时间相同的快照保持原有先后，保证同一列表重复归一结果一致。
+        /// </summary>
+        public static List<SeatingSnapshot> OrderNewestFirst(IList<SeatingSnapshot> snapshots)
+        {
+            List<SeatingSnapshot> result = [];
+            if (snapshots == null) return result;
+            List<SeatingSnapshot> items = [];
+            foreach (SeatingSnapshot snap in snapshots)
+                if (snap != null) items.Add(snap);
+            int[] order = new int[items.Count];
+            for (int i = 0; i < order.Length; i++) order[i] = i;
+            Array.Sort(order, (int a, int b) =>
+            {
+                int cmp = items[b].CreateTime.CompareTo(items[a].CreateTime);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            });
+            foreach (int i in order) result.Add(items[i]);
+            return result;
+        }
+
+        /// <summary>
         /// 构建某个锚点快照之前（更旧）的历史列表：排除锚点自身与更新快照，
         /// 以锚点布局为基准跳过最近连续相同布局的快照，保留输入列表的新→旧顺序。
         /// </summary>

@@ -378,7 +378,8 @@ internal static class Program
             Test("配置损坏备份失败与关闭动作枚举校验", SettingsCorruptBackupAndCloseActionValidation),
             Test("数据目录目标占用检测与孤儿临时文件前缀清理", DataDirectoryTargetAndTabTempCleanup),
             Test("导入超长字段提示与重复学号空行边界", ImportLongFieldsAndDuplicateNumberBoundaries),
-            Test("规则保存无变化判定含规则架归属", RuleSaveUnchangedGuardMatchesEditorSemantics)
+            Test("规则保存无变化判定含规则架归属", RuleSaveUnchangedGuardMatchesEditorSemantics),
+            Test("历史快照标注口径与快照顺序归一", SnapshotHistoryUsageAndOrderingProbe)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -14409,25 +14410,27 @@ internal static class Program
         {
             Message = "学生数量(6)>可用座位(4) <提示>",
             UsedHistory = true,
+            HasHistorySnapshots = true,
             HardConstraintsSatisfied = 0,
             HardConstraintsTotal = 0,
             SoftConstraintsSatisfied = 0,
             SoftConstraintsTotal = 0,
             SkipStats = new Dictionary<string, int> { ["身高"] = 1 }
         };
-        Assert(SeatingReportHtml.HistoryUsageText(true) == "已参考历史快照"
-            && SeatingReportHtml.HistoryUsageText(false) == "未使用（无可用历史快照）",
+        Assert(SeatingReportHtml.HistoryUsageText(true, true) == "已参考历史快照"
+            && SeatingReportHtml.HistoryUsageText(false, false) == "未使用（无可用历史快照）"
+            && SeatingReportHtml.HistoryUsageText(true, false) == "未使用（没有启用历史对比类规则）",
             "历史快照使用状态文案口径不一致");
         string reportHtml = SeatingReportHtml.BuildHtml(result, cls, null);
         string reportPlain = SeatingReportHtml.BuildPlainText(result, cls, null);
         string encodedMessage = "学生数量(6)&gt;可用座位(4) &lt;提示&gt;";
         Assert(reportHtml.Contains(encodedMessage)
-            && reportHtml.Contains("历史对比：" + SeatingReportHtml.HistoryUsageText(true))
+            && reportHtml.Contains("历史对比：" + SeatingReportHtml.HistoryUsageText(true, true))
             && reportHtml.Contains(SeatingReportHtml.SkipStatsHint)
             && reportHtml.Contains("身高：跳过 1 名学生"),
             "HTML 报告应包含结果消息、历史使用状态与统一的字段缺失说明");
         Assert(reportPlain.Contains(result.Message)
-            && reportPlain.Contains("历史对比：" + SeatingReportHtml.HistoryUsageText(true))
+            && reportPlain.Contains("历史对比：" + SeatingReportHtml.HistoryUsageText(true, true))
             && reportPlain.Contains(SeatingReportHtml.SkipStatsHint),
             "纯文本报告与 HTML/对话框的字段缺失或历史口径不一致");
         Assert(reportHtml.Contains("<h1>排座报告 · 未命名班级</h1>"),
@@ -19248,6 +19251,153 @@ internal static class Program
                 && Math.Abs(a.WorstDeviation - b.WorstDeviation) <= 1e-9,
                 context + " 第" + level + "层增量结果与全量结果不一致");
         }
+    }
+
+    /// <summary>
+    /// 第38轮：历史标注要同时满足“有可用快照”和“启用了读取快照的规则”，
+    /// 统计页的快照顺序也必须与规则引擎一致地按创建时间归一。
+    /// </summary>
+    private static void SnapshotHistoryUsageAndOrderingProbe()
+    {
+        // 1) 类型层面：历史对比分类的每个动作都必须识别为需要历史快照（含旧版连续前排/后排）。
+        Assert(RuleCatalog.UsesHistorySnapshots(RuleType.SameSeatAsPrev)
+            && RuleCatalog.UsesHistorySnapshots(RuleType.NotSameDeskmateAsPrev)
+            && RuleCatalog.UsesHistorySnapshots(RuleType.DeskmateRepeatLimit)
+            && RuleCatalog.UsesHistorySnapshots(RuleType.FrontBackBalance)
+            && RuleCatalog.UsesHistorySnapshots(RuleType.RowCompensation)
+            && RuleCatalog.UsesHistorySnapshots(RuleType.NotConsecutiveInSeatRange)
+            && RuleCatalog.UsesHistorySnapshots(RuleType.NotBackRowConsecutive)
+            && RuleCatalog.UsesHistorySnapshots(RuleType.NotFrontRowConsecutive),
+            "历史对比类规则未全部识别为需要历史快照");
+        Assert(!RuleCatalog.UsesHistorySnapshots(RuleType.MustBeFrontRow)
+            && !RuleCatalog.UsesHistorySnapshots(RuleType.DeskmatePair)
+            && !RuleCatalog.UsesHistorySnapshots(RuleType.CompositeAnd)
+            && !RuleCatalog.UsesHistorySnapshots(RuleType.CompositeNot),
+            "非历史规则或组合容器被误判为需要历史快照");
+        foreach (RuleTypeInfo info in RuleCatalog.All)
+        {
+            if (info == null || info.Category != RuleCatalog.CatHistory) continue;
+            Assert(RuleCatalog.UsesHistorySnapshots(info.Type),
+                "历史对比分类动作未识别为需要历史快照：" + (info.Name ?? info.Type.ToString()));
+        }
+
+        // 2) 规则集合层面：停用、类型未知、仅作为子规则出现等情况都要如实反映。
+        Assert(!RuleCatalog.AnyRuleUsesHistory(null)
+            && !RuleCatalog.AnyRuleUsesHistory([]),
+            "空规则集合不应判定为参考历史快照");
+        var plain = new SeatingRule(RuleType.MustBeFrontRow, "前排");
+        var historyRule = new SeatingRule(RuleType.SameRowAsPrev, "与上次同排");
+        Assert(!RuleCatalog.AnyRuleUsesHistory([plain]), "普通规则被判定为参考历史快照");
+        Assert(RuleCatalog.AnyRuleUsesHistory([plain, historyRule]),
+            "启用的历史规则未判定为参考历史快照");
+        historyRule.IsEnabled = false;
+        Assert(!RuleCatalog.AnyRuleUsesHistory([plain, historyRule]),
+            "停用的历史规则仍判定为参考历史快照");
+        historyRule.IsEnabled = true;
+        historyRule.TypeUnknown = true;
+        Assert(!RuleCatalog.AnyRuleUsesHistory([historyRule]),
+            "类型无法识别的规则仍判定为参考历史快照");
+        historyRule.TypeUnknown = false;
+
+        // 组合规则自身不读快照，只有启用的子规则读取时才算“参考历史”；子规则可再嵌套组合。
+        var childGroup = new SeatingRule(RuleType.CompositeOr, "子组合")
+        {
+            IsComposite = true,
+            CompositeOp = CompositeOperator.Or,
+            ChildRuleIds = [historyRule.Id]
+        };
+        var rootGroup = new SeatingRule(RuleType.CompositeAnd, "根组合")
+        {
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [plain.Id, childGroup.Id]
+        };
+        List<SeatingRule> nested = [plain, historyRule, childGroup, rootGroup];
+        Assert(RuleCatalog.AnyRuleUsesHistory(nested), "嵌套组合里启用的历史子规则未计入");
+        historyRule.IsEnabled = false;
+        Assert(!RuleCatalog.AnyRuleUsesHistory(nested), "嵌套组合里停用的历史子规则仍计入");
+        historyRule.IsEnabled = true;
+        // 仅作子规则挂接的历史规则：上级组合引用损坏时既不能单独计入，也谈不上通过组合生效。
+        var subHistory = new SeatingRule(RuleType.NotSameSeatAsPrev, "历史子规则");
+        var subGroup = new SeatingRule(RuleType.CompositeAnd, "子规则组合")
+        {
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [subHistory.Id]
+        };
+        Assert(RuleCatalog.AnyRuleUsesHistory([plain, subHistory, subGroup]),
+            "组合挂接的历史子规则未计入");
+        subGroup.HasInvalidCompositeReferences = true;
+        Assert(!RuleCatalog.AnyRuleUsesHistory([plain, subHistory, subGroup]),
+            "子规则引用损坏的组合仍计入历史判定");
+        subGroup.HasInvalidCompositeReferences = false;
+        subGroup.IsEnabled = false;
+        Assert(!RuleCatalog.AnyRuleUsesHistory([plain, subHistory, subGroup]),
+            "停用的组合仍计入其历史子规则");
+        subGroup.IsEnabled = true;
+        var onlyGroup = new SeatingRule(RuleType.CompositeAnd, "仅组合")
+        {
+            IsComposite = true,
+            CompositeOp = CompositeOperator.And,
+            ChildRuleIds = [plain.Id]
+        };
+        Assert(!RuleCatalog.AnyRuleUsesHistory([plain, onlyGroup]),
+            "只挂普通子规则的组合被误判为参考历史");
+        // 互相引用的组合必须终止，不能因为规则链成环而卡死。
+        var loopA = new SeatingRule(RuleType.CompositeAnd, "环A")
+        {
+            IsComposite = true,
+            ChildRuleIds = []
+        };
+        var loopB = new SeatingRule(RuleType.CompositeAnd, "环B")
+        {
+            IsComposite = true,
+            ChildRuleIds = []
+        };
+        loopA.ChildRuleIds.Add(loopB.Id);
+        loopB.ChildRuleIds.Add(loopA.Id);
+        Assert(!RuleCatalog.AnyRuleUsesHistory([loopA, loopB]), "环形组合链未正确终止");
+        var selfGroup = new SeatingRule(RuleType.CompositeNot, "自环")
+        {
+            IsComposite = true,
+            ChildRuleIds = []
+        };
+        selfGroup.ChildRuleIds.Add(selfGroup.Id);
+        selfGroup.ChildRuleIds.Add("");
+        Assert(!RuleCatalog.AnyRuleUsesHistory([selfGroup]), "自引用组合未正确终止");
+
+        // 3) 报告文案：三种情况各自准确。
+        Assert(SeatingReportHtml.HistoryUsageText(true, true) == "已参考历史快照"
+            && SeatingReportHtml.HistoryUsageText(false, false) == "未使用（无可用历史快照）"
+            && SeatingReportHtml.HistoryUsageText(true, false) == "未使用（没有启用历史对比类规则）"
+            && SeatingReportHtml.HistoryUsageText(false, true) == "已参考历史快照",
+            "历史快照标注未区分“无快照”与“有快照但未启用历史规则”");
+
+        // 4) 快照顺序归一：创建时间新→旧，时间相同保持原有先后，空记录剔除。
+        var newest = new SeatingSnapshot { Name = "最新", CreateTime = new DateTime(2026, 12, 19, 10, 0, 0) };
+        var midLate = new SeatingSnapshot { Name = "较新", CreateTime = new DateTime(2026, 12, 18, 10, 0, 0) };
+        var middle = new SeatingSnapshot { Name = "中间", CreateTime = new DateTime(2026, 12, 18, 9, 0, 0) };
+        var oldest = new SeatingSnapshot { Name = "最旧", CreateTime = new DateTime(2026, 12, 17, 10, 0, 0) };
+        var oldestTwin = new SeatingSnapshot { Name = "同刻最旧", CreateTime = new DateTime(2026, 12, 17, 10, 0, 0) };
+        Assert(SeatingSnapshotQuery.OrderNewestFirst(null).Count == 0
+            && SeatingSnapshotQuery.OrderNewestFirst([]).Count == 0,
+            "空快照列表的顺序归一结果不正确");
+        List<SeatingSnapshot> ordered = SeatingSnapshotQuery.OrderNewestFirst(
+            [oldest, null, newest, midLate, middle, oldestTwin]);
+        Assert(ordered.Count == 5 && ReferenceEquals(ordered[0], newest)
+            && ReferenceEquals(ordered[1], midLate) && ReferenceEquals(ordered[2], middle)
+            && ReferenceEquals(ordered[3], oldest) && ReferenceEquals(ordered[4], oldestTwin),
+            "乱序快照列表未按创建时间稳定归一");
+        List<SeatingSnapshot> already = SeatingSnapshotQuery.OrderNewestFirst(
+            [newest, midLate, middle, oldest, oldestTwin]);
+        Assert(already.Count == 5 && ReferenceEquals(already[0], newest)
+            && ReferenceEquals(already[1], midLate) && ReferenceEquals(already[2], middle)
+            && ReferenceEquals(already[3], oldest) && ReferenceEquals(already[4], oldestTwin),
+            "已按新→旧存储的快照列表归一后顺序被改动");
+        // 归一只改顺序，内容与“上一快照对比”依赖的首位必须是最晚创建的那一份。
+        Assert(ReferenceEquals(ordered[0], SeatingSnapshotQuery
+                .OrderNewestFirst([middle, newest, oldest])[0]),
+            "不同入参顺序下最近快照判定不一致");
     }
 
     private static void SetSolverArray(SeatingSolver solver, string fieldName, Array value)

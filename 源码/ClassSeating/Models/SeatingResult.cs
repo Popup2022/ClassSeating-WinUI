@@ -128,9 +128,16 @@ namespace ClassSeating.Models
         public long ElapsedMilliseconds { get; set; }
 
         /// <summary>
-        /// 是否利用了历史快照（存在可比较历史时为 true）
+        /// 本次排座是否真的参考了历史快照：既有可用历史快照，又启用了会读取快照的规则
+        /// （历史对比类或“连续次数”类）。仅用于报告标注，不参与评分。
         /// </summary>
         public bool UsedHistory { get; set; }
+
+        /// <summary>
+        /// 本次排座是否有可用的历史快照（与是否启用历史对比规则无关），用于区分
+        /// “没有快照可参考”和“有快照但规则没用”。
+        /// </summary>
+        public bool HasHistorySnapshots { get; set; }
 
         /// <summary>
         /// 无解/未收敛时的通俗诊断说明

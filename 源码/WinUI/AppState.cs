@@ -1634,7 +1634,10 @@ namespace ClassSeating.WinUI
             }
 
             SetDirty(true);
-            result.UsedHistory = historySnapshots != null && historySnapshots.Count > 0;
+            // “已参考历史快照”必须同时满足：有可用历史快照，且本次求解启用了会读取快照的规则；
+            // 只有快照、规则里却没有历史对比类判定时，报告不能写成“已参考”。
+            result.HasHistorySnapshots = historySnapshots != null && historySnapshots.Count > 0;
+            result.UsedHistory = result.HasHistorySnapshots && RuleCatalog.AnyRuleUsesHistory(rules);
             ApplySolverMetricsFallback(result, Volatile.Read(ref latestProgress));
             LastArrangeResult = result;
             RecordArrangeResult(result);
@@ -1849,8 +1852,8 @@ namespace ClassSeating.WinUI
             string dropNote = "";
             if (dropped > 0)
                 dropNote = totalFailure
-                    ? "；快照内容已无法还原（座位越界或学生已删除）"
-                    : "；有 " + dropped + " 个座位无法还原（座位越界或学生已删除）";
+                    ? "；快照内容已无法还原（座位越界、座位已停用或学生已删除）"
+                    : "；有 " + dropped + " 个座位无法还原（座位越界、座位已停用或学生已删除）";
             RaiseStatus("已恢复快照：" + snap.Name + layoutNote + dropNote);
             // 布局参数被重建/同桌分组变化时，教室布局页的编辑框也必须同步刷新，
             // 只发 SeatingChanged 会让页面保留旧的行列/方向值，再次“应用布局”会把布局改回去。
@@ -1890,6 +1893,13 @@ namespace ClassSeating.WinUI
             foreach (StudentSeatPair pair in snap.Assignments)
             {
                 if (pair == null) continue;
+                // 学生 Id 缺失的记录无法归属到名单中的任何人：按“无法还原”计入，
+                // 不能拿去查字典（空键会直接抛异常，导致整个恢复操作中断）。
+                if (string.IsNullOrEmpty(pair.StudentId))
+                {
+                    dropped++;
+                    continue;
+                }
                 if (pair.Row < 0 || pair.Row >= room.Rows || pair.Column < 0 || pair.Column >= room.Columns)
                 {
                     dropped++;

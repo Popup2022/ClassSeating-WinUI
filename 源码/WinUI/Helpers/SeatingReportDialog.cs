@@ -38,7 +38,8 @@ namespace ClassSeating.WinUI.Helpers
 
             panel.Children.Add(MakeText(result.GetSummary(), 13, true));
             panel.Children.Add(MakeText((result.Message ?? "") + " · "
-                + SeatingReportHtml.HistoryUsageText(result.UsedHistory)
+                + SeatingReportHtml.HistoryUsageText(result.HasHistorySnapshots,
+                    result.UsedHistory)
                 + " · 迭代 " + result.Iterations + " 次", 12, false));
             panel.Children.Add(MakeSectionTitle("求解指标与目标分层"));
             panel.Children.Add(MakeText(GetSearchSettingsText(result), 12, false));

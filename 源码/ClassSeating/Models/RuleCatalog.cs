@@ -692,6 +692,87 @@ namespace ClassSeating.Models
             return info != null && info.Graded;
         }
 
+        private static HashSet<RuleType> _historyTypes;
+
+        /// <summary>
+        /// 该规则类型评定时是否需要读取历史快照（“历史对比”分类全部动作，以及旧版
+        /// “连续坐前/后排”两个已迁移类型）。不能用 ByCategory 取分类：它会剔除反向等价
+        /// 与已折叠的历史特例，那些动作同样要读快照。仅用于报告标注与诊断，不参与评分判定。
+        /// </summary>
+        public static bool UsesHistorySnapshots(RuleType type)
+        {
+            if (_historyTypes == null)
+            {
+                HashSet<RuleType> set = [];
+                foreach (RuleTypeInfo info in All)
+                {
+                    if (info != null && info.Category == CatHistory) set.Add(info.Type);
+                }
+                // 这两个旧类型不在规则目录里（加载时迁移为“座位范围连续次数上限”），
+                // 但历史对象仍可能被直接构造，按同样口径计入“需要历史快照”。
+                set.Add(RuleType.NotBackRowConsecutive);
+                set.Add(RuleType.NotFrontRowConsecutive);
+                _historyTypes = set;
+            }
+            return _historyTypes.Contains(type);
+        }
+
+        /// <summary>
+        /// 启用的规则里是否存在会读取历史快照的规则：与引擎“独立生效的顶层规则 + 组合规则里
+        /// 启用的子规则”口径一致（停用规则、类型无法识别、仅作子规则挂接或引用损坏的组合不参与）。
+        /// 仅用于“本次排座是否真的参考了历史快照”的报告标注，不改变任何评分口径。
+        /// </summary>
+        public static bool AnyRuleUsesHistory(List<SeatingRule> rules)
+        {
+            if (rules == null || rules.Count == 0) return false;
+            Dictionary<string, SeatingRule> byId = [];
+            foreach (SeatingRule rule in rules)
+            {
+                if (rule == null || string.IsNullOrEmpty(rule.Id)) continue;
+                if (!byId.ContainsKey(rule.Id)) byId[rule.Id] = rule;
+            }
+
+            HashSet<string> childIds = [];
+            foreach (SeatingRule rule in rules)
+            {
+                if (rule == null || !(rule.IsComposite || RuleTree.IsCompositeType(rule.RuleType))) continue;
+                foreach (string childId in RuleTree.CollectDescendantIds(rules, rule))
+                    if (!string.IsNullOrEmpty(childId)) childIds.Add(childId);
+            }
+
+            HashSet<string> visited = [];
+            foreach (SeatingRule rule in rules)
+            {
+                if (rule == null || !rule.IsEnabled) continue;
+                // 没有 Id 的规则无法被组合引用，按独立规则处理（与引擎一致）。
+                if (!string.IsNullOrEmpty(rule.Id))
+                {
+                    if (childIds.Contains(rule.Id)) continue;
+                    if (rule.Usage == RuleUsage.SubRuleOnly) continue;
+                }
+                if (RuleReferencesHistory(rule, byId, visited)) return true;
+            }
+            return false;
+        }
+
+        private static bool RuleReferencesHistory(SeatingRule rule, Dictionary<string, SeatingRule> byId,
+            HashSet<string> visited)
+        {
+            if (rule == null || !rule.IsEnabled || rule.TypeUnknown) return false;
+            if (UsesHistorySnapshots(rule.GetEffectiveType())) return true;
+            if (!RuleTree.IsCompositeRule(rule) || rule.HasInvalidCompositeReferences
+                || rule.ChildRuleIds == null) return false;
+            // 规则链可能互相引用，用 Id 记录已展开的组合规则，避免环路让递归不收敛。
+            if (!string.IsNullOrEmpty(rule.Id) && !visited.Add(rule.Id)) return false;
+            foreach (string childId in rule.ChildRuleIds)
+            {
+                if (string.IsNullOrEmpty(childId) || !byId.TryGetValue(childId, out SeatingRule child))
+                    continue;
+                if (RuleReferencesHistory(child, byId, visited)) return true;
+            }
+            return false;
+        }
+
         public static List<RuleTypeInfo> All
         {
             get

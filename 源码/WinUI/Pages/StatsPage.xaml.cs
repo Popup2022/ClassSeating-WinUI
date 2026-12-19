@@ -236,7 +236,10 @@ namespace ClassSeating.WinUI.Pages
             LblEmpty.Text = occupancy.Empty + " / " + occupancy.Capacity;
 
             // ---------- 规则评价 ----------
-            List<SeatingSnapshot> history = _state.GetHistorySnapshotsForCurrentState();
+            // 统计页按创建时间把历史列表归一成“新→旧”：与规则引擎内部排序一致，
+            // 也保证“与上一快照对比”“连续坐前/后排”取到的是真正最近的那一份。
+            List<SeatingSnapshot> history = SeatingSnapshotQuery.OrderNewestFirst(
+                _state.GetHistorySnapshotsForCurrentState());
             RuleEngine engine = new(room, students, _state.Class.Rules);
             engine.SetHistorySnapshots(history);
             // 统计页只读当前名单/规则：复用选择器匹配结果，避免规则评价与规则明细展示各扫描一次全班。
@@ -675,15 +678,15 @@ namespace ClassSeating.WinUI.Pages
         private void BuildCrossSnapshotMetrics()
         {
             _metricSnapshots.Clear();
-            if (_state.Class?.Snapshots != null)
+            // 先按创建时间归一成“新→旧”，再倒序得到折线图需要的“旧→新”：
+            // 快照列表通常已按新→旧存储，但旧文件或被外部改写的列表未必如此，
+            // 直接依赖存储顺序会让趋势方向与“变化（最新−最早）”算反。
+            foreach (SeatingSnapshot snap in SeatingSnapshotQuery.OrderNewestFirst(
+                _state.Class?.Snapshots))
             {
-                foreach (SeatingSnapshot snap in _state.Class.Snapshots)
-                {
-                    if (snap == null || !StatsSnapshotMetrics.HasAnyActiveAssignment(snap)) continue;
-                    _metricSnapshots.Add(snap);
-                }
+                if (!StatsSnapshotMetrics.HasAnyActiveAssignment(snap)) continue;
+                _metricSnapshots.Add(snap);
             }
-            // 快照按“新→旧”保存，折线图需要“旧→新”的时间顺序。
             _metricSnapshots.Reverse();
 
             _report.AppendLine();
