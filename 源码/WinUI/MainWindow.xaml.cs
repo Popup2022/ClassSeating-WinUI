@@ -161,6 +161,8 @@ namespace ClassSeating.WinUI
             _state.Settings.Changed += OnSettingsChanged;
 
             RestoreInitialClass(arguments);
+            // 启动/命令行里给了打不开的参数时必须说明，否则用户只会看到“程序正常启动、文件没打开”。
+            AppendStartupInfo(LaunchArgumentHelper.BuildArgumentNotice(ScanSeatArgument(arguments)));
             CleanupStaleTabRecovery();
             AddInitialTab();
             ShowLoadWarningsForCurrent();
@@ -310,8 +312,10 @@ namespace ClassSeating.WinUI
             try
             {
                 Activate();
-                string path = FindSeatArgument(arguments);
+                LaunchArgumentHelper.SeatArgumentScan scan = ScanSeatArgument(arguments);
+                string path = scan.FirstSeatPath;
                 if (!string.IsNullOrEmpty(path)) OpenFile(path);
+                AppendStartupInfo(LaunchArgumentHelper.BuildArgumentNotice(scan));
             }
             catch (Exception ex)
             {
@@ -592,7 +596,8 @@ namespace ClassSeating.WinUI
                 }
                 else
                 {
-                    ShowStartupInfo("指定的班级文件不存在，已尝试恢复上次工作内容。");
+                    // 带上具体路径：多个入口（双击、命令行、拖到快捷方式）都可能给出不同文件，只说“指定的文件”无从核对。
+                    ShowStartupInfo("指定的班级文件不存在，已尝试恢复上次工作内容。\n" + startupFile);
                 }
             }
 
@@ -934,19 +939,27 @@ namespace ClassSeating.WinUI
 
         internal static string FindSeatArgument(string arguments)
         {
+            return ScanSeatArgument(arguments).FirstSeatPath;
+        }
+
+        /// <summary>
+        /// 与 FindSeatArgument 同一优先级的参数扫描：激活参数里已有 .seat 时不再看进程命令行。
+        /// 返回完整分类结果，供启动提示说明“哪些参数被忽略”，避免非 .seat 文件静默无反应。
+        /// </summary>
+        internal static LaunchArgumentHelper.SeatArgumentScan ScanSeatArgument(string arguments)
+        {
+            LaunchArgumentHelper.SeatArgumentScan scan = new();
             // 激活参数优先于进程命令行：单实例转发时命令行属于第一个进程。
             if (!string.IsNullOrEmpty(arguments))
+                scan.Merge(LaunchArgumentHelper.ScanSeatArguments(arguments));
+            if (scan.SeatCount == 0)
             {
-                string fromActivation = LaunchArgumentHelper.FindSeatPath(arguments);
-                if (!string.IsNullOrEmpty(fromActivation)) return fromActivation;
+                List<string> tokens = [];
+                string[] args = Environment.GetCommandLineArgs();
+                for (int i = 1; i < args.Length; i++) tokens.Add(args[i]);
+                scan.Merge(LaunchArgumentHelper.ScanSeatTokens(tokens));
             }
-            string[] args = Environment.GetCommandLineArgs();
-            for (int i = 1; i < args.Length; i++)
-            {
-                string path = LaunchArgumentHelper.NormalizeSeatPathToken(args[i]);
-                if (!string.IsNullOrEmpty(path)) return path;
-            }
-            return null;
+            return scan;
         }
 
         /// <summary>
@@ -2786,7 +2799,9 @@ namespace ClassSeating.WinUI
             {
                 if (!string.IsNullOrEmpty(tab.FilePath) || hasRecovery)
                 {
-                    ShowStartupInfo("标签页加载失败，原文档保持不变：" + tab.DisplayName);
+                    // 文件被外部删除是最常见的成因，直接说“加载失败”会让用户去找文件是否损坏。
+                    ShowStartupInfo(WorkflowText.TabSwitchBlockedMessage(
+                        !hasFile && !string.IsNullOrEmpty(tab.FilePath), tab.DisplayName));
                     return false;
                 }
                 candidate = new ClassGroup

@@ -163,6 +163,46 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>
+        /// 班级库扫描结果中失效条目（收藏或最近打开指向的文件已被删除/改名）的补充说明；
+        /// 没有失效条目时返回空串。条目本身保留在列表底部，否则用户既看不到失效，也没有入口清理。
+        /// </summary>
+        public static string LibraryMissingSuffix(int missingCount)
+        {
+            return missingCount <= 0 ? ""
+                : "；其中 " + missingCount + " 个文件已不存在（仍保留在列表底部，可右键取消收藏，"
+                    + "或在顶部“最近打开”里移除）";
+        }
+
+        /// <summary>“移除所选目录”成功后的提示；未选中目录、按所选文件退化移除时要说明是哪个文件引出的目录。</summary>
+        public static string LibraryFolderRemoved(string folder, string fromFileName)
+        {
+            return string.IsNullOrEmpty(fromFileName)
+                ? "已移除目录：" + folder
+                : "已移除“" + fromFileName + "”所在的扫描目录：" + folder + "（班级文件本身没有删除）";
+        }
+
+        /// <summary>“移除所选目录”命中内置目录或不在列表时的提示。</summary>
+        public static string LibraryFolderNotCustom(string folder, string fromFileName)
+        {
+            return string.IsNullOrEmpty(fromFileName)
+                ? "该目录不在自定义目录中；内置目录不能移除"
+                : "“" + fromFileName + "”所在的目录（" + folder
+                    + "）不是自定义扫描目录，内置目录不能移除";
+        }
+
+        /// <summary>
+        /// 切换标签页失败时的提示：文件被外部删除要说清原因与下一步，其余读取失败保持原有口径。
+        /// </summary>
+        public static string TabSwitchBlockedMessage(bool fileMissing, string displayName)
+        {
+            string name = displayName ?? "";
+            return fileMissing
+                ? "标签页对应的班级文件已不存在，无法打开该标签：" + name
+                    + "。可以关闭这个标签页，或从“打开”重新选择文件。"
+                : "标签页加载失败，原文档保持不变：" + name;
+        }
+
+        /// <summary>
         /// 排座完成对话框在无未满足规则时的说明：没有独立生效规则时不要误报“所有规则均已满足”。
         /// 存在未满足规则时返回空串，由调用方继续输出违规明细。
         /// </summary>

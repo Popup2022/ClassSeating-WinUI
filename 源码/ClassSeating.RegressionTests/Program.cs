@@ -338,6 +338,8 @@ internal static class Program
             Test("用户可见错误提示友好化且隐藏内部异常细节", UserErrorTextHidesInternalDetails),
             Test("班级库搜索统一过滤收藏与最近打开", LibrarySearchFiltersFavoritesAndRecents),
             Test("班级库与最近文件路径归一化去重", LibraryPathsNormalizeAndDeduplicate),
+            Test("班级库失效条目与未读取原因可见", LibraryMissingEntriesAndReadNotesVisible),
+            Test("启动参数忽略项与多余文件有提示", LaunchArgumentIgnoredNotice),
             Test("交互模式与命令状态一致性", InteractionPolicyMatchesCommandStates),
             Test("布局输入空缺回退当前已应用值", LayoutInputFallbackMatchesCurrent),
             Test("区域干部多排列表全角语法一致", GroupLeaderRangeListNormalizesSyntax),
@@ -7939,6 +7941,156 @@ internal static class Program
             "定位/搜索收藏文件时路径未归一化或收藏标记丢失");
     }
 
+    /// <summary>
+    /// 班级库对失效与读不动文件的口径：收藏/最近打开指向的文件被外部删除或改名后仍保留为
+    /// “文件不存在”条目（否则无声消失，也没有取消收藏的入口），被占用或超大时给出未读取原因
+    /// 而不是冒充“快照 0”，收藏切换后的就地重排与扫描共用同一个比较器。
+    /// </summary>
+    private static void LibraryMissingEntriesAndReadNotesVisible()
+    {
+        string dir = Path.Combine(TempRoot, "library-missing-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string live = Path.Combine(dir, "live.seat");
+        ClassFileService.Save(new ClassGroup { Name = "在册班级" }, live);
+        string missingFavorite = Path.Combine(dir, "GONE-FAV.seat");
+        string missingRecent = Path.Combine(dir, "gone-recent.seat");
+        Assert(!File.Exists(missingFavorite) && !File.Exists(missingRecent),
+            "测试前提：失效路径不应在磁盘上存在");
+
+        List<LibraryItem> items = ClassLibraryService.BuildItems(
+            [missingFavorite], [live, missingRecent], [dir], "");
+        LibraryItem goneFavorite = items.Find(i => i.Path == missingFavorite);
+        LibraryItem goneRecent = items.Find(i => i.Path == missingRecent);
+        Assert(goneFavorite != null && !goneFavorite.Exists && goneFavorite.Favorite
+            && goneFavorite.Source == "收藏", "收藏文件被删除后应保留为失效收藏条目");
+        Assert(goneRecent != null && !goneRecent.Exists && goneRecent.ListedAsRecent
+            && goneRecent.Source == "最近打开", "最近打开文件被删除后应保留为失效条目");
+        Assert(items.Find(i => i.Path == live) != null && items.Find(i => i.Path == live).Exists,
+            "有效文件应照常列出");
+        // 排序仍是收藏优先 → 有效优先 → 修改时间，失效条目沉底而不是消失。
+        Assert(items[0].Path == missingFavorite, "收藏优先排序应把失效收藏排在首位");
+        Assert(items.IndexOf(items.Find(i => i.Path == live)) < items.IndexOf(goneRecent),
+            "同为未收藏时失效条目应排在有效文件之后，实际顺序："
+                + string.Join(",", items.Select(i => i.FileName)));
+        Assert(goneFavorite.Subtitle.Contains("文件不存在")
+            && !goneFavorite.Subtitle.Contains("快照 0"),
+            "失效条目副标题应说明文件不存在而不是快照 0：" + goneFavorite.Subtitle);
+        Assert(ClassLibraryService.BuildItems([missingFavorite], null, null, "别的关键词").Count == 0,
+            "搜索词应继续过滤失效条目");
+        List<LibraryItem> focusedMissing = ClassLibraryService.BuildItems([missingFavorite], null, null,
+            Path.GetFileNameWithoutExtension(missingFavorite));
+        Assert(focusedMissing.Count == 1 && !focusedMissing[0].Exists,
+            "按文件名定位失效收藏时应能命中该条目，实际命中：" + focusedMissing.Count);
+
+        List<LibraryItem> afterUnfavorite = ClassLibraryService.BuildItems([], null, [dir], "");
+        Assert(afterUnfavorite.Count == 1 && afterUnfavorite[0].Path == live,
+            "取消收藏后失效条目不应继续占据列表，实际：" + afterUnfavorite.Count);
+
+        List<LibraryItem> page = ClassLibraryService.BuildItems(null, [live, missingFavorite], null, "");
+        Assert(page.Count == 2 && page[0].Path == live && !page[0].Favorite,
+            "测试前提：未收藏时按存在性与时间排序");
+        page.Find(i => i.Path == missingFavorite).Favorite = true;
+        ClassLibraryService.SortItems(page);
+        Assert(page[0].Path == missingFavorite && !page[0].Exists,
+            "收藏切换后就地重排应使用与扫描一致的“收藏优先”口径");
+
+        string lockedFile = Path.Combine(dir, "locked.seat");
+        ClassFileService.Save(new ClassGroup { Name = "被占用班级" }, lockedFile);
+        using (FileStream hold = new FileStream(lockedFile, FileMode.Open, FileAccess.ReadWrite,
+            FileShare.None))
+        {
+            LibraryItem blocked = ClassLibraryService.ReadInfo(lockedFile, false);
+            Assert(blocked.Exists && !string.IsNullOrEmpty(blocked.ReadNote),
+                "被占用的班级文件应给出未读取原因");
+            Assert(blocked.Subtitle.Contains("被占用") && !blocked.Subtitle.Contains("快照 0"),
+                "副标题应说明未读取内容而不是冒充快照 0：" + blocked.Subtitle);
+            List<LibraryItem> scanned = ClassLibraryService.ScanFolder(dir, null, "", "测试");
+            LibraryItem blockedRow = scanned.Find(i => i.Path == lockedFile);
+            Assert(blockedRow != null && !string.IsNullOrEmpty(blockedRow.ReadNote),
+                "目录扫描同样应带出未读取原因");
+        }
+        LibraryItem readable = ClassLibraryService.ReadInfo(live, false);
+        Assert(readable.Exists && string.IsNullOrEmpty(readable.ReadNote)
+            && readable.Subtitle.Contains("快照 0"),
+            "正常文件的副标题口径不应改变：" + readable.Subtitle);
+    }
+
+    /// <summary>
+    /// 启动/命令行参数不能静默丢弃：非 .seat 文件与多余的 .seat 都要给出提示，
+    /// 而开关、目录、无扩展名参数不应被误报成打不开的文件（与拖放入口同一口径）。
+    /// </summary>
+    private static void LaunchArgumentIgnoredNotice()
+    {
+        LaunchArgumentHelper.SeatArgumentScan none = LaunchArgumentHelper.ScanSeatArguments("");
+        Assert(none.FirstSeatPath == null && none.SeatCount == 0 && none.Ignored.Count == 0
+            && LaunchArgumentHelper.BuildArgumentNotice(none) == null,
+            "空参数不应产生任何提示");
+        Assert(LaunchArgumentHelper.BuildArgumentNotice(null) == null,
+            "扫描结果为空时不应抛异常");
+
+        LaunchArgumentHelper.SeatArgumentScan text = LaunchArgumentHelper.ScanSeatArguments("notes.txt");
+        Assert(text.FirstSeatPath == null && text.Ignored.Count == 1 && text.Ignored[0] == "notes.txt",
+            "非 .seat 文件应记为忽略项：" + string.Join("|", text.Ignored));
+        string textNotice = LaunchArgumentHelper.BuildArgumentNotice(text);
+        Assert(textNotice != null && textNotice.Contains("只支持 .seat") && textNotice.Contains("notes.txt"),
+            "忽略提示应说明只支持 .seat 并带上参数：" + textNotice);
+
+        LaunchArgumentHelper.SeatArgumentScan switches = LaunchArgumentHelper
+            .ScanSeatTokens(["--benchmark", "/p", "-x", "C:\\dir", "readme"]);
+        Assert(switches.SeatCount == 0 && switches.Ignored.Count == 0
+            && LaunchArgumentHelper.BuildArgumentNotice(switches) == null,
+            "开关、目录与无扩展名参数不应报成打不开的文件：" + string.Join("|", switches.Ignored));
+
+        LaunchArgumentHelper.SeatArgumentScan mixed = LaunchArgumentHelper
+            .ScanSeatArguments("\"D:\\班 级\\a.seat\" report.csv");
+        Assert(mixed.SeatCount == 1 && mixed.FirstSeatPath != null
+            && mixed.FirstSeatPath.EndsWith("a.seat", StringComparison.OrdinalIgnoreCase)
+            && mixed.Ignored.Count == 1 && mixed.Ignored[0] == "report.csv",
+            "带空格的 .seat 路径不应被拆碎，且应单独报告非 .seat 参数："
+                + mixed.FirstSeatPath + " / " + string.Join("|", mixed.Ignored));
+
+        LaunchArgumentHelper.SeatArgumentScan spaced = LaunchArgumentHelper
+            .ScanSeatArguments("D:\\x\\my notes.txt");
+        Assert(spaced.Ignored.Count == 1 && spaced.Ignored[0] == "D:\\x\\my notes.txt",
+            "未加引号的带空格单个路径应整段回显：" + string.Join("|", spaced.Ignored));
+
+        // 尾部才是 .seat 的多参数串不能整段当成一个文件名，否则打开的是一个不存在的怪路径。
+        LaunchArgumentHelper.SeatArgumentScan tail = LaunchArgumentHelper
+            .ScanSeatArguments("b.txt C:\\y\\z.seat");
+        Assert(tail.SeatCount == 1 && tail.FirstSeatPath == "C:\\y\\z.seat"
+            && tail.Ignored.Count == 1 && tail.Ignored[0] == "b.txt",
+            "混合参数应按空白拆词识别 .seat：" + tail.FirstSeatPath);
+        Assert(LaunchArgumentHelper.FindSeatPath("b.txt C:\\y\\z.seat") == "C:\\y\\z.seat",
+            "扫描口径与第一个 .seat 提取口径应一致");
+
+        LaunchArgumentHelper.SeatArgumentScan quotedPair = LaunchArgumentHelper
+            .ScanSeatArguments("\"D:\\x\\a b.seat\" \"D:\\y\\c.seat\"");
+        Assert(quotedPair.SeatCount == 2 && quotedPair.FirstSeatPath == "D:\\x\\a b.seat"
+            && quotedPair.Ignored.Count == 0,
+            "两个带引号的 .seat 参数应分别识别：" + quotedPair.FirstSeatPath);
+
+        LaunchArgumentHelper.SeatArgumentScan many = LaunchArgumentHelper
+            .ScanSeatTokens(["C:\\a.seat", "C:\\b.seat", "C:\\c.seat"]);
+        Assert(many.SeatCount == 3 && many.FirstSeatPath == "C:\\a.seat",
+            "多个 .seat 参数应统计数量并保留第一个");
+        string manyNotice = LaunchArgumentHelper.BuildArgumentNotice(many);
+        Assert(manyNotice != null && manyNotice.Contains("只会打开第一个")
+            && manyNotice.Contains("C:\\a.seat"), "多余 .seat 参数应说明只打开第一个：" + manyNotice);
+
+        LaunchArgumentHelper.SeatArgumentScan broken = LaunchArgumentHelper
+            .ScanSeatArguments("C:\\bad\0path.seat");
+        Assert(broken.FirstSeatPath == null && broken.Ignored.Count == 1,
+            "含非法字符的 .seat 写法也要报出来，不能静默无反应");
+
+        LaunchArgumentHelper.SeatArgumentScan merged = LaunchArgumentHelper
+            .ScanSeatArguments("C:\\x\\a.seat");
+        merged.Merge(LaunchArgumentHelper.ScanSeatArguments("b.txt C:\\y\\z.seat"));
+        Assert(merged.FirstSeatPath == "C:\\x\\a.seat" && merged.SeatCount == 2
+            && merged.Ignored.Count == 1, "合并两个参数来源时应保持先出现者优先");
+        merged.Merge(LaunchArgumentHelper.ScanSeatArguments("b.txt"));
+        Assert(merged.Ignored.Count == 1, "重复的忽略项应去重：" + string.Join("|", merged.Ignored));
+    }
+
     private static void InteractionPolicyMatchesCommandStates()
     {
         // 文档编辑：需要班级、非排座中、非演示模式。
@@ -14300,6 +14452,25 @@ internal static class Program
             && WorkflowText.LibraryEmptyHint(true).Contains("筛选")
             && WorkflowText.LibraryEmptyHint(true).Contains("刷新"),
             "班级库空状态文案口径错误");
+
+        // 班级库失效条目与“移除所选目录”提示：按文件退化时必须说清对象，不能让用户以为删了文件。
+        Assert(WorkflowText.LibraryMissingSuffix(0) == ""
+            && WorkflowText.LibraryMissingSuffix(2).Contains("2 个文件已不存在")
+            && WorkflowText.LibraryMissingSuffix(2).Contains("取消收藏")
+            && WorkflowText.LibraryMissingSuffix(2).Contains("最近打开"),
+            "班级库失效条目提示缺失或没有给出清理入口");
+        Assert(WorkflowText.LibraryFolderRemoved("D:\\x", null) == "已移除目录：D:\\x"
+            && WorkflowText.LibraryFolderRemoved("D:\\x", "a.seat").Contains("“a.seat”所在的扫描目录")
+            && WorkflowText.LibraryFolderRemoved("D:\\x", "a.seat").Contains("没有删除"),
+            "移除扫描目录提示未区分选中目录与按所选文件退化");
+        Assert(WorkflowText.LibraryFolderNotCustom("D:\\x", "") == "该目录不在自定义目录中；内置目录不能移除"
+            && WorkflowText.LibraryFolderNotCustom("D:\\x", "a.seat").Contains("不是自定义扫描目录")
+            && WorkflowText.LibraryFolderNotCustom("D:\\x", "a.seat").Contains("D:\\x"),
+            "内置目录不可移除的提示未按来源区分");
+        Assert(WorkflowText.TabSwitchBlockedMessage(true, "未命名 1").Contains("已不存在")
+            && WorkflowText.TabSwitchBlockedMessage(true, "未命名 1").Contains("关闭这个标签页")
+            && WorkflowText.TabSwitchBlockedMessage(false, "甲") == "标签页加载失败，原文档保持不变：甲",
+            "标签页切换失败提示未按文件缺失区分成因");
 
         // 排座完成说明：有未满足规则时不输出总结；无独立规则时不得误报“所有规则均已满足”。
         Assert(WorkflowText.ArrangeCompletionMessage(1, 0, 0) == "",

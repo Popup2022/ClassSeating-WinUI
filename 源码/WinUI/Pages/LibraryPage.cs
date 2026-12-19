@@ -437,6 +437,9 @@ namespace ClassSeating.WinUI.Pages
                 }
                 _items = items;
                 string countPrefix = string.IsNullOrWhiteSpace(search) ? "共 " : "匹配 ";
+                int missingCount = 0;
+                foreach (LibraryItem item in _items)
+                    if (!item.Exists) missingCount++;
                 string warningText = scanWarnings.Count == 0 ? ""
                     : "；另有 " + scanWarnings.Count + " 个目录未能扫描：" + scanWarnings[0]
                         + (scanWarnings.Count > 1 ? " 等" : "");
@@ -445,6 +448,7 @@ namespace ClassSeating.WinUI.Pages
                         + (scanNotices.Count > 1 ? " 等" : "");
                 _lblHint.Text = countPrefix + _items.Count + " 个文件 · 已扫描 " + folders.Count
                     + " 个目录（单层 *.seat）；收藏、最近打开、当前文件/自动保存/自动备份目录均已纳入。"
+                    + WorkflowText.LibraryMissingSuffix(missingCount)
                     + warningText + noticeText;
                 List<string> hintDetails = [];
                 hintDetails.AddRange(scanWarnings);
@@ -664,7 +668,14 @@ namespace ClassSeating.WinUI.Pages
             bool hasFolder = _listFolders != null && _listFolders.SelectedItem is string;
             bool hasFile = SelectedItem != null;
             if (_btnOpenFolder != null) _btnOpenFolder.IsEnabled = hasFolder;
-            if (_btnRemoveFolder != null) _btnRemoveFolder.IsEnabled = hasFolder || hasFile;
+            if (_btnRemoveFolder != null)
+            {
+                _btnRemoveFolder.IsEnabled = hasFolder || hasFile;
+                // 按钮在只选中文件行时会退化为“移除该文件所在目录”，提示要说明对象，避免误以为删了文件。
+                ToolTipService.SetToolTip(_btnRemoveFolder, hasFolder
+                    ? "从自定义扫描目录中移除所选目录（不会删除文件）"
+                    : "移除列表中“班级文件”所选一项所在的扫描目录（不会删除文件）");
+            }
         }
 
         private static bool CanRevealItem(LibraryItem item)
@@ -748,6 +759,8 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             item.Favorite = _state.Settings.IsFavorite(item.Path);
+            // 列表按“收藏优先”排序，就地重排后再刷新，否则新收藏仍留在原位置、与排序说明不符。
+            ClassLibraryService.SortItems(_items);
             ApplyFilter(item.Path);
             _state.RaiseStatus(item.Favorite ? "已收藏" : "已取消收藏");
         }
@@ -832,6 +845,7 @@ namespace ClassSeating.WinUI.Pages
         {
             List<string> folders = _state.Settings.GetLibraryFolders();
             string dir = _listFolders.SelectedItem as string;
+            string fromFileName = null;
             if (string.IsNullOrEmpty(dir))
             {
                 // 未选中目录时，退化为“移除所选文件所在的目录”，保持原有操作习惯。
@@ -843,6 +857,7 @@ namespace ClassSeating.WinUI.Pages
                 }
                 try { dir = Path.GetDirectoryName(item.Path); }
                 catch { return; }
+                fromFileName = Path.GetFileName(item.Path);
             }
             dir = PathIdentity.NormalizeDirectoryPath(dir);
             if (string.IsNullOrEmpty(dir)) return;
@@ -850,7 +865,7 @@ namespace ClassSeating.WinUI.Pages
             int removed = folders.RemoveAll(f => PathIdentity.DirectoryEquals(f, dir));
             if (removed == 0)
             {
-                _state.RaiseStatus("该目录不在自定义目录中；内置目录不能移除");
+                _state.RaiseStatus(WorkflowText.LibraryFolderNotCustom(dir, fromFileName));
                 return;
             }
             _state.Settings.SetLibraryFolders(folders);
@@ -862,7 +877,7 @@ namespace ClassSeating.WinUI.Pages
             }
             RefreshFolderList();
             RefreshData();
-            _state.RaiseStatus("已移除目录：" + dir);
+            _state.RaiseStatus(WorkflowText.LibraryFolderRemoved(dir, fromFileName));
         }
 
         private void BtnOpenFolder_Click(object sender, RoutedEventArgs e)
@@ -929,7 +944,13 @@ namespace ClassSeating.WinUI.Pages
         private void ShowFileContextMenu(ListViewItem row, LibraryItem item, Windows.Foundation.Point position)
         {
             MenuFlyout flyout = new();
-            MenuFlyoutItem open = new() { Text = "在新标签页打开", IsEnabled = File.Exists(item.Path) };
+            bool exists = File.Exists(item.Path);
+            MenuFlyoutItem open = new()
+            {
+                // 失效收藏/最近打开也会出现在列表里，菜单项要说明为什么不能打开（与“最近打开”菜单同口径）。
+                Text = exists ? "在新标签页打开" : "在新标签页打开（文件已不存在）",
+                IsEnabled = exists
+            };
             open.Click += (_, _) => { OpenSelected(); };
             flyout.Items.Add(open);
 
@@ -959,11 +980,6 @@ namespace ClassSeating.WinUI.Pages
             flyout.Items.Add(copy);
 
             flyout.ShowAt(row, position);
-        }
-
-        private static string NormalizePath(string path)
-        {
-            return PathIdentity.NormalizePath(path);
         }
     }
 }

@@ -21,6 +21,11 @@ namespace ClassSeating.WinUI.Services
         public DateTime Modified { get; set; }
         public bool Favorite { get; set; }
         public bool Exists { get; set; }
+        /// <summary>
+        /// 文件存在但没能解析出内容时的原因（被占用/无权限/超大）；正常读取时为空。
+        /// 没有这个标记时列表会把这类文件显示成“快照 0”，与真正的空班级无法区分。
+        /// </summary>
+        public string ReadNote { get; set; }
         public string Source { get; set; }
         /// <summary>文件出现在“最近打开”列表中（即使它也来自收藏或扫描目录）。</summary>
         public bool ListedAsRecent { get; set; }
@@ -43,8 +48,10 @@ namespace ClassSeating.WinUI.Services
                 StringBuilder sb = new StringBuilder();
                 if (!string.IsNullOrEmpty(Grade)) sb.Append(Grade + " · ");
                 if (Rows > 0) sb.Append(Rows + " 排 × " + Columns + " 列 · ");
-                else if (!Exists) sb.Append("文件不存在 · ");
-                sb.Append("快照 " + SnapshotCount + " · ");
+                // 失效、被占用或超大的文件没有可信的快照数，继续显示“快照 0”会被误读成真实内容。
+                if (!Exists) sb.Append("文件不存在 · ");
+                else if (!string.IsNullOrEmpty(ReadNote)) sb.Append(ReadNote + " · ");
+                else sb.Append("快照 " + SnapshotCount + " · ");
                 if (Modified != DateTime.MinValue)
                     sb.Append(Modified.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
                 return sb.ToString();
@@ -70,7 +77,11 @@ namespace ClassSeating.WinUI.Services
             {
                 FileInfo info = new FileInfo(path);
                 item.Modified = info.LastWriteTime;
-                if (info.Length > 64L * 1024 * 1024) return item;
+                if (info.Length > 64L * 1024 * 1024)
+                {
+                    item.ReadNote = "文件超过 64MB，未读取内容";
+                    return item;
+                }
                 string section = "";
                 using (StreamReader reader = new StreamReader(path, Encoding.UTF8, true))
                 {
@@ -105,10 +116,25 @@ namespace ClassSeating.WinUI.Services
                     }
                 }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (DecoderFallbackException) { }
+            catch (IOException) { item.ReadNote = "文件被占用，未读取内容"; }
+            catch (UnauthorizedAccessException) { item.ReadNote = "没有读取权限，未读取内容"; }
+            catch (DecoderFallbackException) { item.ReadNote = "文件编码异常，未读取内容"; }
             return item;
+        }
+
+        /// <summary>
+        /// 班级库列表排序口径：收藏优先 → 有效文件优先 → 修改时间新→旧。
+        /// 页面在收藏切换后就地重排时也复用同一个比较器，避免两处排序规则漂移。
+        /// </summary>
+        public static void SortItems(List<LibraryItem> items)
+        {
+            if (items == null || items.Count < 2) return;
+            items.Sort((LibraryItem a, LibraryItem b) =>
+            {
+                if (a.Favorite != b.Favorite) return a.Favorite ? -1 : 1;
+                if (a.Exists != b.Exists) return a.Exists ? -1 : 1;
+                return b.Modified.CompareTo(a.Modified);
+            });
         }
 
         public static List<LibraryItem> ScanFolder(string folder, List<string> favorites,
@@ -203,7 +229,8 @@ namespace ClassSeating.WinUI.Services
                     continue;
                 }
                 LibraryItem item = ReadInfo(normalized, true, token);
-                if (!item.Exists) continue; // 收藏的文件已被删除则不显示（但不从持久化收藏列表移除）
+                // 收藏的文件被外部删除或改名后仍保留在列表里（排在有效文件之后、副标题标注“文件不存在”），
+                // 否则条目凭空消失，用户既不知道收藏失效了，也没有入口取消这条收藏。
                 if (!Matches(item, search)) continue; // 搜索词对收藏/最近打开同样生效，保证 _items 是完整匹配集
                 item.Source = "收藏";
                 seen[key] = item;
@@ -224,7 +251,7 @@ namespace ClassSeating.WinUI.Services
                     continue;
                 }
                 LibraryItem item = ReadInfo(normalized, false, token);
-                if (!item.Exists) continue; // 最近打开的文件已被删除则不显示
+                // 与收藏同口径：最近打开的文件被外部删除后保留为失效条目，避免条目无声消失。
                 if (!Matches(item, search)) continue; // 搜索词对收藏/最近打开同样生效
                 item.Source = "最近打开";
                 item.ListedAsRecent = true;
@@ -257,12 +284,7 @@ namespace ClassSeating.WinUI.Services
                 }
             }
 
-            items.Sort((LibraryItem a, LibraryItem b) =>
-            {
-                if (a.Favorite != b.Favorite) return a.Favorite ? -1 : 1;
-                if (!a.Exists != !b.Exists) return a.Exists ? -1 : 1;
-                return b.Modified.CompareTo(a.Modified);
-            });
+            SortItems(items);
             return items;
         }
 
