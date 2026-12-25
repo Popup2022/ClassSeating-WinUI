@@ -438,7 +438,14 @@ internal static class Program
             Test("备份与轮换失败说明给出实际目录", BackupFailureStatusesNameTheDirectory),
             Test("自动保存调度无改动不写盘且失败后静默补写", AutoSaveSchedulePolicyGatesWritesAndRetries),
             Test("恢复提示按实际恢复结果措辞", RecoveryNoticeMatchesWhatWasRestored),
-            Test("交接与探针临时文件只回收无主残留", OrphanHandoffAndProbeCleanupBoundaries)
+            Test("交接与探针临时文件只回收无主残留", OrphanHandoffAndProbeCleanupBoundaries),
+            Test("撤销快捷键与工具栏按钮共用同一判定", HistoryShortcutAndButtonShareOneVerdict),
+            Test("快捷键只在动作真会执行时接管按键", ShortcutsClaimKeysOnlyWhenTheActionRuns),
+            Test("置灰按钮的悬停给出真实原因", DisabledSnapshotButtonsNameTheirBlocker),
+            Test("无声失败的快捷键路径改说下一步", SilentShortcutPathsNowExplainThemselves),
+            Test("方向键跳过停用座位而不是卡住", ArrowKeysStepOverInactiveSeats),
+            Test("外部链接失败说明给出地址与手动入口", ExternalLinkFailureNoteCarriesUrlAndFallback),
+            Test("帮助文案覆盖已实现的快捷键绑定", HelpTextListsEveryImplementedShortcut)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -22088,6 +22095,155 @@ internal static class Program
         {
             try { Directory.Delete(directory, true); } catch { }
         }
+    }
+
+    private static void HistoryShortcutAndButtonShareOneVerdict()
+    {
+        Assert(!ShortcutConsistency.CanRunHistory(true, true, false, false),
+            "排座中即使有历史也不能执行撤销，否则 Ctrl+Z 改动画布而按钮却是灰的");
+        Assert(!ShortcutConsistency.CanRunHistory(true, false, true, false), "忙碌操作中不能撤销");
+        Assert(!ShortcutConsistency.CanRunHistory(true, false, false, true),
+            "演示模式只读，Ctrl+Z 不能真的改文档");
+        Assert(ShortcutConsistency.CanRunHistory(true, false, false, false), "空闲且有历史时才可撤销");
+        Assert(!ShortcutConsistency.CanRunHistory(false, false, false, false), "没有历史时不宣称可撤销");
+
+        Assert(ShortcutConsistency.HistoryBlockedNote(false, false, false, false, false, true)
+            .Contains("未打开班级"), "无班级要说清没有可撤销的内容");
+        string arranging = ShortcutConsistency.HistoryBlockedNote(true, true, true, false, false, true);
+        Assert(arranging.Contains("重做") && arranging.Contains("Esc"), "排座中要给出可取消排座的下一步");
+        Assert(ShortcutConsistency.HistoryBlockedNote(false, true, false, false, true, true)
+            .Contains("演示模式"), "演示模式下的原因要指向退出演示");
+        Assert(ShortcutConsistency.HistoryBlockedNote(false, true, false, false, false, false)
+            .Contains("没有可撤销"), "没有历史时说明要落到撤销本身");
+        Assert(ShortcutConsistency.HistoryBlockedNote(true, true, false, false, false, true).Length == 0,
+            "可以执行时不再叠加原因文本");
+
+        string ready = ShortcutConsistency.HistoryTooltip(false, true, false, false, false, true, "移动座位");
+        Assert(ready.StartsWith("撤销：移动座位", StringComparison.Ordinal)
+            && ready.Contains(ShortcutConsistency.UndoShortcut), "可用时的悬停点名下一步操作并带快捷键");
+        string blocked = ShortcutConsistency.HistoryTooltip(true, true, false, false, true, true, "");
+        Assert(blocked.Contains("演示模式") && blocked.Contains(ShortcutConsistency.RedoShortcut),
+            "置灰按钮的悬停必须给出与快捷键相同的原因");
+    }
+
+    private static void ShortcutsClaimKeysOnlyWhenTheActionRuns()
+    {
+        Assert(!ShortcutConsistency.ShouldClaimShortcut(false),
+            "动作不会执行时不能吞下按键，否则页面自己的 F2/Delete 处理收不到键");
+        Assert(ShortcutConsistency.ShouldClaimShortcut(true), "动作真会执行时才接管");
+        Assert(ShortcutConsistency.StudentsPageKeyApplies("students", true),
+            "学生页的 F2 / Delete 由全局快捷键接管");
+        Assert(!ShortcutConsistency.StudentsPageKeyApplies("rules", true),
+            "规则页的 F2 用于重命名规则架，全局快捷键不得在学生页之外吞键");
+        Assert(!ShortcutConsistency.StudentsPageKeyApplies("students", false),
+            "页面尚未创建时不接管，避免按了没反应");
+        Assert(!ShortcutConsistency.StudentsPageKeyApplies(null, true), "页面标识缺失时保守不接管");
+    }
+
+    private static void DisabledSnapshotButtonsNameTheirBlocker()
+    {
+        Assert(ShortcutConsistency.ReadOnlyNote(false, false, false, false, "改快照")
+            == WorkflowText.NoClassStatus, "无班级时沿用统一状态文案");
+        string preview = ShortcutConsistency.ReadOnlyNote(true, false, false, true, "改快照");
+        Assert(preview == ShortcutConsistency.SnapshotPreviewNote,
+            "预览快照时要说清退出预览后才能把当前布局存为快照");
+        Assert(ShortcutConsistency.ReadOnlyNote(true, false, true, false, "改快照").Contains("演示模式"),
+            "演示模式的原因优先于排座中，与守卫判定顺序一致");
+        Assert(ShortcutConsistency.ReadOnlyNote(true, true, false, false, "改快照").Contains("正在自动排座"),
+            "排座中要说明稍后再试");
+        string tip = ShortcutConsistency.ButtonTooltip("立即把当前座次保存为快照", preview);
+        Assert(tip == "立即把当前座次保存为快照（" + preview + "）",
+            "悬停保留原说明再追加原因，不出现悬空括号");
+        Assert(ShortcutConsistency.ButtonTooltip("原说明", "", "   ") == "原说明",
+            "没有原因时原文案一字不动");
+        Assert(ShortcutConsistency.SnapshotSelectionNote.Contains("选中一条快照")
+            && ShortcutConsistency.NoSnapshotYetNote.Contains("还没有快照"),
+            "无选中与无快照要区分开，否则用户不知道下一步做什么");
+    }
+
+    private static void SilentShortcutPathsNowExplainThemselves()
+    {
+        string search = ShortcutConsistency.SearchUnavailableNote("统计");
+        Assert(search.Contains("统计") && search.Contains("Ctrl+F"),
+            "没有搜索框的页面要点名当前页并说明 Ctrl+F 在哪些页有效");
+        Assert(ShortcutConsistency.SearchUnavailableNote("").Contains("当前页面"),
+            "页面标题为空时也要说得出话");
+        Assert(ShortcutConsistency.TabCycleBlockedNote(1).Contains("Ctrl+T"),
+            "只有一个标签页时给出新建标签页的下一步");
+        Assert(ShortcutConsistency.TabCycleBlockedNote(3).Contains("无需切换"),
+            "多标签且已在目标页时说明无需切换");
+        Assert(ShortcutConsistency.TabBusyNote("切换标签页").Contains("另一个标签页操作"),
+            "标签页操作被占住时要说清在等什么");
+        Assert(ShortcutConsistency.TabBusyNote("").Contains("切换标签页"),
+            "动作名缺失时退回默认措辞");
+        Assert(ShortcutConsistency.LibraryMenuKeyNote().Contains("Shift+F10"),
+            "班级库菜单键无选中时要指向可执行的下一步");
+    }
+
+    private static void ArrowKeysStepOverInactiveSeats()
+    {
+        bool[,] active = { { true, true, true }, { true, false, true } };
+        bool moved = SeatChartGeometry.NextFocusableVisualCell(1, 0, 0, 1, 1, 2,
+            (row, col) => active[row, col], out int targetRow, out int targetCol);
+        Assert(moved && targetRow == 1 && targetCol == 2,
+            "方向键要跳过中途停用的座位继续前进，而不是卡在第一格前");
+        bool up = SeatChartGeometry.NextFocusableVisualCell(1, 1, -1, 0, 1, 2,
+            (row, col) => active[row, col], out int upRow, out int upCol);
+        Assert(up && upRow == 0 && upCol == 1, "纵向同样按视觉行列跳过");
+        Assert(!SeatChartGeometry.NextFocusableVisualCell(0, 2, 0, 1, 1, 2,
+            (row, col) => active[row, col], out _, out _), "右侧已到头时保持不动");
+        bool allBlocked = SeatChartGeometry.NextFocusableVisualCell(1, 1, 0, 1, 1, 2,
+            (row, col) => false, out int heldRow, out int heldCol);
+        Assert(!allBlocked && heldRow == 1 && heldCol == 1, "整条方向都不可聚焦时返回原位置");
+        Assert(!SeatChartGeometry.NextFocusableVisualCell(0, 0, 0, 0, 5, 5, null, out _, out _),
+            "没有方向时不做移动");
+        Assert(!SeatChartGeometry.NextFocusableVisualCell(0, 0, 1, 0, -1, -1, null, out _, out _),
+            "网格尺寸非法时直接返回 false");
+        bool noPredicate = SeatChartGeometry.NextFocusableVisualCell(0, 0, 0, 1, 2, 2, null,
+            out int freeRow, out int freeCol);
+        Assert(noPredicate && freeRow == 0 && freeCol == 1, "不传判定函数时按全部可聚焦处理");
+        bool threw = SeatChartGeometry.NextFocusableVisualCell(0, 0, 1, 0, 2, 2,
+            (_, _) => throw new InvalidOperationException(), out int safeRow, out int safeCol);
+        Assert(threw && safeRow == 1 && safeCol == 0,
+            "判定函数抛异常时按可聚焦继续走位，不把方向键变成崩溃点");
+    }
+
+    private static void ExternalLinkFailureNoteCarriesUrlAndFallback()
+    {
+        Assert(ExternalLinkOpener.CanOpen(ExternalLinkOpener.AuthorProfileUrl),
+            "关于入口的地址必须可用");
+        Assert(!ExternalLinkOpener.CanOpen("   ") && !ExternalLinkOpener.CanOpen(null),
+            "空地址不启动进程");
+        Assert(!ExternalLinkOpener.TryOpen("", out string emptyError) && emptyError.Length > 0,
+            "空地址要返回失败原因，不能静默当成成功");
+        Assert(ExternalLinkOpener.LinkTooltip("https://example.com/a").Contains("https://example.com/a"),
+            "悬停给出完整地址，链接打不开时用户仍能手动访问");
+        Assert(ExternalLinkOpener.LinkTooltip("").Contains("打开链接"), "地址缺失时说明仍然成句");
+        string note = ExternalLinkOpener.FailureNote("https://example.com/a", "系统找不到关联应用");
+        Assert(note.Contains("https://example.com/a") && note.Contains("系统找不到关联应用")
+            && note.Contains("手动访问"), "失败提示同时给出地址、原因与下一步");
+        Assert(ExternalLinkOpener.FailureNote("", "").Contains("外部链接"),
+            "连地址都没有时也要说得出话");
+        Assert(ExternalLinkOpener.AuthorProfileLabel.Contains("3493136462514282"),
+            "可见文案带上主页地址，便于读屏与复制");
+    }
+
+    private static void HelpTextListsEveryImplementedShortcut()
+    {
+        string help = WorkflowText.AboutHelpText();
+        Assert(help.Contains(ShortcutConsistency.UndoShortcut)
+            && help.Contains(ShortcutConsistency.RedoShortcut), "帮助要写出撤销/重做的真实按键");
+        Assert(help.Contains("F5") && help.Contains("Esc") && help.Contains("Ctrl+P"),
+            "排座、取消与打印的快捷键必须在帮助里可见");
+        Assert(help.Contains("Shift+F10") && help.Contains("菜单键"),
+            "菜单键与 Shift+F10 是右键菜单的键盘入口，不能只写右键");
+        Assert(help.Contains("Ctrl+Tab") && help.Contains("Ctrl+F"),
+            "标签页切换与搜索聚焦同样要写进帮助");
+        Assert(help.Contains("班级库：Enter 打开选中文件"),
+            "已实现的班级库 Enter 绑定要写进帮助，否则用户以为没有快捷键");
+        Assert(help.Contains("F2 重命名规则架"), "规则架重命名的快捷键要与实现一致");
+        Assert(help.Contains("自动跳过已停用的座位"),
+            "方向键会跳过停用座位，帮助要说明以免被当成失灵");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

@@ -265,14 +265,22 @@ namespace ClassSeating.WinUI.Pages
             Version version = typeof(SettingsPage).Assembly.GetName().Version;
             panel.Children.Add(AboutLine("版本", version == null ? CrashLog.Version : version.ToString(3)));
             panel.Children.Add(AboutLine("作者", "Logy-Phenom"));
+            // 与关于对话框同口径：自己打开链接，打不开时在状态栏说明原因与手动入口，
+            // 不依赖 HyperlinkButton 默认导航的静默失败。
             HyperlinkButton bilibili = new()
             {
-                Content = "B 站主页：https://space.bilibili.com/3493136462514282",
-                NavigateUri = new Uri("https://space.bilibili.com/3493136462514282"),
+                Content = ExternalLinkOpener.AuthorProfileLabel,
                 Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left
             };
-            ToolTipService.SetToolTip(bilibili, "在浏览器中打开作者的 B 站主页");
+            ToolTipService.SetToolTip(bilibili, ExternalLinkOpener.LinkTooltip(ExternalLinkOpener.AuthorProfileUrl));
+            AutomationProperties.SetHelpText(bilibili, ExternalLinkOpener.AuthorProfileUrl);
+            bilibili.Foreground = Visuals.Brush(Visuals.AccentColor);
+            bilibili.Click += (_, _) =>
+            {
+                if (ExternalLinkOpener.TryOpen(ExternalLinkOpener.AuthorProfileUrl, out string openError)) return;
+                _state?.RaiseStatus(ExternalLinkOpener.FailureNote(ExternalLinkOpener.AuthorProfileUrl, openError));
+            };
             panel.Children.Add(bilibili);
             _lblAboutDataDir = AboutLine("数据目录", _state.Settings.GetAutoSaveDirectory());
             panel.Children.Add(_lblAboutDataDir);

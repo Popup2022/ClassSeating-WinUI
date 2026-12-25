@@ -528,6 +528,37 @@ namespace ClassSeating.WinUI.Pages
             return null;
         }
 
+        /// <summary>
+        /// 快照按钮/菜单项的悬停说明：首次调用记下 XAML 里的原始文案，之后每次按当前状态追加或去掉置灰原因，
+        /// 保证“灰着”的按钮能在悬停里读到真实原因，可用时又不会被历史原因污染。
+        /// </summary>
+        private readonly Dictionary<DependencyObject, string> _snapshotBaseTips = [];
+
+        private void SnapshotTip(DependencyObject target, params string[] notes)
+        {
+            if (target == null) return;
+            if (!_snapshotBaseTips.TryGetValue(target, out string baseTip))
+            {
+                baseTip = ToolTipService.GetToolTip(target) as string ?? "";
+                _snapshotBaseTips[target] = baseTip;
+            }
+            ToolTipService.SetToolTip(target, ShortcutConsistency.ButtonTooltip(baseTip, notes));
+        }
+
+        /// <summary>快照类操作共同的只读原因（无班级/排座中/演示模式），与 <see cref="CanEditSnapshots"/> 同源。</summary>
+        private string SnapshotReadOnlyNote()
+        {
+            return ShortcutConsistency.ReadOnlyNote(HasClass, _state.IsArranging,
+                _state.IsPresentationMode, false, "改快照");
+        }
+
+        /// <summary>“保存当前布局”的悬停说明：预览态下额外说明为什么此刻不能保存。</summary>
+        private void RefreshSaveSnapshotTip()
+        {
+            SnapshotTip(BtnSaveSnapshot, SnapshotReadOnlyNote(),
+                _previewing ? ShortcutConsistency.SnapshotPreviewNote : "");
+        }
+
         private void UpdateSnapshotUi(bool allowPreview)
         {
             if (!HasClass)
@@ -539,6 +570,12 @@ namespace ClassSeating.WinUI.Pages
                 BtnSaveSnapshot.IsEnabled = false;
                 SnapshotEmptyState.Visibility = Visibility.Collapsed;
                 PreviewBanner.Visibility = Visibility.Collapsed;
+                string why = SnapshotReadOnlyNote();
+                SnapshotTip(BtnRestoreSnapshot, why, ShortcutConsistency.NoSnapshotYetNote);
+                SnapshotTip(BtnRenameSnapshot, why, ShortcutConsistency.NoSnapshotYetNote);
+                SnapshotTip(BtnDeleteSnapshot, why, ShortcutConsistency.NoSnapshotYetNote);
+                SnapshotTip(BtnClearSnapshots, why, ShortcutConsistency.NoSnapshotYetNote);
+                RefreshSaveSnapshotTip();
                 UpdateActionStates();
                 return;
             }
@@ -550,6 +587,15 @@ namespace ClassSeating.WinUI.Pages
             BtnRenameSnapshot.IsEnabled = hasSelection && canEditSnapshots;
             BtnDeleteSnapshot.IsEnabled = hasSelection && canEditSnapshots;
             BtnClearSnapshots.IsEnabled = hasSnapshots && canEditSnapshots;
+            // 置灰原因与 EnsureSnapshotsEditable 的状态栏提示同一口径，避免“灰着但不知道为什么”。
+            string readOnly = SnapshotReadOnlyNote();
+            string needSelection = hasSnapshots
+                ? ShortcutConsistency.SnapshotSelectionNote
+                : ShortcutConsistency.NoSnapshotYetNote;
+            SnapshotTip(BtnRestoreSnapshot, readOnly, hasSelection ? "" : needSelection);
+            SnapshotTip(BtnRenameSnapshot, readOnly, hasSelection ? "" : needSelection);
+            SnapshotTip(BtnDeleteSnapshot, readOnly, hasSelection ? "" : needSelection);
+            SnapshotTip(BtnClearSnapshots, readOnly, hasSnapshots ? "" : ShortcutConsistency.NoSnapshotYetNote);
             SnapshotEmptyState.Visibility = ListSnapshots.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             SnapshotEmptyTitle.Text = hasSnapshots ? "没有匹配的快照" : "还没有快照";
             SnapshotEmptyHint.Text = WorkflowText.SnapshotEmptyHint(hasSnapshots);
@@ -593,6 +639,7 @@ namespace ClassSeating.WinUI.Pages
             }
             // 预览时座位图展示的不是当前座位，禁止“保存当前布局”以免保存错内容；排座中也不允许改快照。
             BtnSaveSnapshot.IsEnabled = !_previewing && canEditSnapshots;
+            RefreshSaveSnapshotTip();
             UpdateActionStates();
         }
 
@@ -607,6 +654,7 @@ namespace ClassSeating.WinUI.Pages
             if (restoreOverlay) ApplyViolationOverlay();
             PreviewBanner.Visibility = Visibility.Collapsed;
             BtnSaveSnapshot.IsEnabled = CanEditSnapshots;
+            RefreshSaveSnapshotTip();
             UpdateSelectionHint();
             UpdateActionStates();
         }

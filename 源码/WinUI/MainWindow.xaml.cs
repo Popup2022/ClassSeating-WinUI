@@ -1584,14 +1584,25 @@ namespace ClassSeating.WinUI
             };
             info.Children.Add(author);
 
+            // 自己打开链接而不交给 HyperlinkButton 默认导航：默认导航打不开时既不报错也没有提示，
+            // 看起来像点了没反应；地址放进悬停与读屏说明，失败时可直接手动访问。
             HyperlinkButton link = new()
             {
-                Content = "B 站主页：space.bilibili.com/3493136462514282",
-                NavigateUri = new Uri("https://space.bilibili.com/3493136462514282"),
+                Content = ExternalLinkOpener.AuthorProfileLabel,
                 Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left
             };
-            ToolTipService.SetToolTip(link, "在浏览器中打开作者的 B 站主页");
+            string linkTip = ExternalLinkOpener.LinkTooltip(ExternalLinkOpener.AuthorProfileUrl);
+            ToolTipService.SetToolTip(link, linkTip);
+            AutomationProperties.SetHelpText(link, ExternalLinkOpener.AuthorProfileUrl);
+            if (Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out object linkBrush)
+                && linkBrush is Brush accent)
+                link.Foreground = accent;
+            link.Click += (_, _) =>
+            {
+                if (ExternalLinkOpener.TryOpen(ExternalLinkOpener.AuthorProfileUrl, out string openError)) return;
+                ShowStartupInfo(ExternalLinkOpener.FailureNote(ExternalLinkOpener.AuthorProfileUrl, openError));
+            };
             info.Children.Add(link);
 
             Grid.SetColumn(info, 1);
@@ -1702,20 +1713,20 @@ namespace ClassSeating.WinUI
         }
 
         /// <summary>
-        /// 撤销/重做统一入口：按钮与 Ctrl+Z/Ctrl+Y 共用。
+        /// 撤销/重做统一入口：按钮与 Ctrl+Z/Ctrl+Y 共用，可用性判断也共用
+        /// <see cref="ShortcutConsistency.CanRunHistory"/>（排座中 / 忙碌 / 演示模式一律不动文档）。
         /// 规则编辑器有未应用草稿时先确认放弃（不写入撤销栈），再执行撤销/重做。
         /// </summary>
         private async Task UndoRedoAsync(bool redo)
         {
-            if (_state == null || _state.Class == null) return;
-            if (_state.IsArranging || _state.IsPresentationMode)
+            if (_state == null) return;
+            bool hasHistory = redo ? _state.CanRedo : _state.CanUndo;
+            // 按钮置灰时 Ctrl+Z / Ctrl+Y 必须同样不动文档，并说清为什么（与按钮悬停同源文案），
+            // 避免出现“按钮灰着、快捷键却真的把排座途中的布局撤掉了”。
+            if (_state.Class == null || !ShortcutConsistency.CanRunHistory(hasHistory, _state.IsArranging,
+                    _isBusy, _state.IsPresentationMode))
             {
-                if (redo) _state.Redo(); else _state.Undo();
-                return;
-            }
-            if (_isBusy)
-            {
-                _state.RaiseStatus("当前操作尚未完成，请稍候再" + (redo ? "重做" : "撤销"));
+                _state.RaiseStatus(HistoryBlockedMessage(redo));
                 return;
             }
             if (!_historyOperationGate.TryEnter(out IDisposable lease))
@@ -1730,6 +1741,7 @@ namespace ClassSeating.WinUI
                 if (redo ? !_state.CanRedo : !_state.CanUndo)
                 {
                     UpdateStatus();
+                    _state.RaiseStatus(HistoryBlockedMessage(redo));
                     return;
                 }
                 if (_pages.TryGetValue("rules", out FrameworkElement page)
@@ -1743,6 +1755,13 @@ namespace ClassSeating.WinUI
                     // 等待确认期间文档可能已被切换/撤销历史已变化。
                     if (_state == null || !ReferenceEquals(_state.Class, group)) return;
                     if (redo ? !_state.CanRedo : !_state.CanUndo) return;
+                    // 等待确认期间可能已开始排座或进入演示模式，此时与按钮口径一致：不动文档，只说明原因。
+                    if (!ShortcutConsistency.CanRunHistory(redo ? _state.CanRedo : _state.CanUndo,
+                            _state.IsArranging, _isBusy, _state.IsPresentationMode))
+                    {
+                        _state.RaiseStatus(HistoryBlockedMessage(redo));
+                        return;
+                    }
                 }
                 if (redo) _state.Redo();
                 else _state.Undo();
@@ -1751,6 +1770,15 @@ namespace ClassSeating.WinUI
             {
                 lease?.Dispose();
             }
+        }
+
+        /// <summary>撤销/重做挡下时的说明（与工具栏按钮悬停同一条判断、同一套措辞）。</summary>
+        private string HistoryBlockedMessage(bool redo)
+        {
+            return ShortcutConsistency.HistoryBlockedNote(redo, _state != null && _state.Class != null,
+                _state != null && _state.IsArranging, _isBusy,
+                _state != null && _state.IsPresentationMode,
+                _state != null && (redo ? _state.CanRedo : _state.CanUndo));
         }
 
         private async void BtnArrange_Click(object sender, RoutedEventArgs e)
@@ -3138,20 +3166,34 @@ namespace ClassSeating.WinUI
 
         private async Task CycleTabAsync(int delta)
         {
-            if (!_tabOperationGate.TryEnter(out IDisposable lease)) return;
+            if (!_tabOperationGate.TryEnter(out IDisposable lease))
+            {
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("切换标签页"));
+                return;
+            }
             try { await CycleTabCoreAsync(delta); }
             finally { lease?.Dispose(); }
         }
 
         private async Task CycleTabCoreAsync(int delta)
         {
-            if (DocTabs.TabItems.Count < 2) return;
+            // Ctrl+Tab / Ctrl+Shift+Tab 是帮助里列出的快捷键，只有一个标签时说明下一步，不要静默无反应。
+            if (DocTabs.TabItems.Count < 2)
+            {
+                _state?.RaiseStatus(ShortcutConsistency.TabCycleBlockedNote(DocTabs.TabItems.Count));
+                return;
+            }
             int index = _activeTab == null ? -1 : DocTabs.TabItems.IndexOf(_activeTab.Item);
             if (index < 0) index = 0;
             index = (index + delta + DocTabs.TabItems.Count) % DocTabs.TabItems.Count;
             TabViewItem item = DocTabs.TabItems[index] as TabViewItem;
             DocumentTab tab = item == null ? null : item.Tag as DocumentTab;
-            if (tab != null && !ReferenceEquals(tab, _activeTab)) await SelectTabAsync(tab);
+            if (tab == null)
+            {
+                _state?.RaiseStatus(ShortcutConsistency.TabCycleBlockedNote(DocTabs.TabItems.Count));
+                return;
+            }
+            if (!ReferenceEquals(tab, _activeTab)) await SelectTabAsync(tab);
         }
 
         private async void DocTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -3699,8 +3741,11 @@ namespace ClassSeating.WinUI
                 StatusSeatText.Text = "";
                 BtnUndo.IsEnabled = false;
                 BtnRedo.IsEnabled = false;
-                ToolTipService.SetToolTip(BtnUndo, "撤销 (Ctrl+Z)");
-                ToolTipService.SetToolTip(BtnRedo, "重做 (Ctrl+Y)");
+                // 置灰要能在悬停上找到原因，否则“撤销”看起来像一个坏掉的按钮。
+                ToolTipService.SetToolTip(BtnUndo, ShortcutConsistency.HistoryTooltip(false, false,
+                    false, false, false, false, ""));
+                ToolTipService.SetToolTip(BtnRedo, ShortcutConsistency.HistoryTooltip(true, false,
+                    false, false, false, false, ""));
                 Title = "班级排座系统";
                 DirtyDot.Visibility = Visibility.Collapsed;
                 ToolTipService.SetToolTip(BtnSave, "保存班级 (Ctrl+S)");
@@ -3723,20 +3768,17 @@ namespace ClassSeating.WinUI
                 capacity = usage.Capacity;
                 StatusSeatText.Text = "座位：" + seated + "/" + capacity;
             }
-            BtnUndo.IsEnabled = InteractionPolicy.CanUndoRedo(_state.CanUndo, _isBusy, _state.IsArranging);
-            BtnRedo.IsEnabled = InteractionPolicy.CanUndoRedo(_state.CanRedo, _isBusy, _state.IsArranging);
+            // 按钮与 Ctrl+Z / Ctrl+Y 用同一个可用性判断，不会出现“按钮灰着但快捷键照样改文档”。
             string undoName = _state.NextUndoName;
             string redoName = _state.NextRedoName;
-            ToolTipService.SetToolTip(BtnUndo, _state.IsArranging
-                ? "正在自动排座，请稍候再撤销 (Ctrl+Z)"
-                : (_state.CanUndo && !string.IsNullOrEmpty(undoName)
-                    ? "撤销：" + undoName + " (Ctrl+Z)"
-                    : "撤销 (Ctrl+Z)"));
-            ToolTipService.SetToolTip(BtnRedo, _state.IsArranging
-                ? "正在自动排座，请稍候再重做 (Ctrl+Y)"
-                : (_state.CanRedo && !string.IsNullOrEmpty(redoName)
-                    ? "重做：" + redoName + " (Ctrl+Y)"
-                    : "重做 (Ctrl+Y)"));
+            BtnUndo.IsEnabled = ShortcutConsistency.CanRunHistory(_state.CanUndo, _state.IsArranging,
+                _isBusy, _state.IsPresentationMode);
+            BtnRedo.IsEnabled = ShortcutConsistency.CanRunHistory(_state.CanRedo, _state.IsArranging,
+                _isBusy, _state.IsPresentationMode);
+            ToolTipService.SetToolTip(BtnUndo, ShortcutConsistency.HistoryTooltip(false, true,
+                _state.IsArranging, _isBusy, _state.IsPresentationMode, _state.CanUndo, undoName));
+            ToolTipService.SetToolTip(BtnRedo, ShortcutConsistency.HistoryTooltip(true, true,
+                _state.IsArranging, _isBusy, _state.IsPresentationMode, _state.CanRedo, redoName));
             string dirty = _state.IsDirty ? " *" : "";
             Title = "班级排座系统" + dirty;
             DirtyDot.Visibility = _state.IsDirty ? Visibility.Visible : Visibility.Collapsed;
@@ -3761,8 +3803,10 @@ namespace ClassSeating.WinUI
             AddAccelerator(VirtualKey.R, VirtualKeyModifiers.Control, () => { BtnRecent_Click(null, null); });
             AddAccelerator(VirtualKey.P, VirtualKeyModifiers.Control, () => { BtnPrint_Click(null, null); });
             AddAccelerator(VirtualKey.F, VirtualKeyModifiers.Control, FocusCurrentSearch);
-            AddAccelerator(VirtualKey.F2, VirtualKeyModifiers.None, EditSelectedStudent, true);
-            AddAccelerator(VirtualKey.Delete, VirtualKeyModifiers.None, DeleteSelectedStudent, true);
+            AddAccelerator(VirtualKey.F2, VirtualKeyModifiers.None, EditSelectedStudent, true,
+                StudentsShortcutAvailable);
+            AddAccelerator(VirtualKey.Delete, VirtualKeyModifiers.None, DeleteSelectedStudent, true,
+                StudentsShortcutAvailable);
             AddAccelerator(VirtualKey.Escape, VirtualKeyModifiers.None, HandleEscapeShortcut);
             AddAccelerator(VirtualKey.Number1, VirtualKeyModifiers.Control, () => NavigateTo("seating"));
             AddAccelerator(VirtualKey.Number2, VirtualKeyModifiers.Control, () => NavigateTo("students"));
@@ -3794,27 +3838,43 @@ namespace ClassSeating.WinUI
 
         private void FocusCurrentSearch()
         {
-            if (!_pages.TryGetValue(_currentPageTag, out FrameworkElement page)) return;
-            switch (page)
+            bool focused = false;
+            if (_pages.TryGetValue(_currentPageTag, out FrameworkElement page))
             {
-                case StudentsPage students: students.FocusSearch(); break;
-                case RulesPage rules: rules.FocusSearch(); break;
-                case SettingsPage settings: settings.FocusSearch(); break;
-                case SeatingPage seating: seating.FocusSearch(); break;
-                case LibraryPage library: library.FocusSearch(); break;
+                switch (page)
+                {
+                    case StudentsPage students: students.FocusSearch(); focused = true; break;
+                    case RulesPage rules: rules.FocusSearch(); focused = true; break;
+                    case SettingsPage settings: settings.FocusSearch(); focused = true; break;
+                    case SeatingPage seating: seating.FocusSearch(); focused = true; break;
+                    case LibraryPage library: library.FocusSearch(); focused = true; break;
+                }
             }
+            // 帮助里写明的搜索框只有上述五处，其余页面按 Ctrl+F 要说明落点而不是无声失败。
+            if (!focused)
+                _state?.RaiseStatus(ShortcutConsistency.SearchUnavailableNote(PageTitle(_currentPageTag)));
+        }
+
+        /// <summary>
+        /// F2 / Delete 是否由学生页接管：与帮助里“学生页 F2 编辑、Delete 删除”的范围一致。
+        /// 其他页面（规则架重命名、快照列表等）由各自的列表处理，全局加速键不能先把它吞掉。
+        /// </summary>
+        private bool StudentsShortcutAvailable()
+        {
+            return ShortcutConsistency.StudentsPageKeyApplies(_currentPageTag,
+                _pages.TryGetValue("students", out FrameworkElement page) && page is StudentsPage);
         }
 
         private void EditSelectedStudent()
         {
-            if (_currentPageTag != "students") return;
+            if (!StudentsShortcutAvailable()) return;
             if (_pages.TryGetValue("students", out FrameworkElement page) && page is StudentsPage students)
                 _ = students.EditSelectedForShortcut();
         }
 
         private void DeleteSelectedStudent()
         {
-            if (_currentPageTag != "students") return;
+            if (!StudentsShortcutAvailable()) return;
             if (_pages.TryGetValue("students", out FrameworkElement page) && page is StudentsPage students)
                 _ = students.DeleteSelectedForShortcut();
         }
@@ -3856,7 +3916,7 @@ namespace ClassSeating.WinUI
         }
 
         private void AddAccelerator(VirtualKey key, VirtualKeyModifiers modifiers, Action action,
-            bool skipInTextInput = false)
+            bool skipInTextInput = false, Func<bool> willRun = null)
         {
             KeyboardAccelerator acc = new()
             {
@@ -3877,6 +3937,9 @@ namespace ClassSeating.WinUI
                 }
                 // 文本框里 Ctrl+Z / Ctrl+Y 应交给文本自身处理，不能撤销整个座位表。
                 if (skipInTextInput && IsTextInputFocused()) return;
+                // 当前页面/状态下动作根本不会执行时不吞键：帮助与教程把键写在特定页面上，
+                // 在这里吞掉会让页面自己的处理也收不到按键，表现为“按了没反应”。
+                if (willRun != null && !ShortcutConsistency.ShouldClaimShortcut(willRun())) return;
                 args.Handled = true;
                 action();
             };

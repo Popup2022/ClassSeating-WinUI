@@ -922,6 +922,11 @@ namespace ClassSeating.WinUI.Pages
                     ShowFileContextMenu(row, item,
                         new Windows.Foundation.Point(8, Math.Max(8, row.ActualHeight / 2)));
                 }
+                else
+                {
+                    // 没选中文件时按键被吞下却毫无反应，会被当成失灵；给出与空列表一致的下一步提示。
+                    _state?.RaiseStatus(ShortcutConsistency.LibraryMenuKeyNote());
+                }
                 return;
             }
             if (e.Key == Windows.System.VirtualKey.Enter)

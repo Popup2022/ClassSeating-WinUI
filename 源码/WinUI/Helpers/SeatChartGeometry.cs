@@ -157,6 +157,40 @@ namespace ClassSeating.WinUI.Helpers
             }
         }
 
+        /// <summary>
+        /// 方向键沿视觉方向找下一个可聚焦的格子：跳过中途不能聚焦的格子（如已停用的座位），
+        /// 一路走到边界仍没有可聚焦格子时返回 false，调用方保持当前焦点不动。
+        /// 座位图与教室布局预览共用此走位口径，避免某个方向上只要有一格停用了方向键就彻底卡住。
+        /// </summary>
+        public static bool NextFocusableVisualCell(int vrow, int vcol, int dRow, int dCol,
+            int maxVRow, int maxVCol, Func<int, int, bool> isFocusable, out int targetRow, out int targetCol)
+        {
+            targetRow = vrow;
+            targetCol = vcol;
+            if (dRow == 0 && dCol == 0) return false;
+            if (maxVRow < 0 || maxVCol < 0) return false;
+            int row = vrow + dRow;
+            int col = vcol + dCol;
+            while (row >= 0 && row <= maxVRow && col >= 0 && col <= maxVCol)
+            {
+                bool focusable = true;
+                if (isFocusable != null)
+                {
+                    try { focusable = isFocusable(row, col); }
+                    catch { focusable = true; }
+                }
+                if (focusable)
+                {
+                    targetRow = row;
+                    targetCol = col;
+                    return true;
+                }
+                row += dRow;
+                col += dCol;
+            }
+            return false;
+        }
+
         /// <summary>座位网格总宽/总高（含间隙）。</summary>
         public static double GridExtent(int count, double cellSize, double gap)
         {

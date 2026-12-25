@@ -1153,12 +1153,23 @@ namespace ClassSeating.WinUI.Controls
             int maxVRow = transposed ? room.Columns - 1 : room.Rows - 1;
 
             GetVisualPos(seat.Row, seat.Column, room, out int vcol, out int vrow);
-            vcol = Math.Max(0, Math.Min(maxVCol, vcol + visualDCol));
-            vrow = Math.Max(0, Math.Min(maxVRow, vrow + visualDRow));
+            // 沿视觉方向一路跳过已停用的座位：中途有一格停用就不再让方向键卡住，
+            // 与教室布局预览的走位口径一致；整条方向都不可用时保持当前焦点。
+            bool moved = SeatChartGeometry.NextFocusableVisualCell(vrow, vcol, visualDRow, visualDCol,
+                maxVRow, maxVCol,
+                (vr, vc) =>
+                {
+                    VisualToSeat(room, vr, vc, out int probeRow, out int probeCol);
+                    if (probeRow < 0 || probeRow >= room.Rows || probeCol < 0 || probeCol >= room.Columns)
+                        return false;
+                    Seat probe = room.Seats[probeRow, probeCol];
+                    return probe != null && probe.IsActive;
+                },
+                out int targetVRow, out int targetVCol);
+            if (!moved) return;
 
-            VisualToSeat(room, vrow, vcol, out int r, out int c);
+            VisualToSeat(room, targetVRow, targetVCol, out int r, out int c);
             if (r < 0 || r >= room.Rows || c < 0 || c >= room.Columns) return;
-            if (!room.Seats[r, c].IsActive) return;
             if (select) FocusSeat(r, c);
             else FocusSeatReadOnly(r, c);
         }

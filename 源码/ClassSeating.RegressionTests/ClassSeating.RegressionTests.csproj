@@ -88,5 +88,7 @@
     <Compile Include="..\WinUI\Models\AppSettings.cs" Link="Models\AppSettings.cs" />
     <Compile Include="..\WinUI\Services\FairnessAnalyzer.cs" Link="Services\FairnessAnalyzer.cs" />
     <Compile Include="..\WinUI\Services\FairnessModels.cs" Link="Services\FairnessModels.cs" />
+    <Compile Include="..\WinUI\Helpers\ShortcutConsistency.cs" Link="Helpers\ShortcutConsistency.cs" />
+    <Compile Include="..\WinUI\Helpers\ExternalLinkOpener.cs" Link="Helpers\ExternalLinkOpener.cs" />
   </ItemGroup>
 </Project>
