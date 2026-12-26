@@ -1589,7 +1589,8 @@ namespace ClassSeating.WinUI
         /// </summary>
         public async Task<SeatingResult> ArrangeAsync()
         {
-            if (RejectInPresentation()) return null;
+            // 主语必须是“自动排座”：沿用默认的“座位”会写成“演示模式下不能座位”。
+            if (RejectInPresentation(ArrangeFlowPolicy.PresentationSubject)) return null;
             if (IsArranging)
             {
                 // 新一次排座取消前一次未完成的求解，避免长计算持续占用 CPU；旧结果会因取消被丢弃。
@@ -1798,12 +1799,8 @@ namespace ClassSeating.WinUI
             RecordArrangeResult(result);
             string status = result.Message + "（" + result.ElapsedMilliseconds + " ms，种子 "
                 + ResultComparisonFormatter.FormatSeed(result.Seed) + "）";
-            if (result.PreflightMessages != null && result.PreflightMessages.Count > 0)
-            {
-                status += " · 预检提示：" + result.PreflightMessages[0];
-                if (result.PreflightMessages.Count > 1)
-                    status += " 等 " + result.PreflightMessages.Count + " 条";
-            }
+            string preflight = ArrangeResultText.PreflightNote(result.PreflightMessages);
+            if (preflight.Length > 0) status += " · " + preflight;
             RaiseStatus(status);
             RaiseSeatingChanged();
             return result;

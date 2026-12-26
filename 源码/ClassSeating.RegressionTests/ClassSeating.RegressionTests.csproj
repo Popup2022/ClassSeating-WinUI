@@ -92,5 +92,7 @@
     <Compile Include="..\WinUI\Helpers\ExternalLinkOpener.cs" Link="Helpers\ExternalLinkOpener.cs" />
     <Compile Include="..\WinUI\Helpers\SeatEditFeedback.cs" Link="Helpers\SeatEditFeedback.cs" />
     <Compile Include="..\WinUI\Helpers\RosterEditFeedback.cs" Link="Helpers\RosterEditFeedback.cs" />
+    <Compile Include="..\WinUI\Helpers\ArrangeFlowPolicy.cs" Link="Helpers\ArrangeFlowPolicy.cs" />
+    <Compile Include="..\WinUI\Helpers\ArrangeResultText.cs" Link="Helpers\ArrangeResultText.cs" />
   </ItemGroup>
 </Project>

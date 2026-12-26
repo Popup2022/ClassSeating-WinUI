@@ -37,6 +37,8 @@ namespace ClassSeating.WinUI
         private readonly IntPtr _hwnd;
         private readonly Dictionary<string, FrameworkElement> _pages = [];
         private bool _isBusy;
+        /// <summary>“自动排座”按钮在 XAML 里的原始悬停说明，置灰原因每次从这里重新追加，避免说明套娃。</summary>
+        private string _arrangeBaseTooltip;
         private bool _navAutoCompact;
         private bool _closingConfirmed;
         private bool _updatingWindowConstraints;
@@ -1806,14 +1808,14 @@ namespace ClassSeating.WinUI
 
         private async Task RunArrangeAsync()
         {
-            if (_isBusy)
+            if (_state == null) return;
+            // 无班级 / 排座中 / 演示模式三种“此刻不该发起排座”的状态与按钮置灰原因、F5 同一句话，
+            // 避免按钮灰着、快捷键却静默，或两处各写一套说法。
+            string blocked = ArrangeFlowPolicy.StartBlockedNote(_state.Class != null,
+                _state.IsArranging || _isBusy, _state.IsPresentationMode);
+            if (blocked.Length > 0)
             {
-                _state?.RaiseStatus("正在排座，可按 Esc 或点击状态栏“取消排座”中止");
-                return;
-            }
-            if (_state == null || _state.Class == null)
-            {
-                _state?.RaiseStatus(WorkflowText.NoClassStatus);
+                _state.RaiseStatus(blocked);
                 return;
             }
             if (_state.Class.Students.Count == 0)
@@ -1823,10 +1825,12 @@ namespace ClassSeating.WinUI
                 return;
             }
             int validSeats = _state.Class.Classroom.GetActiveSeatCount();
+            int disabledSeats = Math.Max(0, _state.Class.Classroom.Rows * _state.Class.Classroom.Columns
+                - validSeats);
             if (validSeats <= 0)
             {
                 await Helpers.DialogHelper.ShowMessageAsync(this.Content.XamlRoot,
-                    "教室里没有可用座位", "请先在『教室布局』里设置排数、每排列数，并确保至少有一个启用的座位。");
+                    "教室里没有可用座位", ArrangeFlowPolicy.NoSeatGuidance(disabledSeats));
                 return;
             }
             if (_state.Class.Students.Count > validSeats)
@@ -1834,18 +1838,18 @@ namespace ClassSeating.WinUI
                 await Helpers.DialogHelper.ShowMessageAsync(this.Content.XamlRoot,
                     "学生数量超过可用座位",
                     $"当前有 {_state.Class.Students.Count} 名学生，但只有 {validSeats} 个启用的座位。\n\n" +
-                    "请在『教室布局』里增加排数或每排列数，或减少学生人数后再排座。");
+                    ArrangeFlowPolicy.OverCapacityGuidance(_state.Class.Students.Count, validSeats,
+                        disabledSeats));
                 return;
             }
             _isBusy = true;
-            BtnArrange.IsEnabled = false;
             UpdateStatus();
             BusyRing.IsActive = true;
             ArrangeProgress.IsIndeterminate = true;
             ArrangeProgress.Visibility = Visibility.Visible;
             BtnCancelArrange.IsEnabled = true;
             BtnCancelArrange.Visibility = Visibility.Visible;
-            _state.RaiseStatus("正在排座，可按 Esc 或点击状态栏“取消排座”中止");
+            _state.RaiseStatus(ArrangeFlowPolicy.CancelHint);
             try
             {
                 SeatingResult result = await _state.ArrangeAsync();
@@ -1864,10 +1868,10 @@ namespace ClassSeating.WinUI
                 ArrangeProgress.Visibility = Visibility.Collapsed;
                 ArrangeProgress.IsIndeterminate = true;
                 BusyRing.IsActive = false;
-                BtnArrange.IsEnabled = true;
                 BtnCancelArrange.Visibility = Visibility.Collapsed;
                 BtnCancelArrange.IsEnabled = true;
                 _isBusy = false;
+                // “自动排座”按钮的可用状态与悬停原因都由 UpdateStatus 单源给出。
                 UpdateStatus();
             }
         }
@@ -1875,9 +1879,21 @@ namespace ClassSeating.WinUI
         /// <summary>排座结束后以模态窗口汇报结果；未满足规则按高/中/低分组并给出原因。</summary>
         private async Task ShowArrangeResultDialogAsync(SeatingResult result)
         {
-            List<RuleViolation> violations = result.Violations ?? [];
+            // 违规按“硬约束在前、罚分从大到小”排列，与排座报告及导出报告同一顺序；
+            // 沿用结果里的原始顺序会让对话框列出的前几条与报告开头列出的并不是同一批。
+            List<RuleViolation> violations = SeatingReportHtml.OrderedViolations(result);
             StringBuilder sb = new();
             sb.AppendLine(result.GetSummary());
+            // 导出报告里有“停止原因”“随机种子”两张卡片，屏上只字不提会让人以为报告多写了内容；
+            // 满意度与约束计数都看不出“有人没坐上座位”，所以补一行入座情况。
+            string stopReason = ArrangeResultText.StopReasonLine(result);
+            if (stopReason.Length > 0) sb.AppendLine(stopReason);
+            ClassGroup arrangedClass = _state.Class;
+            if (arrangedClass?.Classroom != null)
+            {
+                sb.AppendLine(ArrangeResultText.OccupancyLine(SeatOccupancySummary.From(arrangedClass.Classroom,
+                    arrangedClass.Students.Count)));
+            }
             if (_state.ResultHistory.Count > 1)
             {
                 string comparison = ResultComparisonFormatter.Describe(
@@ -1918,7 +1934,7 @@ namespace ClassSeating.WinUI
                 sb.AppendLine();
                 sb.Append("未满足规则共 ").Append(violations.Count).Append(" 条（")
                   .Append(string.Join("，", parts)).AppendLine("）：");
-                int shown = Math.Min(violations.Count, 6);
+                int shown = Math.Min(violations.Count, ArrangeResultText.DialogViolationLimit);
                 for (int i = 0; i < shown; i++)
                 {
                     RuleViolation v = violations[i];
@@ -1930,11 +1946,19 @@ namespace ClassSeating.WinUI
                     if (!string.IsNullOrEmpty(reason)) sb.Append("：").Append(reason);
                     sb.AppendLine();
                 }
-                if (violations.Count > shown)
-                    sb.AppendLine("· …… 其余 " + (violations.Count - shown) + " 条见排座报告");
+                string tail = ArrangeResultText.ViolationTailNote(violations.Count, shown);
+                if (tail.Length > 0) sb.AppendLine(tail);
                 sb.AppendLine();
                 sb.Append("排座会先满足硬约束，再按高、中、低优先级的顺序尽量满足其余规则；" +
                           "未满足条数严格优先，小于 0.001 的偏差波动视为持平。");
+            }
+
+            // 状态栏末尾会带一句预检提示，对话框此前完全不提，规则配置有问题时只看到“排座成功”。
+            string preflight = ArrangeResultText.PreflightDialogLine(result.PreflightMessages);
+            if (preflight.Length > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine(preflight);
             }
 
             List<string> diagnosis = SeatingDiagnosis.Build(result, _state.Class, false);
@@ -2196,6 +2220,8 @@ namespace ClassSeating.WinUI
             }
             catch { }
             _state.IsPresentationMode = true;
+            // 演示模式是只读态：顶栏按钮的可用状态与置灰原因要立刻跟上（命令栏隐藏期间也不会残留旧说明）。
+            UpdateStatus();
             PresentationChartHost.Children.Clear();
             _presentationChart = new SeatingChartView { State = _state };
             PresentationChartHost.Children.Add(_presentationChart);
@@ -2205,6 +2231,8 @@ namespace ClassSeating.WinUI
             _presentation.Enter(() =>
             {
                 _state.IsPresentationMode = false;
+                // 退出演示后必须把只读态下的置灰与说明撤掉，否则“自动排座”会停在演示模式那一版文案。
+                UpdateStatus();
                 BtnExitPresentation.Visibility = Visibility.Collapsed;
                 PresentationHost.Visibility = Visibility.Collapsed;
                 PresentationChartHost.Children.Clear();
@@ -3743,6 +3771,18 @@ namespace ClassSeating.WinUI
 
         private void UpdateStatus()
         {
+            // “自动排座”按钮与 F5 用同一判定：灰掉时悬停要点名是哪种状态挡住的，
+            // 不能留下一个看起来坏掉的按钮，也不能出现“按钮灰着、快捷键却照样排座”。
+            if (BtnArrange != null)
+            {
+                if (_arrangeBaseTooltip == null)
+                    _arrangeBaseTooltip = ToolTipService.GetToolTip(BtnArrange) as string ?? "";
+                bool arrangingNow = _state != null && (_state.IsArranging || _isBusy);
+                BtnArrange.IsEnabled = ArrangeFlowPolicy.CanStartArrange(_state?.Class != null,
+                    arrangingNow, _state != null && _state.IsPresentationMode);
+                ToolTipService.SetToolTip(BtnArrange, ArrangeFlowPolicy.ArrangeTooltip(_arrangeBaseTooltip,
+                    _state?.Class != null, arrangingNow, _state != null && _state.IsPresentationMode));
+            }
             if (_state == null || _state.Class == null)
             {
                 StatusClassText.Text = "班级：未打开";

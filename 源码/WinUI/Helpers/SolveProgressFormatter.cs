@@ -44,11 +44,18 @@ namespace ClassSeating.WinUI.Helpers
 
         private static string HighestUnmetText(SolveProgress progress)
         {
-            if (progress.HardUnmet > 0) return "最高未满足层：Hard（" + progress.HardUnmet + "）";
-            if (progress.HighUnmet > 0) return "最高未满足层：High（" + progress.HighUnmet + "）";
-            if (progress.MediumUnmet > 0) return "最高未满足层：Medium（" + progress.MediumUnmet + "）";
-            if (progress.LowUnmet > 0) return "最高未满足层：Low（" + progress.LowUnmet + "）";
+            // 层名沿用报告与统计页同一套中文口径（ReportExportPolicy.PriorityLabel）：
+            // 状态栏写 Hard/High 时，用户对不上报告里“硬性约束/高优先级”的分层表。
+            if (progress.HardUnmet > 0) return HighestUnmetLabel(RulePriority.Hard, progress.HardUnmet);
+            if (progress.HighUnmet > 0) return HighestUnmetLabel(RulePriority.High, progress.HighUnmet);
+            if (progress.MediumUnmet > 0) return HighestUnmetLabel(RulePriority.Medium, progress.MediumUnmet);
+            if (progress.LowUnmet > 0) return HighestUnmetLabel(RulePriority.Low, progress.LowUnmet);
             return "最高未满足层：全部满足";
+        }
+
+        private static string HighestUnmetLabel(RulePriority priority, int unmetCount)
+        {
+            return "最高未满足层：" + ReportExportPolicy.PriorityLabel(priority) + "（" + unmetCount + "）";
         }
     }
 }

@@ -20,7 +20,7 @@ namespace ClassSeating.WinUI.Helpers
     {
         public static async Task ShowAsync(XamlRoot root, IntPtr hwnd, SeatingResult result,
             ClassGroup cls, bool timedOut, Action<int, int> locate, Action<string> status,
-            string initialDirectory = null)
+            string initialDirectory = null, string locateNote = null, string scopeNote = null)
         {
             if (result == null) return;
             List<string> diagnosis = SeatingDiagnosis.Build(result, cls, timedOut);
@@ -41,6 +41,11 @@ namespace ClassSeating.WinUI.Helpers
                 + SeatingReportHtml.HistoryUsageText(result.HasHistorySnapshots,
                     result.UsedHistory)
                 + " · 迭代 " + result.Iterations + " 次", 12, false));
+            // 导出的 HTML 与纯文本报告都有“停止原因/随机种子”卡片，屏上缺这两项会让人以为报告多写了内容。
+            string stopReasonLine = ArrangeResultText.StopReasonLine(result);
+            if (stopReasonLine.Length > 0) panel.Children.Add(MakeText(stopReasonLine, 12, false));
+            // 报告内容与座位图标注可能来自不同数据（例如正在预览快照），先把范围写在开头。
+            if (!string.IsNullOrEmpty(scopeNote)) panel.Children.Add(MakeText(scopeNote, 11, false));
             panel.Children.Add(MakeSectionTitle("求解指标与目标分层"));
             panel.Children.Add(MakeText(GetSearchSettingsText(result), 12, false));
             panel.Children.Add(MakeText(GetSearchMetricsText(result), 12, false));
@@ -83,6 +88,11 @@ namespace ClassSeating.WinUI.Helpers
             }
 
             panel.Children.Add(MakeSectionTitle("未满足的规则（" + violations.Count + "）"));
+            if (violations.Count > 0 && locate == null && !string.IsNullOrEmpty(locateNote))
+            {
+                // 没有“定位”入口时要说清为什么点不到，否则用户会在卡片上找那个不存在的链接。
+                panel.Children.Add(MakeText(locateNote, 11, false));
+            }
             if (violations.Count == 0)
             {
                 panel.Children.Add(MakeText("没有未满足的规则。", 12, false));
@@ -150,9 +160,11 @@ namespace ClassSeating.WinUI.Helpers
                     card.Child = stack;
                     panel.Children.Add(card);
                     shown++;
-                    if (shown >= 80)
+                    if (shown >= ArrangeResultText.ReportViolationCardLimit)
                     {
-                        panel.Children.Add(MakeText("… 其余违规请导出报告查看。", 11, false));
+                        // 报出剩余条数与上限，否则“其余”到底有多少、还要不要导出都看不出来。
+                        panel.Children.Add(MakeText("… 报告页面最多列出 " + shown + " 条，其余 "
+                            + (violations.Count - shown) + " 条请导出 HTML 报告查看。", 11, false));
                         break;
                     }
                 }

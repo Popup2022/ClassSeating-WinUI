@@ -461,7 +461,12 @@ internal static class Program
             Test("删除确认与结果反馈写明牵连后果", RosterDeleteWordingSpellsOutConsequences),
             Test("班级信息保存反馈说清影响范围", ClassInfoEditFeedbackStatesScopeAndUndo),
             Test("应用布局说明覆盖移出与快照", AppliedLayoutNoteCoversMovedOutAndSnapshots),
-            Test("字数上限提示与输入框同源", RosterFieldLimitCaptionSharesOneValue)
+            Test("字数上限提示与输入框同源", RosterFieldLimitCaptionSharesOneValue),
+            Test("排座发起拦截与置灰原因同一句话", ArrangeStartGuardSharesOneWording),
+            Test("座位不足提示点名停用座位", ArrangePreflightGuidanceCoversDisabledSeats),
+            Test("排座结果摘要补齐入座与停止原因", ArrangeResultSummaryLinesAreHonest),
+            Test("只读态定位与标注来源说明一致", ArrangeReadOnlyLocateAndSourceNotes),
+            Test("排座进度层名沿用报告中文口径", SolveProgressLevelNamesMatchReportLabels)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -13162,7 +13167,7 @@ internal static class Program
         };
         string compact = SolveProgressFormatter.Format(progress, 10);
         Assert(compact.Contains("排座中") && compact.Contains("退火")
-            && compact.Contains("1.5/10s") && compact.Contains("最高未满足层：High（2）"),
+            && compact.Contains("1.5/10s") && compact.Contains("最高未满足层：高优先级（2）"),
             "紧凑进度文案格式不符合预期：" + compact);
         Assert(!compact.Contains("GA") && !compact.Contains("Pareto"),
             "GA/Pareto 均为 0 时不应显示 0 字段：" + compact);
@@ -13191,7 +13196,7 @@ internal static class Program
             Message = ""
         };
         string fallback = SolveProgressFormatter.Format(emptyStage, 10);
-        Assert(fallback.Contains("求解中") && fallback.Contains("最高未满足层：Hard（1）"),
+        Assert(fallback.Contains("求解中") && fallback.Contains("最高未满足层：硬性约束（1）"),
             "空 Stage 应回退为求解中：" + fallback);
         var allSatisfied = new SolveProgress
         {
@@ -22733,6 +22738,187 @@ internal static class Program
         Assert(RosterEditFeedback.FieldLimitNote(50) == "最多 50 字", "显式上限同样按同一句式");
         Assert(RosterEditFeedback.FieldLimitNote(0) == "" && RosterEditFeedback.FieldLimitNote(-5) == "",
             "没有上限时不生成多余提示");
+    }
+
+    /// <summary>
+    /// 排座发起口径：按钮置灰、悬停原因、快捷键与状态栏提示必须出自同一判定、同一句话；
+    /// 演示模式守卫的主语还要读得通，不能退回默认的“座位”。
+    /// </summary>
+    private static void ArrangeStartGuardSharesOneWording()
+    {
+        Assert(ArrangeFlowPolicy.CanStartArrange(true, false, false), "有班级且空闲时应可发起排座");
+        Assert(!ArrangeFlowPolicy.CanStartArrange(false, false, false)
+            && !ArrangeFlowPolicy.CanStartArrange(true, true, false)
+            && !ArrangeFlowPolicy.CanStartArrange(true, false, true),
+            "无班级 / 排座中 / 演示模式都要挡下");
+        Assert(ArrangeFlowPolicy.CanStartArrange(true, true, false)
+            == InteractionPolicy.CanEditDocument(true, true, false)
+            && ArrangeFlowPolicy.CanStartArrange(false, false, true)
+            == InteractionPolicy.CanEditDocument(false, false, true),
+            "发起排座沿用文档可编辑的同一口径");
+
+        Assert(ArrangeFlowPolicy.StartBlockedNote(true, false, false) == "",
+            "可以发起时不应编出原因");
+        Assert(ArrangeFlowPolicy.StartBlockedNote(false, false, false) == WorkflowText.NoClassStatus,
+            "无班级沿用统一的状态栏说法");
+        Assert(ArrangeFlowPolicy.StartBlockedNote(true, true, false) == ArrangeFlowPolicy.CancelHint,
+            "排座中要说清可行动作是取消：" + ArrangeFlowPolicy.StartBlockedNote(true, true, false));
+        Assert(ArrangeFlowPolicy.StartBlockedNote(true, true, true).Contains("演示模式"),
+            "演示模式优先于排座中说明退出方式");
+        string presenting = ArrangeFlowPolicy.StartBlockedNote(true, false, true);
+        Assert(presenting == "演示模式下不能" + ArrangeFlowPolicy.PresentationSubject + "，请按 Esc 退出演示"
+            && !presenting.Contains("不能座位"),
+            "主语必须是“自动排座”，否则写成“演示模式下不能座位”：" + presenting);
+
+        string tip = ArrangeFlowPolicy.ArrangeTooltip("按当前规则自动排座 (F5)", true, true, false);
+        Assert(tip.StartsWith("按当前规则自动排座 (F5)（") && tip.EndsWith("）")
+            && !tip.Contains("（（") && !tip.Contains("））"),
+            "置灰原因包在一对括号里接在原说明之后：" + tip);
+        Assert(ArrangeFlowPolicy.ArrangeTooltip("原说明", true, false, false) == "原说明",
+            "可用时不追加多余说明");
+        Assert(ArrangeFlowPolicy.ArrangeTooltip(null, false, false, false) == WorkflowText.NoClassStatus,
+            "没有原说明时也要留下原因，灰按钮不能无话可说");
+    }
+
+    /// <summary>
+    /// 座位不足的前置提示：布局里有停用座位时必须点明数量与启用方式，
+    /// 否则唯一的出路被写成“改排数列数/减少学生”，用户会白改一遍布局。
+    /// </summary>
+    private static void ArrangePreflightGuidanceCoversDisabledSeats()
+    {
+        Assert(ArrangeFlowPolicy.NoSeatGuidance(0).Contains("排数"), "没有停用座位时仍讲布局设置");
+        string noSeat = ArrangeFlowPolicy.NoSeatGuidance(18);
+        Assert(noSeat.Contains("18 个已停用的座位") && noSeat.Contains("启用座位"),
+            "全部停用时要说清停用数量与启用方式：" + noSeat);
+
+        string plain = ArrangeFlowPolicy.OverCapacityGuidance(40, 30, 0);
+        Assert(plain.Contains("增加排数") && !plain.Contains("停用"),
+            "没有停用座位时不做无关承诺：" + plain);
+        string enough = ArrangeFlowPolicy.OverCapacityGuidance(40, 30, 12);
+        Assert(enough.Contains("启用其中 10 个就能容纳全部学生"),
+            "停用座位够补差时要给出需要启用的数量：" + enough);
+        string stillShort = ArrangeFlowPolicy.OverCapacityGuidance(40, 30, 4);
+        Assert(stillShort.Contains("全部启用仍差 6 个座位"),
+            "全部启用仍不够时要说明还差几个：" + stillShort);
+        Assert(!ArrangeFlowPolicy.OverCapacityGuidance(30, 30, 10).Contains("已停用"),
+            "座位够用时不该扯上停用座位");
+        Assert(plain.Length > 0 && enough.StartsWith(plain) && stillShort.StartsWith(plain),
+            "补差说明接在原有指引之后，不替换既有出路");
+    }
+
+    /// <summary>
+    /// 结果呈现的几行摘要：入座情况、停止原因与种子、预检提示、违规截断去向都要说全，
+    /// 且展示层不重新定义任何停止原因。
+    /// </summary>
+    private static void ArrangeResultSummaryLinesAreHonest()
+    {
+        SeatOccupancySummary ok = SeatOccupancySummary.FromUsage(40, 40, 40, 40);
+        Assert(ArrangeResultText.OccupancyLine(ok) == "已入座 40 人 · 未入座 0 人",
+            "全部入座时只给两个数字：" + ArrangeResultText.OccupancyLine(ok));
+        SeatOccupancySummary residual = SeatOccupancySummary.FromUsage(40, 41, 40, 42);
+        string residualLine = ArrangeResultText.OccupancyLine(residual);
+        Assert(residualLine.Contains("停用座位上残留 1 人") && residualLine.Contains("未入座 1 人"),
+            "停用座位上有人与漏坐的学生都要点出来：" + residualLine);
+
+        SeatingResult timed = new SeatingResult
+        {
+            StopReason = SolveStopReason.TimeLimit,
+            Strength = SolveStrength.High,
+            Seed = 4242
+        };
+        Assert(ArrangeResultText.StopReasonLine(timed)
+            == "停止原因：达到强力档计算时长上限 · 随机种子：4242",
+            "停止原因沿用既有文案，展示层不改定义：" + ArrangeResultText.StopReasonLine(timed));
+        Assert(ArrangeResultText.StopReasonLine(new SeatingResult { Seed = 0 })
+            .Contains("随机种子：随机"), "种子为 0 时按“随机”表述");
+        Assert(ArrangeResultText.StopReasonLine(null) == "", "没有结果时不生成半截句子");
+
+        Assert(ArrangeResultText.PreflightNote(null) == ""
+            && ArrangeResultText.PreflightNote(new List<string>()) == "",
+            "没有预检提示时不追加句子");
+        Assert(ArrangeResultText.PreflightNote(new List<string> { "甲规则缺少学生" })
+            == "预检提示：甲规则缺少学生", "单条预检提示不追加条数");
+        Assert(ArrangeResultText.PreflightNote(new List<string> { "甲", "乙", "丙" })
+            == "预检提示：甲 等 3 条",
+            "多条时按实际条数收口：" + ArrangeResultText.PreflightNote(new List<string> { "甲", "乙", "丙" }));
+        Assert(ArrangeResultText.PreflightDialogLine(new List<string> { "甲" }) == "预检提示：甲",
+            "只有一条时不承诺还有完整清单");
+        Assert(ArrangeResultText.PreflightDialogLine(new List<string> { "甲", "乙" })
+            .EndsWith("完整清单见排座报告"),
+            "对话框只展开第一条时要指明完整清单的位置");
+
+        Assert(ArrangeResultText.DialogViolationLimit == 6
+            && ArrangeResultText.ReportViolationCardLimit == 80, "两处截断档位沿用既有取值");
+        Assert(ArrangeResultText.ViolationTailNote(4, 4) == ""
+            && ArrangeResultText.ViolationTailNote(2, 6) == "",
+            "全部列出时不追加“其余”");
+        Assert(ArrangeResultText.ViolationTailNote(9, 6) == "· …… 其余 3 条见排座报告",
+            "报告页面能展开全部条数时只指向报告：" + ArrangeResultText.ViolationTailNote(9, 6));
+        string huge = ArrangeResultText.ViolationTailNote(120, 6);
+        Assert(huge.Contains("其余 114 条见排座报告") && huge.Contains("80 条") && huge.Contains("导出 HTML"),
+            "超过报告页面容量时要说明还得导出：" + huge);
+
+        SeatingResult mixed = new SeatingResult
+        {
+            Violations =
+            [
+                new RuleViolation { Description = "软的罚分小", IsHard = false, Penalty = 9 },
+                new RuleViolation { Description = "硬的", IsHard = true, Penalty = 1 },
+                new RuleViolation { Description = "软的罚分大", IsHard = false, Penalty = 20 }
+            ]
+        };
+        List<RuleViolation> ordered = SeatingReportHtml.OrderedViolations(mixed);
+        Assert(ordered.Count == 3 && ordered[0].Description == "硬的"
+            && ordered[1].Description == "软的罚分大",
+            "对话框与报告取同一批违规的同一顺序（硬约束优先、罚分从大到小）");
+    }
+
+    /// <summary>
+    /// 只读态与数据来源说明：定位入口只在真能定位时给出，预览与历史结果都要说清看到的是什么。
+    /// </summary>
+    private static void ArrangeReadOnlyLocateAndSourceNotes()
+    {
+        Assert(ArrangeResultText.LocateUnavailableNote(false, false) == "", "可定位时不追加多余说明");
+        Assert(ArrangeResultText.LocateUnavailableNote(true, false).Contains("退出预览"),
+            "预览中要说明定位只作用于当前座位图");
+        Assert(ArrangeResultText.LocateUnavailableNote(true, true).Contains("Esc 退出演示"),
+            "演示模式优先讲退出方式");
+        Assert(ArrangeResultText.HistoryLocateNote.Contains("历史结果")
+            && ArrangeResultText.NoResultNote.Contains("F5"),
+            "历史结果与空结果的说法都要点名下一步");
+        Assert(ArrangeResultText.PreviewSourceNote.Contains("重算违规")
+            && ArrangeResultText.PreviewSourceNote.Contains("不是最近一次排座结果")
+            && ArrangeResultText.PreviewReportButtonNote.Contains("报告仍是最近一次排座结果")
+            && ArrangeResultText.PreviewReportScopeNote.Contains("可能不一致"),
+            "预览态要同时说清标注与报告各自的来源");
+    }
+
+    /// <summary>进度文案里的层名要与报告、统计页同一套中文口径，不能一个界面写英文层级名。</summary>
+    private static void SolveProgressLevelNamesMatchReportLabels()
+    {
+        var cases = new (int Hard, int High, int Medium, int Low, RulePriority Expected)[]
+        {
+            (1, 2, 3, 4, RulePriority.Hard),
+            (0, 2, 3, 4, RulePriority.High),
+            (0, 0, 3, 4, RulePriority.Medium),
+            (0, 0, 0, 4, RulePriority.Low)
+        };
+        foreach (var item in cases)
+        {
+            SolveProgress progress = new SolveProgress
+            {
+                Stage = "退火",
+                HardUnmet = item.Hard,
+                HighUnmet = item.High,
+                MediumUnmet = item.Medium,
+                LowUnmet = item.Low
+            };
+            string text = SolveProgressFormatter.Format(progress, 10);
+            Assert(text.Contains("最高未满足层：" + ReportExportPolicy.PriorityLabel(item.Expected) + "（"),
+                "进度层名应取报告里的中文口径：" + text);
+        }
+        Assert(SolveProgressFormatter.Format(new SolveProgress { Stage = "完成" }, 10).Contains("全部满足"),
+            "各层都没有未满足时仍显示全部满足");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

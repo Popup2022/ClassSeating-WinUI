@@ -425,8 +425,10 @@ namespace ClassSeating.WinUI.Pages
                 locate = (row, col) => _locateSeat(row, col);
             string exportDirectory = ReportExportPolicy.ResolveDirectory(
                 _state.FilePath, AppSettings.GetDefaultDataDirectory());
+            // 没有“定位”链接时说明原因，否则用户会在违规卡片上找一个不存在的入口。
+            string locateNote = locate == null && !allowLocate ? ArrangeResultText.HistoryLocateNote : null;
             await SeatingReportDialog.ShowAsync(XamlRoot, _hwnd, result, snapshot ?? _state.Class,
-                timedOut, locate, (string msg) => _state.RaiseStatus(msg), exportDirectory);
+                timedOut, locate, (string msg) => _state.RaiseStatus(msg), exportDirectory, locateNote);
         }
 
         private void BtnLatestReport_Click(object sender, RoutedEventArgs e)

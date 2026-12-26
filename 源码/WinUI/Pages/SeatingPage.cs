@@ -271,6 +271,13 @@ namespace ClassSeating.WinUI.Pages
             SeatingResult result = _state.LastArrangeResult;
             BtnReport.IsEnabled = result != null;
             TglViolationOverlay.IsEnabled = result != null || _previewing;
+            // 灰掉要能在悬停上找到原因；预览态下还要分别说清标注与报告各自的数据来源，
+            // 否则会以为图上标的还是 XAML 里写的“最近一次排座结果”。
+            string overlayNote = _previewing ? ArrangeResultText.PreviewSourceNote : "";
+            string reportNote = _previewing ? ArrangeResultText.PreviewReportButtonNote : "";
+            SnapshotTip(TglViolationOverlay, TglViolationOverlay.IsEnabled
+                ? overlayNote : ArrangeResultText.NoResultNote);
+            SnapshotTip(BtnReport, BtnReport.IsEnabled ? reportNote : ArrangeResultText.NoResultNote);
             if (result == null)
             {
                 _overlayResult = null;
@@ -308,11 +315,17 @@ namespace ClassSeating.WinUI.Pages
             bool timedOut = result.StopReason == SolveStopReason.TimeLimit;
             string exportDirectory = ReportExportPolicy.ResolveDirectory(
                 _state.FilePath, AppSettings.GetDefaultDataDirectory());
+            // “定位”只作用于当前真实布局：按住快照预览或演示模式时 FocusSeat 会静默返回，
+            // 与其留一个点了没反应的链接，不如收掉入口并说明原因。
+            bool canLocate = !_previewing && !_state.IsPresentationMode;
             await SeatingReportDialog.ShowAsync(this.XamlRoot, _hwnd, result, _state.Class,
                 timedOut,
-                (int row, int col) => { _chart.FocusSeat(row, col); },
+                canLocate ? (Action<int, int>)((int row, int col) => { _chart.FocusSeat(row, col); }) : null,
                 (string msg) => { _state.RaiseStatus(msg); },
-                exportDirectory);
+                exportDirectory,
+                canLocate ? null : ArrangeResultText.LocateUnavailableNote(_previewing,
+                    _state.IsPresentationMode),
+                _previewing ? ArrangeResultText.PreviewReportScopeNote : null);
         }
 
         /// <summary>定位到指定座位（供统计页等外部入口跳转后聚焦违规座位）。</summary>
@@ -529,8 +542,8 @@ namespace ClassSeating.WinUI.Pages
         }
 
         /// <summary>
-        /// 快照按钮/菜单项的悬停说明：首次调用记下 XAML 里的原始文案，之后每次按当前状态追加或去掉置灰原因，
-        /// 保证“灰着”的按钮能在悬停里读到真实原因，可用时又不会被历史原因污染。
+        /// 快照按钮与报告/标注开关等控件的悬停说明：首次调用记下 XAML 里的原始文案，之后每次按当前状态追加或去掉置灰原因，
+        /// 保证“灰着”的按钮能在悬停上读到真实原因，可用时又不会被历史原因污染。
         /// </summary>
         private readonly Dictionary<DependencyObject, string> _snapshotBaseTips = [];
 
