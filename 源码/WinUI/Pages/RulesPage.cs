@@ -36,6 +36,10 @@ namespace ClassSeating.WinUI.Pages
         private readonly List<SeatingRule> _flatRules = [];
         private readonly HashSet<string> _knownFolders = [];
         private readonly HashSet<string> _collapsedFolders = [];
+        /// <summary>筛选态下每个规则架（含子规则架）命中的规则条数，用于“命中 / 共 N 条”计数。</summary>
+        private readonly Dictionary<string, int> _folderMatched = new(StringComparer.Ordinal);
+        /// <summary>“保存规则”按钮在 XAML 里的原说明，首次读取后缓存，避免反复刷新时叠加括号。</summary>
+        private string _applyBaseTooltip;
         private bool _multiSelectMode;
         private readonly HashSet<string> _multiChecked = [];
         private readonly Dictionary<string, CheckBox> _multiChecks = [];
@@ -145,6 +149,8 @@ namespace ClassSeating.WinUI.Pages
 
             _state.ClassChanged += OnClassChanged;
             _state.SeatingChanged += OnSeatingChanged;
+            // 排座开始/结束时工具栏的可用态与悬停原因要立刻跟上，不能等下一次列表刷新才置灰。
+            _state.ArrangingStateChanged += OnArrangingStateChanged;
             _refreshTimer = DispatcherQueue.CreateTimer();
             _refreshTimer.Interval = TimeSpan.FromMilliseconds(200);
             _refreshTimer.IsRepeating = false;
@@ -365,6 +371,20 @@ namespace ClassSeating.WinUI.Pages
         }
 
         /// <summary>
+        /// 规则写操作的只读态前置拦截：无班级、演示模式、排座中三种情况的说法与按钮置灰说明
+        /// 共用同一处措辞（<see cref="RuleShelfFeedback.GuardReason"/>），不再让用户填完整张表单、
+        /// 或点下去才被撤销层用“请稍候再修改文档”这种与规则页无关的说法挡回来。
+        /// </summary>
+        private bool BlockedByReadOnly()
+        {
+            string reason = RuleShelfFeedback.GuardReason(_state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
+            if (reason.Length == 0) return false;
+            _state.RaiseStatus(reason);
+            return true;
+        }
+
+        /// <summary>
         /// 删除类确认的统一入口：破坏性操作默认聚焦“取消”，并且把“确认框没能显示”与
         /// “用户点了取消”分开说明——前者过去会被当成取消，点了删除却毫无反馈。
         /// </summary>
@@ -406,6 +426,16 @@ namespace ClassSeating.WinUI.Pages
             // 排座/座位调整可能连发多次事件，合并为一次刷新；隐藏页只记录待刷新。
             if (!_refreshGate.CanRefreshNow()) return;
             _refreshTimer?.Start();
+        }
+
+        /// <summary>
+        /// 排座开始/结束：立刻复核工具栏按钮的可用态与悬停原因，避免按钮留着可写态的样子、
+        /// 用户点下去才被状态栏挡回来。隐藏页会在重新显示时随列表刷新再复核一次。
+        /// </summary>
+        private void OnArrangingStateChanged()
+        {
+            if (!_refreshGate.CanRefreshNow()) return;
+            UpdateRuleActionButtons();
         }
 
         private void OnClassChanged()
@@ -620,6 +650,7 @@ namespace ClassSeating.WinUI.Pages
                     : string.Format("{0} 条 · 启用 {1} 条", total, enabled);
                 LblRuleFilterSummary.Text = BuildRuleFilterSummary();
                 BtnClearRuleFilters.IsEnabled = IsFiltering;
+                ToolTipService.SetToolTip(BtnClearRuleFilters, RuleShelfFeedback.ClearFilterReason(IsFiltering));
                 RulesEmptyState.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 if (entries.Count == 0)
                 {
@@ -682,34 +713,43 @@ namespace ClassSeating.WinUI.Pages
             bool downVisible = IsMoveNeighbourVisible(siblings, index, 1);
             bool canUp = hasRule && InteractionPolicy.CanMoveRuleUp(index, sortedView, upVisible);
             bool canDown = hasRule && InteractionPolicy.CanMoveRuleDown(index, count, sortedView, downVisible);
-            BtnDuplicateRule.IsEnabled = hasRule;
-            BtnDeleteRule.IsEnabled = hasRule;
-            BtnMoveUp.IsEnabled = canUp;
-            BtnMoveDown.IsEnabled = canDown;
+            // 排座中/演示模式是只读态：工具栏写动作与右键菜单条目同时置灰，悬停给出同一句话的拦截原因，
+            // 不再出现“按钮看起来能点、点下去才被撤销层用‘请稍候再修改文档’挡回来”。
+            string readOnlyNote = RuleShelfFeedback.GuardReason(group != null,
+                _state.IsPresentationMode, _state.IsArranging);
+            bool blocked = readOnlyNote.Length > 0;
+            BtnDuplicateRule.IsEnabled = hasRule && !blocked;
+            BtnDeleteRule.IsEnabled = hasRule && !blocked;
+            BtnMoveUp.IsEnabled = canUp && !blocked;
+            BtnMoveDown.IsEnabled = canDown && !blocked;
             bool alreadyStandalone = hasRule && UndoChangeGuard.RuleAlreadyStandalone(group, rule);
-            BtnMakeStandalone.IsEnabled = hasRule && !alreadyStandalone;
+            BtnMakeStandalone.IsEnabled = hasRule && !alreadyStandalone && !blocked;
             string sortMode = CboSortRules.SelectedIndex == 1 ? "按优先级"
                 : (CboSortRules.SelectedIndex == 2 ? "按名称" : "");
 
-            ToolTipService.SetToolTip(BtnDuplicateRule,
-                hasRule ? "复制当前规则（规则组会连同子规则一起复制）" : "请先选择一条规则");
-            ToolTipService.SetToolTip(BtnDeleteRule,
-                hasRule ? "删除当前规则（可撤销）" : "请先选择一条规则");
-            ToolTipService.SetToolTip(BtnMoveUp,
-                !hasRule ? "请先选择一条规则"
-                : sortedView ? "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再上移"
-                : index <= 0 ? "已在同级规则最上方"
-                : !upVisible ? "上一条同级规则已被当前筛选隐藏，上移不会改变可见顺序；请先清除筛选再调整顺序"
-                : "上移（与同级上一条规则交换顺序）");
-            ToolTipService.SetToolTip(BtnMoveDown,
-                !hasRule ? "请先选择一条规则"
-                : sortedView ? "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再下移"
-                : index < 0 || index >= count - 1 ? "已在同级规则最下方"
-                : !downVisible ? "下一条同级规则已被当前筛选隐藏，下移不会改变可见顺序；请先清除筛选再调整顺序"
-                : "下移（与同级下一条规则交换顺序）");
-            ToolTipService.SetToolTip(BtnMakeStandalone,
-                !hasRule ? "请先选择一条规则"
-                : alreadyStandalone ? "当前规则已独立生效" : "把当前规则移出所属规则组，单独生效");
+            ToolTipService.SetToolTip(BtnDuplicateRule, RuleShelfFeedback.Compose(
+                hasRule ? "复制当前规则（规则组会连同子规则一起复制）" : "请先选择一条规则", readOnlyNote));
+            ToolTipService.SetToolTip(BtnDeleteRule, RuleShelfFeedback.Compose(
+                hasRule ? "删除当前规则（可撤销）" : "请先选择一条规则", readOnlyNote));
+            ToolTipService.SetToolTip(BtnMoveUp, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.MoveReason(true, hasRule, sortedView, sortMode, index, count, upVisible),
+                readOnlyNote));
+            ToolTipService.SetToolTip(BtnMoveDown, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.MoveReason(false, hasRule, sortedView, sortMode, index, count, downVisible),
+                readOnlyNote));
+            ToolTipService.SetToolTip(BtnMakeStandalone, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.StandaloneReason(hasRule, alreadyStandalone), readOnlyNote));
+            // “保存规则”由编辑器的脏标记管可用态，只读态不改它的可用态，但提前把拦截原因写在悬停里，
+            // 免得用户填完整张表单、按下保存才知道此刻不能改。
+            if (BtnApply != null)
+            {
+                if (_applyBaseTooltip == null)
+                {
+                    object raw = ToolTipService.GetToolTip(BtnApply);
+                    _applyBaseTooltip = raw as string ?? "";
+                }
+                ToolTipService.SetToolTip(BtnApply, RuleShelfFeedback.Compose(_applyBaseTooltip, readOnlyNote));
+            }
         }
 
         /// <summary>按当前座位评估一次，给列表中的规则提供未满足提示。</summary>
@@ -865,6 +905,8 @@ namespace ClassSeating.WinUI.Pages
                 if (rule == null || !RuleTree.IsCompositeRule(rule) || rule.ChildRuleIds == null) continue;
                 foreach (string id in rule.ChildRuleIds) childIds.Add(id);
             }
+
+            ComputeMatchedFolderCounts(rules, folders, childIds);
 
             HashSet<string> visitedRules = [];
             HashSet<string> visitedFolders = [];
@@ -1206,13 +1248,15 @@ namespace ClassSeating.WinUI.Pages
             grid.Children.Add(title);
 
             int ruleCount = CountRulesInFolder(folder.Id);
+            int matchedCount = _folderMatched.TryGetValue(folder.Id ?? "", out int hit) ? hit : 0;
             TextBlock count = new()
             {
-                Text = ruleCount + " 条",
+                Text = RuleShelfFeedback.FolderCountLabel(ruleCount, matchedCount, IsFiltering),
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = Visuals.Brush(palette.SeatSubText)
             };
+            ToolTipService.SetToolTip(count, RuleShelfFeedback.FolderCountTip(ruleCount, matchedCount, IsFiltering));
             Grid.SetColumn(count, 2);
             grid.Children.Add(count);
 
@@ -1249,6 +1293,47 @@ namespace ClassSeating.WinUI.Pages
         private int CountRulesInFolder(string folderId)
         {
             return CountRulesInFolder(folderId, []);
+        }
+
+        /// <summary>
+        /// 统计每个规则架（含子规则架）在当前筛选下命中的条数：
+        /// 折叠的规则架不在列表里展开，但条数仍按“架内命中”算，避免筛选后架上的数字与列表对不上。
+        /// </summary>
+        private void ComputeMatchedFolderCounts(List<SeatingRule> rules, List<RuleFolder> folders,
+            HashSet<string> childIds)
+        {
+            _folderMatched.Clear();
+            if (!IsFiltering || rules == null || folders == null) return;
+
+            Dictionary<string, int> direct = new(StringComparer.Ordinal);
+            foreach (SeatingRule rule in rules)
+            {
+                if (rule == null || childIds != null && childIds.Contains(rule.Id)) continue;
+                string folderId = rule.FolderId ?? "";
+                if (folderId.Length == 0) continue;
+                if (!MatchesFilter(rule) && !HasVisibleDescendant(rule)) continue;
+                direct.TryGetValue(folderId, out int hit);
+                direct[folderId] = hit + 1;
+            }
+            foreach (RuleFolder folder in folders)
+            {
+                if (folder == null || string.IsNullOrEmpty(folder.Id)) continue;
+                _folderMatched[folder.Id] = SumMatchedInFolder(folder.Id, direct, folders, []);
+            }
+        }
+
+        private static int SumMatchedInFolder(string folderId, Dictionary<string, int> direct,
+            List<RuleFolder> folders, HashSet<string> visited)
+        {
+            if (!visited.Add(folderId)) return 0;
+            int total = direct.TryGetValue(folderId, out int hit) ? hit : 0;
+            foreach (RuleFolder child in folders)
+            {
+                if (child == null || string.IsNullOrEmpty(child.Id)) continue;
+                if (!string.Equals(child.ParentId ?? "", folderId, StringComparison.Ordinal)) continue;
+                total += SumMatchedInFolder(child.Id, direct, folders, visited);
+            }
+            return total;
         }
 
         private int CountRulesInFolder(string folderId, HashSet<string> visited)
@@ -1537,6 +1622,15 @@ namespace ClassSeating.WinUI.Pages
             CheckBox box = sender as CheckBox;
             SeatingRule rule = box == null ? null : box.Tag as SeatingRule;
             if (rule == null) return;
+            // 只读态先按规则页自己的说法拦截，并把复选框退回模型当前值，
+            // 避免落到撤销层那句与规则页无关的“请稍候再修改文档”。
+            if (BlockedByReadOnly())
+            {
+                _suppress = true;
+                box.IsChecked = rule.IsEnabled;
+                _suppress = false;
+                return;
+            }
             if (!_state.PushUndo(box.IsChecked == true ? "启用规则" : "停用规则"))
             {
                 _suppress = true;
@@ -3123,6 +3217,8 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             List<SeatingRule> rules = group.Rules;
+            // 只读态在一系列校验与确认框之前就说明，避免改完整张表单才被撤销层用“修改文档”挡回来。
+            if (BlockedByReadOnly()) return;
 
             bool studentSubject = !rule.IsComposite
                 && (info.Subject == RuleSubjectKind.StudentSet || info.Subject == RuleSubjectKind.StudentPair);
@@ -3397,7 +3493,13 @@ namespace ClassSeating.WinUI.Pages
         private async Task CreateFolderAsync(RuleFolder parent)
         {
             ClassGroup group = _state.Class;
-            if (group == null) return;
+            if (group == null)
+            {
+                _state.RaiseStatus(WorkflowText.NoClassStatus);
+                return;
+            }
+            // 与名单/班级信息同一处理：只读态在弹输入框之前就说明，别让用户填完名称才被撤销层挡下。
+            if (BlockedByReadOnly()) return;
             string label = parent == null
                 ? "规则架名称（可再嵌套子规则架）"
                 : "在“" + parent.Name + "”中新建子规则架";
@@ -3434,6 +3536,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 ClassGroup group = _state.Class;
                 if (folder == null || group == null) return;
+                if (BlockedByReadOnly()) return;
                 string name = await DialogHelper.InputAsync(DialogRoot, "重命名规则架", "规则架名称", folder.Name,
                     "规则架名称不能为空。");
                 if (string.IsNullOrWhiteSpace(name)) return;
@@ -3465,6 +3568,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 ClassGroup group = _state.Class;
                 if (folder == null || group == null) return;
+                if (BlockedByReadOnly()) return;
                 int ruleCount = CountRulesInFolder(folder.Id);
                 int childCount = group.RuleFolders == null ? 0
                     : group.RuleFolders.Count(f => f.ParentId == folder.Id);
@@ -3566,6 +3670,7 @@ namespace ClassSeating.WinUI.Pages
         {
             folderId ??= "";
             if (rule == null) return;
+            if (BlockedByReadOnly()) return;
             // 子规则在列表里跟随所属规则组显示，规则架只作用于顶层规则；
             // 直接写 FolderId 界面毫无变化，还会谎报“已移动”。
             if (rule.Id != null && _state.Class != null
@@ -3575,10 +3680,15 @@ namespace ClassSeating.WinUI.Pages
                     + "”是规则组内的子规则，位置跟随所属规则组；如需单独归类，请先设为独立生效");
                 return;
             }
-            if (string.Equals(rule.FolderId ?? "", folderId, StringComparison.Ordinal)) return;
             string targetName = string.IsNullOrEmpty(folderId)
                 ? "根目录"
                 : _state.Class?.RuleFolders?.Find(f => f.Id == folderId)?.Name ?? "规则架";
+            if (string.Equals(rule.FolderId ?? "", folderId, StringComparison.Ordinal))
+            {
+                // 菜单里“当前位置”是置灰的，但多选与键盘路径可能仍会走到这里：静默返回会让人以为没响应。
+                _state.RaiseStatus(RuleShelfFeedback.MoveUnchangedStatus(targetName));
+                return;
+            }
             if (!_state.PushUndo("移动规则到规则架")) return;
             rule.FolderId = folderId;
             if (!string.IsNullOrEmpty(folderId)) _collapsedFolders.Remove(folderId);
@@ -3591,15 +3701,28 @@ namespace ClassSeating.WinUI.Pages
         private void MoveFolder(RuleFolder folder, string parentId)
         {
             parentId ??= "";
-            if (folder == null || string.Equals(folder.ParentId ?? "", parentId, StringComparison.Ordinal)) return;
-            if (!string.IsNullOrEmpty(parentId) && IsFolderInside(parentId, folder.Id)) return;
+            if (folder == null) return;
+            if (BlockedByReadOnly()) return;
+            string parentName = string.IsNullOrEmpty(parentId)
+                ? "顶层"
+                : _state.Class?.RuleFolders?.Find(f => f.Id == parentId)?.Name ?? "规则架";
+            if (string.Equals(folder.ParentId ?? "", parentId, StringComparison.Ordinal))
+            {
+                _state.RaiseStatus(RuleShelfFeedback.FolderMoveUnchangedStatus(parentName));
+                return;
+            }
+            if (!string.IsNullOrEmpty(parentId) && IsFolderInside(parentId, folder.Id))
+            {
+                _state.RaiseStatus(RuleShelfFeedback.FolderMoveCycleStatus(folder.Name));
+                return;
+            }
             if (!_state.PushUndo("移动规则架")) return;
             folder.ParentId = parentId;
             if (!string.IsNullOrEmpty(parentId)) _collapsedFolders.Remove(parentId);
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
             RefreshRules();
-            _state.RaiseStatus("已移动规则架：“" + folder.Name + "”");
+            _state.RaiseStatus(RuleShelfFeedback.FolderMovedStatus(folder.Name, parentName));
         }
 
         private List<SeatingRule> GetCheckedRules()
@@ -3647,30 +3770,47 @@ namespace ClassSeating.WinUI.Pages
 
         private void SetCheckedRulesEnabled(bool enabled)
         {
+            if (BlockedByReadOnly()) return;
             List<SeatingRule> rules = GetCheckedRules();
-            if (rules.Count == 0) return;
+            if (rules.Count == 0)
+            {
+                _state.RaiseStatus(RuleShelfFeedback.BatchReason(0));
+                return;
+            }
             if (UndoChangeGuard.RulesAlreadyAtEnabledState(rules, enabled))
             {
-                _state.RaiseStatus("已勾选的规则已经全部" + (enabled ? "启用" : "停用"));
+                _state.RaiseStatus(RuleShelfFeedback.BatchEnabledUnchangedStatus(enabled, rules.Count));
                 return;
             }
             if (!_state.PushUndo(enabled ? "批量启用规则" : "批量停用规则")) return;
-            foreach (SeatingRule rule in rules) rule.IsEnabled = enabled;
+            int changed = 0;
+            foreach (SeatingRule rule in rules)
+            {
+                if (rule == null || rule.IsEnabled == enabled) continue;
+                rule.IsEnabled = enabled;
+                changed++;
+            }
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
             RefreshRules();
-            _state.RaiseStatus((enabled ? "已启用 " : "已停用 ") + rules.Count + " 条规则");
+            _state.RaiseStatus(RuleShelfFeedback.BatchEnabledStatus(enabled, rules.Count, changed));
         }
 
         private async void BatchDeleteChecked()
         {
             await DialogHelper.RunGuardedAsync(DialogRoot, "批量删除规则", async () =>
             {
+                if (BlockedByReadOnly()) return;
                 ClassGroup group = _state.Class;
                 List<SeatingRule> rules = GetCheckedRules();
-                if (rules.Count == 0 || group == null) return;
+                if (rules.Count == 0)
+                {
+                    _state.RaiseStatus(RuleShelfFeedback.BatchReason(0));
+                    return;
+                }
+                if (group == null) return;
                 if (!await ConfirmDestructiveAsync("批量删除规则",
-                    "确定删除已勾选的 " + rules.Count + " 条规则吗？此操作可撤销。", "删除")) return;
+                    RuleShelfFeedback.BatchDeleteConfirm(group, rules), "删除")) return;
                 if (!EnsureCurrentClass(group, "批量删除规则")) return;
 
                 // 撤销/重做会替换规则对象，只保留按 Id 仍存在于当前列表中的活规则。
@@ -3730,18 +3870,25 @@ namespace ClassSeating.WinUI.Pages
             }
 
             MenuFlyoutItem selectAll = new() { Text = "全选当前显示的规则", IsEnabled = _flatRules.Count > 0 };
+            ToolTipService.SetToolTip(selectAll, RuleShelfFeedback.SelectAllReason(_flatRules.Count));
             selectAll.Click += (_, _) => { SelectAllVisibleRules(); };
             flyout.Items.Add(selectAll);
             MenuFlyoutItem clear = new() { Text = "取消全部勾选", IsEnabled = _multiChecked.Count > 0 };
+            ToolTipService.SetToolTip(clear, RuleShelfFeedback.ClearCheckedReason(_multiChecked.Count));
             clear.Click += (_, _) => { ClearCheckedRules(); };
             flyout.Items.Add(clear);
 
             List<SeatingRule> checkedRules = GetCheckedRules();
+            string readOnlyNote = RuleShelfFeedback.GuardReason(_state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
             MenuFlyoutSubItem batch = new()
             {
                 Text = "批量操作（已勾选 " + checkedRules.Count + " 条）",
-                IsEnabled = checkedRules.Count > 0
+                // 只读态或一条都没勾选时，子菜单是灰的；原因写进悬停说明，不再只留一个灰菜单。
+                IsEnabled = checkedRules.Count > 0 && readOnlyNote.Length == 0
             };
+            ToolTipService.SetToolTip(batch, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.BatchReason(checkedRules.Count), readOnlyNote));
             MenuFlyoutItem enable = new() { Text = "批量启用" };
             enable.Click += (_, _) => { SetCheckedRulesEnabled(true); };
             batch.Items.Add(enable);
@@ -3804,10 +3951,18 @@ namespace ClassSeating.WinUI.Pages
 
         private void BatchMoveCheckedToFolder(string folderId)
         {
+            if (BlockedByReadOnly()) return;
             List<SeatingRule> checkedRules = GetCheckedRules();
-            if (checkedRules.Count == 0) return;
+            if (checkedRules.Count == 0)
+            {
+                _state.RaiseStatus(RuleShelfFeedback.BatchReason(0));
+                return;
+            }
             folderId ??= "";
             if (_state.Class == null) return;
+            string targetName = string.IsNullOrEmpty(folderId)
+                ? "根目录"
+                : _state.Class?.RuleFolders?.Find(f => f.Id == folderId)?.Name ?? "规则架";
             // 规则架只决定顶层规则的位置，子规则跟随所属规则组显示，跳过以免写入无效的归属并谎报数量。
             List<SeatingRule> rules = [];
             int skipped = 0;
@@ -3823,25 +3978,27 @@ namespace ClassSeating.WinUI.Pages
             }
             if (rules.Count == 0)
             {
-                _state.RaiseStatus("已勾选的规则都是规则组内的子规则，位置跟随所属规则组；如需单独归类，请先设为独立生效");
+                _state.RaiseStatus(RuleShelfFeedback.BatchMoveAllChildrenStatus(skipped));
                 return;
             }
             if (rules.TrueForAll(r => string.Equals(r.FolderId ?? "", folderId, StringComparison.Ordinal)))
             {
-                _state.RaiseStatus("已勾选的规则已经在该位置");
+                _state.RaiseStatus(RuleShelfFeedback.BatchMoveUnchangedStatus(targetName, rules.Count));
                 return;
             }
             if (!_state.PushUndo("批量移动规则")) return;
-            foreach (SeatingRule rule in rules) rule.FolderId = folderId;
+            int moved = 0;
+            foreach (SeatingRule rule in rules)
+            {
+                if (string.Equals(rule.FolderId ?? "", folderId, StringComparison.Ordinal)) continue;
+                rule.FolderId = folderId;
+                moved++;
+            }
             if (!string.IsNullOrEmpty(folderId)) _collapsedFolders.Remove(folderId);
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
             RefreshRules();
-            string targetName = string.IsNullOrEmpty(folderId)
-                ? "根目录"
-                : _state.Class?.RuleFolders?.Find(f => f.Id == folderId)?.Name ?? "规则架";
-            _state.RaiseStatus("已将 " + rules.Count + " 条规则移动到" + targetName
-                + (skipped > 0 ? "（另有 " + skipped + " 条子规则跟随所属规则组，未移动）" : ""));
+            _state.RaiseStatus(RuleShelfFeedback.BatchMoveStatus(targetName, checkedRules.Count, moved, skipped));
         }
 
         private void FolderItem_RightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -3855,7 +4012,16 @@ namespace ClassSeating.WinUI.Pages
         private void ShowFolderContextMenu(ListViewItem item, RuleFolder folder, Windows.Foundation.Point position)
         {
             MenuFlyout flyout = new();
-            MenuFlyoutItem newSub = new() { Text = "新建子规则架…" };
+            // 规则架的增删改同样是写操作：只读态给出与工具栏一致的原因，而不是让人点下去没反应。
+            string readOnlyNote = RuleShelfFeedback.GuardReason(_state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
+            MenuFlyoutItem newSub = new()
+            {
+                Text = "新建子规则架…",
+                IsEnabled = readOnlyNote.Length == 0
+            };
+            ToolTipService.SetToolTip(newSub, RuleShelfFeedback.Compose(
+                "在当前规则架里再建一层子规则架", readOnlyNote));
             newSub.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(DialogRoot, "新建子规则架",
@@ -3863,7 +4029,13 @@ namespace ClassSeating.WinUI.Pages
             };
             flyout.Items.Add(newSub);
 
-            MenuFlyoutItem rename = new() { Text = "重命名规则架…" };
+            MenuFlyoutItem rename = new()
+            {
+                Text = "重命名规则架…",
+                IsEnabled = readOnlyNote.Length == 0
+            };
+            ToolTipService.SetToolTip(rename, RuleShelfFeedback.Compose(
+                "修改当前规则架的名称（只改分组名称，不影响规则效果）", readOnlyNote));
             rename.Click += (_, _) => { RenameFolderAsync(folder); };
             flyout.Items.Add(rename);
 
@@ -3872,12 +4044,25 @@ namespace ClassSeating.WinUI.Pages
             expand.Click += (_, _) => { ToggleFolder(folder); };
             flyout.Items.Add(expand);
 
-            MenuFlyoutSubItem move = new() { Text = "移动到其他规则架", Tag = folder };
+            MenuFlyoutSubItem move = new()
+            {
+                Text = "移动到其他规则架",
+                Tag = folder,
+                IsEnabled = readOnlyNote.Length == 0
+            };
+            ToolTipService.SetToolTip(move, RuleShelfFeedback.Compose(
+                "把当前规则架连同其中的子规则架一起换个上级", readOnlyNote));
             FillMoveToFolderMenu(move, folder.ParentId ?? "", folder.Id);
             flyout.Items.Add(move);
 
             flyout.Items.Add(new MenuFlyoutSeparator());
-            MenuFlyoutItem delete = new() { Text = "删除规则架…" };
+            MenuFlyoutItem delete = new()
+            {
+                Text = "删除规则架…",
+                IsEnabled = readOnlyNote.Length == 0
+            };
+            ToolTipService.SetToolTip(delete, RuleShelfFeedback.Compose(
+                "只删除分组，架内规则会回到上一级继续生效", readOnlyNote));
             delete.Click += (_, _) => { DeleteFolderAsync(folder); };
             flyout.Items.Add(delete);
             flyout.ShowAt(item, position);
@@ -3945,6 +4130,7 @@ namespace ClassSeating.WinUI.Pages
         {
             await DialogHelper.RunGuardedAsync(DialogRoot, "复制规则", async () =>
             {
+                if (BlockedByReadOnly()) return;
                 SeatingRule source = GetSelectedRule();
                 ClassGroup group = _state.Class;
                 if (source == null || group == null) return;
@@ -3990,25 +4176,40 @@ namespace ClassSeating.WinUI.Pages
         private void MoreRulesMenu_Opening(object sender, object e)
         {
             FillPresetMenu(MenuPresets);
+            string readOnlyNote = RuleShelfFeedback.GuardReason(_state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
+            bool canPaste = _state.Class != null && !_pasteBusy && readOnlyNote.Length == 0;
             MenuCopyRules.IsEnabled = GetSelectedRule() != null;
-            MenuPasteRules.IsEnabled = _state.Class != null && !_pasteBusy;
-            ToolTipService.SetToolTip(MenuCopyRules, GetSelectedRule() != null
-                ? "复制当前规则（含子规则）到剪贴板，供其他班级粘贴"
-                : "请先选择一条规则");
-            ToolTipService.SetToolTip(MenuPasteRules, _state.Class == null
-                ? WorkflowText.NoClassStatus
-                : (_pasteBusy ? "正在粘贴规则，请稍候" : "从剪贴板粘贴规则到当前班级"));
+            MenuPasteRules.IsEnabled = canPaste;
+            ToolTipService.SetToolTip(MenuCopyRules, RuleShelfFeedback.CopyTreeReason(GetSelectedRule() != null));
+            ToolTipService.SetToolTip(MenuPasteRules, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.PasteReason(_state.Class != null, _pasteBusy), readOnlyNote));
         }
 
         private void FillPresetMenu(MenuFlyoutSubItem menu)
         {
             menu.Items.Clear();
+            // 预设会写入当前班级的规则列表，与其余写动作同样受只读态约束（更多菜单与规则右键菜单同一判定）。
+            string readOnlyNote = RuleShelfFeedback.GuardReason(_state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
             foreach (RulePreset preset in RulePresets.All())
             {
                 RulePreset captured = preset;
-                MenuFlyoutItem item = new() { Text = captured.Name };
-                if (!string.IsNullOrEmpty(captured.Description))
-                    ToolTipService.SetToolTip(item, captured.Description);
+                MenuFlyoutItem item = new()
+                {
+                    Text = captured.Name,
+                    IsEnabled = readOnlyNote.Length == 0
+                };
+                string baseTip = captured.Description ?? "";
+                if (readOnlyNote.Length > 0)
+                {
+                    ToolTipService.SetToolTip(item, RuleShelfFeedback.Compose(
+                        baseTip.Length == 0 ? "把该预设的规则加入当前班级（可撤销）" : baseTip, readOnlyNote));
+                }
+                else if (!string.IsNullOrEmpty(baseTip))
+                {
+                    ToolTipService.SetToolTip(item, baseTip);
+                }
                 AutomationProperties.SetName(item, "应用预设：" + captured.Name);
                 item.Click += (_, _) => { ApplyPreset(captured); };
                 menu.Items.Add(item);
@@ -4056,6 +4257,8 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("正在粘贴规则，请稍候");
                 return;
             }
+            // 只读态不去读剪贴板、也不弹确认框，理由与入口置灰说明同一句话。
+            if (BlockedByReadOnly()) return;
             _pasteBusy = true;
             try
             {
@@ -4164,6 +4367,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 ClassGroup group = _state.Class;
                 if (group == null || preset == null) return;
+                if (BlockedByReadOnly()) return;
                 if (!await ConfirmDiscardEditorAsync()) return;
                 if (!EnsureCurrentClass(group, "应用预设")) return;
                 StringBuilder sb = new();
@@ -4173,6 +4377,9 @@ namespace ClassSeating.WinUI.Pages
                     sb.Append(i == 0 ? "" : "、").Append(RuleTree.DisplayName(preset.Rules[i]));
                 }
                 sb.Append("\n\n选择“追加”保留现有规则（只跳过当前已启用且独立生效的等价规则；已停用或仅作子规则的不算重复）；选择“清空后替换”会先删除当前全部规则。");
+                // 预设只换规则、不动规则架：不说明的话，按“替换”字面意思操作的人会以为空架也会被清掉。
+                int folderCount = group.RuleFolders?.Count ?? 0;
+                sb.Append(RuleShelfFeedback.PresetReplaceNote(folderCount));
 
                 ContentDialog dialog = new()
                 {
@@ -4215,6 +4422,7 @@ namespace ClassSeating.WinUI.Pages
                 RefreshRules();
                 QueueFocusRuleList();
                 string message = "已" + (replace ? "应用" : "追加") + "预设“" + preset.Name + "”";
+                if (replace) message += RuleShelfFeedback.PresetReplacedStatus(folderCount);
                 if (skippedDuplicates > 0) message += "（跳过 " + skippedDuplicates + " 条重复规则）";
                 message += "，可用 Ctrl+Z 撤销";
                 _state.RaiseStatus(message);
@@ -4225,11 +4433,19 @@ namespace ClassSeating.WinUI.Pages
         {
             await DialogHelper.RunGuardedAsync(DialogRoot, "删除规则", async () =>
             {
+                if (BlockedByReadOnly()) return;
                 ClassGroup group = _state.Class;
                 SeatingRule rule = GetSelectedRule();
-                if (rule == null || group == null) return;
+                if (rule == null || group == null)
+                {
+                    _state.RaiseStatus("请先选择一条规则");
+                    return;
+                }
+                // 删除规则组不会连带删掉子规则，删除子规则会让上级规则组减员：
+                // 过去确认框只说“可撤销”，用户在结果列表里才发现规则还在/规则组空了。
+                RuleShelfFeedback.RuleDeleteImpact impact = RuleShelfFeedback.AnalyzeRuleDelete(group, rule);
                 if (!await ConfirmDestructiveAsync("删除规则",
-                    "确定删除规则“" + RuleTree.DisplayName(rule) + "”吗？此操作可撤销。", "删除")) return;
+                    RuleShelfFeedback.DeleteRuleConfirm(RuleTree.DisplayName(rule), impact), "删除")) return;
                 if (!EnsureCurrentClass(group, "删除规则")) return;
                 // 等待确认期间可能撤销/重做，原引用不再是当前规则列表中的对象。
                 SeatingRule liveRule = RuleTree.Find(group.Rules, rule.Id);
@@ -4262,20 +4478,25 @@ namespace ClassSeating.WinUI.Pages
 
         private void BtnMoveUp_Click(object sender, RoutedEventArgs e)
         {
-            if (CboSortRules.SelectedIndex != 0)
+            if (BlockedByReadOnly()) return;
+            bool sortedView = CboSortRules.SelectedIndex != 0;
+            string sortMode = CboSortRules.SelectedIndex == 1 ? "按优先级"
+                : (CboSortRules.SelectedIndex == 2 ? "按名称" : "");
+            SeatingRule rule = GetSelectedRule();
+            if (rule == null || _state.Class == null)
             {
-                _state.RaiseStatus("当前排序只改变显示顺序；请先切换为“按层级”再上移/下移");
+                _state.RaiseStatus("请先选择一条规则");
                 return;
             }
-            SeatingRule rule = GetSelectedRule();
-            if (rule == null || _state.Class == null) return;
             List<SeatingRule> siblings = GetRuleSiblings(rule);
             int index = siblings.IndexOf(rule);
             bool neighbourVisible = IsMoveNeighbourVisible(siblings, index, -1);
-            if (!InteractionPolicy.CanMoveRuleUp(index, false, neighbourVisible))
+            if (!InteractionPolicy.CanMoveRuleUp(index, sortedView, neighbourVisible))
             {
-                if (index > 0 && !neighbourVisible)
-                    _state.RaiseStatus("上一条同级规则已被当前筛选隐藏，上移不会改变可见顺序；请先清除筛选再调整顺序");
+                // 置灰原因、悬停说明与这里的拦截语取自同一句话。
+                string note = RuleShelfFeedback.MoveBlockedNote(true, sortedView, sortMode, index,
+                    siblings.Count, neighbourVisible);
+                if (note.Length > 0) _state.RaiseStatus(note);
                 return;
             }
             if (!RuleTree.CanMoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, -1)) return;
@@ -4289,20 +4510,24 @@ namespace ClassSeating.WinUI.Pages
 
         private void BtnMoveDown_Click(object sender, RoutedEventArgs e)
         {
-            if (CboSortRules.SelectedIndex != 0)
+            if (BlockedByReadOnly()) return;
+            bool sortedView = CboSortRules.SelectedIndex != 0;
+            string sortMode = CboSortRules.SelectedIndex == 1 ? "按优先级"
+                : (CboSortRules.SelectedIndex == 2 ? "按名称" : "");
+            SeatingRule rule = GetSelectedRule();
+            if (rule == null || _state.Class == null)
             {
-                _state.RaiseStatus("当前排序只改变显示顺序；请先切换为“按层级”再上移/下移");
+                _state.RaiseStatus("请先选择一条规则");
                 return;
             }
-            SeatingRule rule = GetSelectedRule();
-            if (rule == null || _state.Class == null) return;
             List<SeatingRule> siblings = GetRuleSiblings(rule);
             int index = siblings.IndexOf(rule);
             bool neighbourVisible = IsMoveNeighbourVisible(siblings, index, 1);
-            if (!InteractionPolicy.CanMoveRuleDown(index, siblings.Count, false, neighbourVisible))
+            if (!InteractionPolicy.CanMoveRuleDown(index, siblings.Count, sortedView, neighbourVisible))
             {
-                if (index >= 0 && index < siblings.Count - 1 && !neighbourVisible)
-                    _state.RaiseStatus("下一条同级规则已被当前筛选隐藏，下移不会改变可见顺序；请先清除筛选再调整顺序");
+                string note = RuleShelfFeedback.MoveBlockedNote(false, sortedView, sortMode, index,
+                    siblings.Count, neighbourVisible);
+                if (note.Length > 0) _state.RaiseStatus(note);
                 return;
             }
             if (!RuleTree.CanMoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, 1)) return;
@@ -4316,11 +4541,17 @@ namespace ClassSeating.WinUI.Pages
 
         private void BtnMakeStandalone_Click(object sender, RoutedEventArgs e)
         {
+            if (BlockedByReadOnly()) return;
             SeatingRule rule = GetSelectedRule();
-            if (rule == null || _state.Class == null) return;
+            if (rule == null || _state.Class == null)
+            {
+                _state.RaiseStatus("请先选择一条规则");
+                return;
+            }
             if (UndoChangeGuard.RuleAlreadyStandalone(_state.Class, rule))
             {
-                _state.RaiseStatus("该规则已经是独立规则");
+                // 与按钮置灰原因同一句话（过去一处说“已经是独立规则”，一处说“已独立生效”）。
+                _state.RaiseStatus(RuleShelfFeedback.StandaloneBlockedNote(true));
                 return;
             }
             // 只改 Usage 不够：RuleEngine 仍会把它当作某个组合的子规则，必须从所有上级规则组里移除
@@ -4391,6 +4622,7 @@ namespace ClassSeating.WinUI.Pages
         private void ToggleRuleEnabled(SeatingRule rule)
         {
             if (rule == null) return;
+            if (BlockedByReadOnly()) return;
             if (!_state.PushUndo(rule.IsEnabled ? "停用规则" : "启用规则")) return;
             rule.IsEnabled = !rule.IsEnabled;
             _state.MarkDirty();
@@ -4421,10 +4653,16 @@ namespace ClassSeating.WinUI.Pages
             edit.Click += (_, _) => { EditSelected(); };
             flyout.Items.Add(edit);
 
+            // 右键菜单里的启停与工具栏复选框同一动作，只读态要给出同样的拦截说明而不是灰着不解释。
+            string readOnlyNote = RuleShelfFeedback.GuardReason(_state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
             MenuFlyoutItem toggle = new()
             {
-                Text = rule.IsEnabled ? "停用此规则" : "启用此规则"
+                Text = rule.IsEnabled ? "停用此规则" : "启用此规则",
+                IsEnabled = readOnlyNote.Length == 0
             };
+            ToolTipService.SetToolTip(toggle, RuleShelfFeedback.Compose(
+                rule.IsEnabled ? "停用该规则（停用后不参与评分）" : "启用该规则", readOnlyNote));
             toggle.Click += (_, _) => { ToggleRuleEnabled(rule); };
             flyout.Items.Add(toggle);
 
@@ -4443,19 +4681,29 @@ namespace ClassSeating.WinUI.Pages
 
             flyout.Items.Add(new MenuFlyoutSeparator());
 
-            MenuFlyoutItem duplicate = new() { Text = "复制此规则" };
+            MenuFlyoutItem duplicate = new()
+            {
+                Text = "复制此规则",
+                IsEnabled = readOnlyNote.Length == 0
+            };
+            ToolTipService.SetToolTip(duplicate, RuleShelfFeedback.Compose(
+                "复制当前规则（规则组会连同子规则一起复制）", readOnlyNote));
             duplicate.Click += (_, _) => { BtnDuplicateRule_Click(null, null); };
             flyout.Items.Add(duplicate);
 
             MenuFlyoutItem copyTree = new() { Text = "复制规则（含子规则）到剪贴板" };
+            ToolTipService.SetToolTip(copyTree, RuleShelfFeedback.CopyTreeReason(true));
             copyTree.Click += (_, _) => { MenuCopyRules_Click(null, null); };
             flyout.Items.Add(copyTree);
 
             MenuFlyoutItem paste = new()
             {
                 Text = "粘贴规则",
-                IsEnabled = _state.Class != null && !_pasteBusy
+                IsEnabled = _state.Class != null && !_pasteBusy && readOnlyNote.Length == 0
             };
+            // 与“更多”菜单里的粘贴项共用同一套说法（过去右键菜单只是灰着，不说明为什么）。
+            ToolTipService.SetToolTip(paste, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.PasteReason(_state.Class != null, _pasteBusy), readOnlyNote));
             paste.Click += (_, _) => { MenuPasteRules_Click(null, null); };
             flyout.Items.Add(paste);
 
@@ -4471,35 +4719,40 @@ namespace ClassSeating.WinUI.Pages
             MenuFlyoutItem moveUp = new()
             {
                 Text = "上移",
-                IsEnabled = InteractionPolicy.CanMoveRuleUp(ruleIndex, sortedView, upVisible)
+                IsEnabled = readOnlyNote.Length == 0
+                    && InteractionPolicy.CanMoveRuleUp(ruleIndex, sortedView, upVisible)
             };
-            if (sortedView)
-                ToolTipService.SetToolTip(moveUp, "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再上移");
-            else if (ruleIndex > 0 && !upVisible)
-                ToolTipService.SetToolTip(moveUp, "上一条同级规则已被当前筛选隐藏，上移不会改变可见顺序");
+            // 说明与工具栏按钮逐字同源：包括边界处的“已在同级规则最上方”和“先清除筛选”的后半句。
+            ToolTipService.SetToolTip(moveUp, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.MoveReason(true, true, sortedView, sortMode, ruleIndex, ruleCount, upVisible),
+                readOnlyNote));
             moveUp.Click += (_, _) => { BtnMoveUp_Click(null, null); };
             flyout.Items.Add(moveUp);
 
             MenuFlyoutItem moveDown = new()
             {
                 Text = "下移",
-                IsEnabled = InteractionPolicy.CanMoveRuleDown(ruleIndex, ruleCount, sortedView, downVisible)
+                IsEnabled = readOnlyNote.Length == 0
+                    && InteractionPolicy.CanMoveRuleDown(ruleIndex, ruleCount, sortedView, downVisible)
             };
-            if (sortedView)
-                ToolTipService.SetToolTip(moveDown, "当前" + sortMode + "排序只改变显示顺序；请先切回“按层级”再下移");
-            else if (ruleIndex >= 0 && ruleIndex < ruleCount - 1 && !downVisible)
-                ToolTipService.SetToolTip(moveDown, "下一条同级规则已被当前筛选隐藏，下移不会改变可见顺序");
+            ToolTipService.SetToolTip(moveDown, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.MoveReason(false, true, sortedView, sortMode, ruleIndex, ruleCount, downVisible),
+                readOnlyNote));
             moveDown.Click += (_, _) => { BtnMoveDown_Click(null, null); };
             flyout.Items.Add(moveDown);
 
             List<SeatingRule> parents = _state.Class == null
                 ? []
                 : RuleTree.GetParentGroups(_state.Class.Rules, rule.Id);
+            // “设为独立生效”的判定与工具栏共用 UndoChangeGuard，说明共用同一句话（过去右键菜单灰着不给原因）。
+            bool alreadyStandalone = UndoChangeGuard.RuleAlreadyStandalone(_state.Class, rule);
             MenuFlyoutItem standalone = new()
             {
                 Text = "设为独立生效",
-                IsEnabled = parents.Count > 0 || rule.Usage != RuleUsage.Standalone
+                IsEnabled = readOnlyNote.Length == 0 && !alreadyStandalone
             };
+            ToolTipService.SetToolTip(standalone, RuleShelfFeedback.Compose(
+                RuleShelfFeedback.StandaloneReason(true, alreadyStandalone), readOnlyNote));
             standalone.Click += (_, _) => { BtnMakeStandalone_Click(null, null); };
             flyout.Items.Add(standalone);
 
@@ -4511,7 +4764,13 @@ namespace ClassSeating.WinUI.Pages
             }
 
             flyout.Items.Add(new MenuFlyoutSeparator());
-            MenuFlyoutItem delete = new() { Text = "删除此规则…" };
+            MenuFlyoutItem delete = new()
+            {
+                Text = "删除此规则…",
+                IsEnabled = readOnlyNote.Length == 0
+            };
+            ToolTipService.SetToolTip(delete, RuleShelfFeedback.Compose(
+                "删除当前规则（可撤销）", readOnlyNote));
             delete.Click += (_, _) => { BtnDeleteRule_Click(null, null); };
             flyout.Items.Add(delete);
 
@@ -4519,11 +4778,13 @@ namespace ClassSeating.WinUI.Pages
             {
                 Text = "移入规则架",
                 Tag = rule,
-                IsEnabled = parents.Count == 0
+                IsEnabled = parents.Count == 0 && readOnlyNote.Length == 0
             };
-            if (parents.Count > 0)
-                ToolTipService.SetToolTip(moveToFolder,
-                    "子规则的位置跟随所属规则组；请先设为独立生效，再移入规则架");
+            ToolTipService.SetToolTip(moveToFolder, RuleShelfFeedback.Compose(
+                parents.Count > 0
+                    ? "子规则的位置跟随所属规则组；请先设为独立生效，再移入规则架"
+                    : "把当前规则放进某个规则架，或移回根目录",
+                readOnlyNote));
             FillMoveToFolderMenu(moveToFolder, rule.FolderId ?? "");
             flyout.Items.Add(moveToFolder);
 
@@ -4600,7 +4861,11 @@ namespace ClassSeating.WinUI.Pages
             MenuFlyoutItem newGroup = new() { Text = "新建规则组" };
             newGroup.Click += (_, _) => { BtnNewGroup_Click(null, null); };
             flyout.Items.Add(newGroup);
-            MenuFlyoutItem newFolder = new() { Text = "新建规则架" };
+            string shelfNote = RuleShelfFeedback.GuardReason(_state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
+            MenuFlyoutItem newFolder = new() { Text = "新建规则架", IsEnabled = shelfNote.Length == 0 };
+            ToolTipService.SetToolTip(newFolder, RuleShelfFeedback.Compose(
+                "新建一个顶层规则架，只影响列表归类，不改变规则效果", shelfNote));
             newFolder.Click += (_, _) => { BtnNewFolder_Click(null, null); };
             flyout.Items.Add(newFolder);
             AppendMultiSelectMenu(flyout, null);
@@ -4610,6 +4875,7 @@ namespace ClassSeating.WinUI.Pages
                 Text = "清除搜索与筛选",
                 IsEnabled = IsFiltering
             };
+            ToolTipService.SetToolTip(clear, RuleShelfFeedback.ClearFilterReason(IsFiltering));
             clear.Click += (_, _) => { BtnClearRuleFilters_Click(null, null); };
             flyout.Items.Add(clear);
 

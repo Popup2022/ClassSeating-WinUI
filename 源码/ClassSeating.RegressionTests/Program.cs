@@ -466,7 +466,12 @@ internal static class Program
             Test("座位不足提示点名停用座位", ArrangePreflightGuidanceCoversDisabledSeats),
             Test("排座结果摘要补齐入座与停止原因", ArrangeResultSummaryLinesAreHonest),
             Test("只读态定位与标注来源说明一致", ArrangeReadOnlyLocateAndSourceNotes),
-            Test("排座进度层名沿用报告中文口径", SolveProgressLevelNamesMatchReportLabels)
+            Test("排座进度层名沿用报告中文口径", SolveProgressLevelNamesMatchReportLabels),
+            Test("规则页只读拦截语与置灰提示同源", RuleShelfGuardSharesReadOnlyWording),
+            Test("上移下移与设为独立同一句话", RuleMoveAndStandaloneEntriesShareOneSentence),
+            Test("批量启停与移架只报真改动条数", RuleBatchStatusesReportOnlyRealChanges),
+            Test("删除规则确认框写明组内牵连", RuleDeleteConfirmSpellsOutGroupImpact),
+            Test("规则架计数与预设替换口径一致", RuleShelfCountsAndPresetNotesUseOneConvention)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -22919,6 +22924,291 @@ internal static class Program
         }
         Assert(SolveProgressFormatter.Format(new SolveProgress { Stage = "完成" }, 10).Contains("全部满足"),
             "各层都没有未满足时仍显示全部满足");
+    }
+
+    /// <summary>
+    /// 规则页的写操作入口（工具栏、右键菜单、多选菜单、规则架菜单、预设应用）在只读态
+    /// 必须给出与置灰提示同一句话的拦截原因，而不是落到撤销层那句“请稍候再修改文档”；
+    /// 拼接原因时不得出现两层括号或把同一句话读两遍。
+    /// </summary>
+    private static void RuleShelfGuardSharesReadOnlyWording()
+    {
+        Assert(RuleShelfFeedback.EditSubject == "修改规则", "规则页写操作要有自己的主语：" + RuleShelfFeedback.EditSubject);
+        Assert(RuleShelfFeedback.GuardReason(true, false, false) == "", "可编辑时不应给出拦截原因");
+        Assert(RuleShelfFeedback.GuardReason(true, true, false)
+            == "演示模式下不能修改规则，请按 Esc 退出演示",
+            "演示模式要说清退出方式：" + RuleShelfFeedback.GuardReason(true, true, false));
+        Assert(RuleShelfFeedback.GuardReason(true, false, true)
+            == "正在自动排座，请稍候再修改规则",
+            "排座中要说清等待口径：" + RuleShelfFeedback.GuardReason(true, false, true));
+        Assert(RuleShelfFeedback.GuardReason(false, false, false) == WorkflowText.NoClassStatus,
+            "无班级沿用全局状态栏说法，不自造一句");
+
+        bool[] bits = [false, true];
+        foreach (bool hasClass in bits)
+        {
+            foreach (bool presentation in bits)
+            {
+                foreach (bool arranging in bits)
+                {
+                    string reason = RuleShelfFeedback.GuardReason(hasClass, presentation, arranging);
+                    Assert(reason.Length == 0
+                            == InteractionPolicy.CanEditDocument(hasClass, arranging, presentation),
+                        "拦截原因与只读策略必须同真同假：" + hasClass + "/" + presentation + "/" + arranging);
+                    Assert(reason == ShortcutConsistency.ReadOnlyNote(hasClass, arranging, presentation,
+                            false, RuleShelfFeedback.EditSubject),
+                        "点击拦截与按钮置灰共用同一处措辞：" + hasClass + "/" + presentation + "/" + arranging);
+                    Assert(!RuleShelfFeedback.TipWithReason("上移", hasClass, presentation, arranging)
+                        .Contains("（（"), "括号由拼接器统一加，原因里不能再套一层");
+                }
+            }
+        }
+
+        Assert(RuleShelfFeedback.Compose("删除当前规则（可撤销）", "") == "删除当前规则（可撤销）",
+            "可编辑时悬停原文一字不改");
+        Assert(RuleShelfFeedback.Compose("粘贴规则", WorkflowText.NoClassStatus)
+            == "粘贴规则（" + WorkflowText.NoClassStatus + "）", "无班级时置灰要写明门槛");
+        Assert(RuleShelfFeedback.Compose(WorkflowText.NoClassStatus, WorkflowText.NoClassStatus)
+            == WorkflowText.NoClassStatus, "原因已经出现在说明里就不再重复一遍");
+        Assert(RuleShelfFeedback.TipWithReason(null, true, false, true) == "正在自动排座，请稍候再修改规则",
+            "原本没有说明时也不能只留一个空提示");
+        Assert(RuleShelfFeedback.PasteReason(false, false) == WorkflowText.NoClassStatus,
+            "粘贴入口无班级时沿用全局说法");
+        Assert(RuleShelfFeedback.PasteReason(true, true) == "正在粘贴规则，请稍候",
+            "粘贴进行中的说法与点击兜底一致");
+        Assert(RuleShelfFeedback.PasteReason(true, false) == "从剪贴板粘贴规则到当前班级",
+            "可用时说明粘贴目的地");
+        Assert(RuleShelfFeedback.CopyTreeReason(false) == "请先选择一条规则",
+            "跨班复制未选中时给出原因");
+        Assert(RuleShelfFeedback.CopyTreeReason(true).Contains("供其他班级粘贴"),
+            "跨班复制要说明作用范围：" + RuleShelfFeedback.CopyTreeReason(true));
+    }
+
+    /// <summary>
+    /// 上移/下移、“设为独立生效”、“清除筛选”在工具栏按钮与规则右键菜单里必须是同一句话，
+    /// 且说明的“可用”分支与置灰判定同真同假；点击兜底语只能是悬停说明里的那半句。
+    /// </summary>
+    private static void RuleMoveAndStandaloneEntriesShareOneSentence()
+    {
+        Assert(RuleShelfFeedback.MoveReason(true, false, false, "", 1, 3, true) == "请先选择一条规则",
+            "未选中时的拦截语与悬停语同一句");
+        Assert(RuleShelfFeedback.MoveReason(false, true, true, "按优先级", 1, 3, true)
+            == "当前按优先级排序只改变显示顺序；请先切回“按层级”再下移",
+            "排序态要说清切回哪个视图：" + RuleShelfFeedback.MoveReason(false, true, true, "按优先级", 1, 3, true));
+        Assert(RuleShelfFeedback.MoveReason(true, true, false, "", 0, 3, true) == "已在同级规则最上方"
+            && RuleShelfFeedback.MoveReason(true, true, false, "", 0, 3, true)
+                == RuleShelfFeedback.MoveBoundaryReason(true), "边界处点名是哪一头");
+        Assert(RuleShelfFeedback.MoveReason(false, true, false, "", 2, 3, true) == "已在同级规则最下方",
+            "末尾同样给原因，不再灰着不解释");
+        Assert(RuleShelfFeedback.MoveReason(true, true, false, "", 1, 3, false)
+            == "上一条同级规则已被当前筛选隐藏，上移不会改变可见顺序；请先清除筛选再调整顺序",
+            "相邻同级被筛掉时要指出去哪一步");
+        Assert(RuleShelfFeedback.MoveReason(false, true, false, "", 1, 3, true)
+            == "下移（与同级下一条规则交换顺序）", "可用时的说明点名交换对象");
+        for (int count = 1; count <= 3; count++)
+        {
+            for (int index = 0; index < count; index++)
+            {
+                foreach (bool sortedView in new[] { false, true })
+                {
+                    foreach (bool visible in new[] { false, true })
+                    {
+                        string up = RuleShelfFeedback.MoveReason(true, true, sortedView, "按名称", index,
+                            count, visible);
+                        Assert((up == "上移（与同级上一条规则交换顺序）")
+                                == InteractionPolicy.CanMoveRuleUp(index, sortedView, visible),
+                            "上移说明的可用分支必须与置灰判定同真同假：" + index + "/" + count);
+                        string down = RuleShelfFeedback.MoveReason(false, true, sortedView, "按名称", index,
+                            count, visible);
+                        Assert((down == "下移（与同级下一条规则交换顺序）")
+                                == InteractionPolicy.CanMoveRuleDown(index, count, sortedView, visible),
+                            "下移说明的可用分支必须与置灰判定同真同假：" + index + "/" + count);
+                        string upNote = RuleShelfFeedback.MoveBlockedNote(true, sortedView, "按名称", index,
+                            count, visible);
+                        Assert(upNote == "" || upNote == up,
+                            "点击兜底语只能复用悬停那句话，不能另写一套：" + upNote);
+                        string downNote = RuleShelfFeedback.MoveBlockedNote(false, sortedView, "按名称", index,
+                            count, visible);
+                        Assert(downNote == "" || downNote == down,
+                            "下移兜底语同理：" + downNote);
+                    }
+                }
+            }
+        }
+
+        Assert(RuleShelfFeedback.StandaloneReason(true, true) == "当前规则已独立生效"
+            && RuleShelfFeedback.StandaloneReason(true, true) == RuleShelfFeedback.StandaloneBlockedNote(true),
+            "“已独立生效”只留一种说法，工具栏与右键菜单共用");
+        Assert(RuleShelfFeedback.StandaloneReason(false, false) == "请先选择一条规则", "未选中时点名下一步");
+        Assert(RuleShelfFeedback.StandaloneBlockedNote(false) == "", "可用时不追加兜底说明");
+
+        SeatingRule combo = new() { Name = "前排纪律组", IsComposite = true };
+        SeatingRule child = new() { Name = "组内子规则", Usage = RuleUsage.SubRuleOnly };
+        combo.ChildRuleIds.Add(child.Id);
+        SeatingRule lone = new() { Name = "独立规则" };
+        ClassGroup group = new() { Name = "口径班" };
+        group.Rules.AddRange([combo, child, lone]);
+        Assert(!UndoChangeGuard.RuleAlreadyStandalone(group, child), "子规则仍可设为独立生效");
+        Assert(UndoChangeGuard.RuleAlreadyStandalone(group, lone), "没有上级且本就独立的规则不该再让点");
+        Assert(RuleShelfFeedback.StandaloneBlockedNote(UndoChangeGuard.RuleAlreadyStandalone(group, child)) == "",
+            "置灰判定与说明同真同假（子规则）");
+        Assert(RuleShelfFeedback.StandaloneBlockedNote(UndoChangeGuard.RuleAlreadyStandalone(group, lone))
+            == "当前规则已独立生效", "置灰判定与说明同真同假（已独立）");
+        Assert(RuleShelfFeedback.ClearFilterReason(true) == "清除当前搜索与筛选条件，恢复完整规则列表"
+            && RuleShelfFeedback.ClearFilterReason(false) == "当前没有搜索或筛选条件需要清除",
+            "清除筛选在工具栏与空白右键菜单同一句话");
+    }
+
+    /// <summary>
+    /// 批量启用/停用与批量移入规则架只报“真的被改动”的条数，并交代本就处于目标状态的差额
+    /// 与跟随所属规则组不能单独归类的子规则，与学生名单第 54 轮同一口径。
+    /// </summary>
+    private static void RuleBatchStatusesReportOnlyRealChanges()
+    {
+        Assert(RuleShelfFeedback.BatchReason(0) == "请先勾选至少一条规则", "批量菜单置灰时点名下一步");
+        Assert(RuleShelfFeedback.BatchReason(3) == "对已勾选的 3 条规则批量启用、停用、移动或删除",
+            "可用时说清能批量做哪几件事");
+        Assert(RuleShelfFeedback.SelectAllReason(0) == "当前没有可勾选的规则", "筛选后为空时不假装能全选");
+        Assert(RuleShelfFeedback.SelectAllReason(4).Contains("当前筛选与排序下显示的全部规则"),
+            "全选的作用范围是屏幕上看得见的那些：" + RuleShelfFeedback.SelectAllReason(4));
+        Assert(RuleShelfFeedback.ClearCheckedReason(0) == "还没有勾选任何规则", "没勾选时给出原因");
+        Assert(RuleShelfFeedback.BatchEnabledStatus(true, 5, 2) == "已启用 2 条规则（3 条原本已是启用）",
+            "批量启用只报真改动：" + RuleShelfFeedback.BatchEnabledStatus(true, 5, 2));
+        Assert(RuleShelfFeedback.BatchEnabledStatus(false, 3, 3) == "已停用 3 条规则", "全改时不追加多余说明");
+        Assert(RuleShelfFeedback.BatchEnabledStatus(true, 4, 0) == "已启用 0 条规则（4 条原本已是启用）",
+            "一条都没改也要如实报 0，不能含糊过去");
+        Assert(RuleShelfFeedback.BatchEnabledUnchangedStatus(false, 2) == "已勾选的 2 条规则已经全部停用",
+            "整体无需改动时说明原因而不是静默返回");
+        Assert(RuleShelfFeedback.CountedAction("已启用", -3, -1, "条原本已是启用") == "已启用 0 条规则",
+            "负数按 0 处理，不写出“已启用 -1 条规则”");
+
+        SeatingRule a = new() { Name = "甲", IsEnabled = true };
+        SeatingRule b = new() { Name = "乙", IsEnabled = false };
+        SeatingRule c = new() { Name = "丙", IsEnabled = false };
+        List<SeatingRule> rules = [a, b, c];
+        Assert(!UndoChangeGuard.RulesAlreadyAtEnabledState(rules, true), "有未启用的就不能判定无需改动");
+        int changed = 0;
+        foreach (SeatingRule rule in rules)
+        {
+            if (rule.IsEnabled) continue;
+            rule.IsEnabled = true;
+            changed++;
+        }
+        Assert(changed == 2, "真改动条数按逐条比对得出：" + changed);
+        Assert(RuleShelfFeedback.BatchEnabledStatus(true, rules.Count, changed)
+            == "已启用 2 条规则（1 条原本已是启用）",
+            "状态里的差额必须等于没被改动的那几条");
+        Assert(UndoChangeGuard.RulesAlreadyAtEnabledState(rules, true),
+            "全为启用后守卫认定无需再动，与“已经全部启用”那句同真同假");
+
+        Assert(RuleShelfFeedback.BatchMoveStatus("纪律", 5, 2, 1)
+            == "已将 2 条规则移动到纪律（2 条已在该位置；另有 1 条是规则组内的子规则，位置跟随所属规则组，未移动）",
+            "移架结果分三类交代：" + RuleShelfFeedback.BatchMoveStatus("纪律", 5, 2, 1));
+        Assert(RuleShelfFeedback.BatchMoveStatus("根目录", 2, 2, 0) == "已将 2 条规则移动到根目录",
+            "全部真改动时不追加括号");
+        Assert(RuleShelfFeedback.BatchMoveUnchangedStatus("根目录", 2) == "已勾选的 2 条规则已经在根目录",
+            "一条都没移动时说明原因");
+        Assert(RuleShelfFeedback.BatchMoveAllChildrenStatus(3).Contains("如需单独归类，请先设为独立生效"),
+            "全是子规则时要指出去哪一步：" + RuleShelfFeedback.BatchMoveAllChildrenStatus(3));
+        Assert(RuleShelfFeedback.MoveUnchangedStatus("根目录") == "该规则已经在根目录"
+            && RuleShelfFeedback.MoveUnchangedStatus("") == "该规则已经在根目录",
+            "单条移架到当前位置也要回述，不再静默返回");
+    }
+
+    /// <summary>
+    /// 删除单条规则与批量删除的确认框必须写清组内子规则的去向、上级规则组减员与删空的空组，
+    /// 且统计口径与删除流程（去除上级引用 + 恢复子规则独立生效）一致，不把删除条数重复报成影响条数。
+    /// </summary>
+    private static void RuleDeleteConfirmSpellsOutGroupImpact()
+    {
+        SeatingRule combo = new() { Name = "前排纪律组", IsComposite = true };
+        SeatingRule strict = new() { Name = "严格组", IsComposite = true };
+        SeatingRule only = new() { Name = "只挂一组", Usage = RuleUsage.SubRuleOnly };
+        SeatingRule shared = new() { Name = "两组共用", Usage = RuleUsage.SubRuleOnly };
+        SeatingRule free = new() { Name = "本就独立", Usage = RuleUsage.Standalone };
+        combo.ChildRuleIds.AddRange([only.Id, shared.Id, free.Id]);
+        strict.ChildRuleIds.Add(shared.Id);
+        ClassGroup group = new() { Name = "牵连班" };
+        group.Rules.AddRange([combo, strict, only, shared, free]);
+
+        RuleShelfFeedback.RuleDeleteImpact impact = RuleShelfFeedback.AnalyzeRuleDelete(group, combo);
+        Assert(impact.Children == 3 && impact.BecomingStandalone == 1 && impact.StillGrouped == 1
+                && impact.AlreadyIndependent == 1,
+            "删除规则组要分清子规则的三种去向：" + impact.Children + "/" + impact.BecomingStandalone
+            + "/" + impact.StillGrouped + "/" + impact.AlreadyIndependent);
+        string text = RuleShelfFeedback.DeleteRuleConfirm(RuleTree.DisplayName(combo), impact);
+        Assert(text.StartsWith("确定删除规则“前排纪律组”吗？此操作可撤销。"),
+            "确认框保留原有的可撤销承诺：" + text);
+        Assert(text.Contains("规则组内 3 条子规则不会被删除，1 条改为独立生效继续参与评分、1 条仍属于其它规则组"
+            + "、1 条原本就独立生效，不受影响"),
+            "子规则去向逐条写明：" + text);
+
+        RuleShelfFeedback.RuleDeleteImpact childImpact = RuleShelfFeedback.AnalyzeRuleDelete(group, shared);
+        Assert(childImpact.ParentNames.Count == 2 && childImpact.EmptiedParentNames.Count == 1
+                && childImpact.EmptiedParentNames[0] == "严格组",
+            "被两组共用的子规则删除后，只剩它一组的规则组会被删空：" + childImpact.EmptiedParentNames.Count);
+        string childText = RuleShelfFeedback.DeleteRuleConfirm(RuleTree.DisplayName(shared), childImpact);
+        Assert(childText.Contains("它是规则组「前排纪律组」、「严格组」的子规则，删除后这些规则组各少一条子规则"),
+            "上级减员点名到规则组：" + childText);
+        Assert(childText.Contains("；其中「严格组」会变成没有子规则的空规则组（不参与评分）"),
+            "删空后的后果要说清：" + childText);
+        Assert(!childText.Contains("（（") && !childText.Contains("）（"),
+            "牵连说明不再套第二层括号：" + childText);
+        Assert(RuleShelfFeedback.DeleteRuleConfirm("孤条", null)
+            == "确定删除规则“孤条”吗？此操作可撤销。", "无牵连时保持原来的简短文案");
+        Assert(RuleShelfFeedback.AnalyzeRuleDelete(null, null).Children == 0, "空对象不抛异常");
+
+        RuleShelfFeedback.BatchDeleteImpact batch = RuleShelfFeedback.AnalyzeBatchDelete(group, [combo]);
+        Assert(batch.DetachedChildren == 1 && batch.ShrunkParents == 0 && batch.EmptiedGroups == 0,
+            "删规则组只牵连真正没有上级的子规则：" + batch.DetachedChildren + "/" + batch.ShrunkParents
+            + "/" + batch.EmptiedGroups);
+        string batchText = RuleShelfFeedback.BatchDeleteConfirm(group, [combo]);
+        Assert(batchText == "确定删除已勾选的 1 条规则吗？此操作可撤销。\n\n未勾选的 1 条子规则不会被删除，"
+            + "会改为独立生效继续参与评分", "批量删除确认文案：" + batchText);
+
+        RuleShelfFeedback.BatchDeleteImpact shrink = RuleShelfFeedback.AnalyzeBatchDelete(group,
+            [only, shared, free]);
+        Assert(shrink.DetachedChildren == 0 && shrink.ShrunkParents == 2 && shrink.EmptiedGroups == 2,
+            "删掉全部子规则时按上级规则组统计减员：" + shrink.ShrunkParents + "/" + shrink.EmptiedGroups);
+        Assert(RuleShelfFeedback.BatchDeleteConfirm(group, [only, shared, free]).Contains(
+                "未勾选的 2 个规则组会少掉对应子规则；其中 2 个会变成没有子规则的空规则组（不参与评分）"),
+            "删空的规则组要在确认框里点名后果");
+        Assert(RuleShelfFeedback.BatchDeleteConfirm(group, null).StartsWith("确定删除已勾选的 0 条规则吗？"),
+            "空选择只回述条数，不追加牵连说明");
+        Assert(RuleShelfFeedback.AnalyzeBatchDelete(null, [only]).DetachedChildren == 0, "空班级不抛异常");
+    }
+
+    /// <summary>
+    /// 规则架相关的口径统一：筛选态下的架内条数按“命中 / 共 N 条”、移动规则架点名去向、
+    /// 预设“清空后替换”说明规则架会保留为空架，确认框与结果反馈共用同一句。
+    /// </summary>
+    private static void RuleShelfCountsAndPresetNotesUseOneConvention()
+    {
+        Assert(RuleShelfFeedback.FolderCountLabel(12, 12, false) == "12 条", "不筛选时沿用原条数写法");
+        Assert(RuleShelfFeedback.FolderCountLabel(12, 3, true) == "3 / 12 条",
+            "筛选态与列表上方“显示 X / 共 Y 条”同一口径：" + RuleShelfFeedback.FolderCountLabel(12, 3, true));
+        Assert(RuleShelfFeedback.FolderCountTip(12, 3, true)
+            == "当前筛选命中 3 条，该规则架（含子规则架）共 12 条", "架上的数字要说清含子架");
+        Assert(RuleShelfFeedback.FolderCountTip(5, 0, false) == "该规则架（含子规则架）共 5 条",
+            "非筛选态也要说明统计范围");
+
+        Assert(RuleShelfFeedback.PresetReplaceNote(0) == "", "没有规则架时不多此一句");
+        Assert(RuleShelfFeedback.PresetReplaceNote(2)
+            == "\n\n当前有 2 个规则架：选择“清空后替换”只清空规则，规则架会保留为空架。",
+            "替换的边界要说清规则架的去留：" + RuleShelfFeedback.PresetReplaceNote(2));
+        Assert(RuleShelfFeedback.PresetReplacedStatus(2) == "（规则架保留 2 个，已清空其中的规则）",
+            "确认框说了，结果反馈也要回述");
+        Assert(RuleShelfFeedback.PresetReplacedStatus(0) == "", "没有规则架时结果反馈保持原样");
+
+        Assert(RuleShelfFeedback.FolderMoveUnchangedStatus("顶层") == "规则架已经在顶层",
+            "移动规则架到当前位置时回述，不再静默返回");
+        Assert(RuleShelfFeedback.FolderMoveCycleStatus("纪律").Contains("不能放到自己或自己的子规则架里"),
+            "成环被拒时要说明为什么没动：" + RuleShelfFeedback.FolderMoveCycleStatus("纪律"));
+        Assert(RuleShelfFeedback.FolderMovedStatus("纪律", "") == "已把规则架“纪律”移到顶层"
+            && RuleShelfFeedback.FolderMovedStatus("纪律", "学年") == "已把规则架“纪律”移到学年",
+            "移动结果点名架名与去向");
+        Assert(RuleShelfFeedback.FolderMovedStatus(null, null) == "已把规则架“”移到顶层",
+            "空名称不抛异常");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>
