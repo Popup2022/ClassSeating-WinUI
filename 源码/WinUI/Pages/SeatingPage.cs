@@ -680,6 +680,12 @@ namespace ClassSeating.WinUI.Pages
         }
 
         /// <summary>
+        /// 座位页当前是否处于快照预览态。旧文件里的快照可能没有名字，只看 <see cref="PreviewSnapshotName"/>
+        /// 是否为空串会把“正在预览无名快照”漏判成“没有预览”。
+        /// </summary>
+        public bool IsPreviewingSnapshot => CurrentPreviewSnapshot() != null;
+
+        /// <summary>
         /// 正在预览的快照名，未预览时为空串。顶栏打印据此提示“打印的是当前布局而不是屏幕上的预览”，
         /// 避免用户在快照预览态下拿到与屏幕不一致的纸质座位表。
         /// </summary>

@@ -561,25 +561,34 @@ namespace ClassSeating.WinUI.Pages
             string name = string.IsNullOrEmpty(diff.SnapshotName) ? "上一份快照" : diff.SnapshotName;
             string when = diff.SnapshotTime == DateTime.MinValue
                 ? "" : "（" + diff.SnapshotTime.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture) + "）";
-            string avgDelta = StatsDisplayFormatter.MetricChange(diff.AvgRowDelta);
+            string avgDelta = StatsDisplayFormatter.AvgRowDeltaText(diff.AvgRowDelta, diff.Common);
             AddPlaceholder(DiffHost, "对比：" + name + when);
             AddPlaceholder(DiffHost, "未变 " + diff.Unchanged + " · 调整 " + diff.Moved
                 + "（前移 " + diff.Forward + " / 后移 " + diff.Backward + " / 平移 " + diff.Sideways + "）"
                 + " · 新增 " + diff.Added + " · 移除 " + diff.Removed);
-            AddPlaceholder(DiffHost, "平均排号变化 " + avgDelta + " 排（仅统计两处均有效入座的 "
-                + diff.Common + " 人） · 换同桌 " + diff.DeskmateChanged + " 人");
+            AddPlaceholder(DiffHost, avgDelta + " · 换同桌 " + diff.DeskmateChanged + " 人");
 
             _report.AppendLine("对比：" + name + when);
             _report.AppendLine("未变 " + diff.Unchanged + "，调整 " + diff.Moved
                 + "（前移 " + diff.Forward + " / 后移 " + diff.Backward + " / 平移 " + diff.Sideways + "），新增 "
                 + diff.Added + "，移除 " + diff.Removed + "，换同桌 " + diff.DeskmateChanged + " 人。");
-            _report.AppendLine("平均排号变化 " + avgDelta + " 排（仅统计两处均有效入座的 "
-                + diff.Common + " 人）。");
+            _report.AppendLine(avgDelta + "。");
 
             if (diff.Moves.Count == 0)
             {
-                AddPlaceholder(DiffHost, "没有学生发生换排或换列");
-                _report.AppendLine("没有学生发生换排或换列。");
+                // 两侧没有共同有效入座学生时，“没有换排换列”会被读成“位置没变”，这里改说无从比较的原因。
+                string noCommon = diff.Common > 0 ? "" : StatsDisplayFormatter.DiffNoCommonNote(
+                    diff.CurrentSeated, StatsSnapshotMetrics.CountActiveAssignments(history[0]));
+                if (noCommon.Length > 0)
+                {
+                    AddPlaceholder(DiffHost, noCommon);
+                    _report.AppendLine(noCommon);
+                }
+                else
+                {
+                    AddPlaceholder(DiffHost, "没有学生发生换排或换列");
+                    _report.AppendLine("没有学生发生换排或换列。");
+                }
             }
             else
             {
@@ -670,6 +679,8 @@ namespace ClassSeating.WinUI.Pages
         private void UpdateMetricAnchorState()
         {
             CboMetricAnchor.IsEnabled = MetricNeedsAnchor;
+            // 置灰的控件不会弹出悬停说明，把“为什么不能选”直接写进标题，避免看起来像控件坏了。
+            CboMetricAnchor.Header = StatsDisplayFormatter.MetricAnchorHeader(MetricNeedsAnchor);
         }
 
         private static string SelectedMetricId(ComboBox combo, List<string> ids)
@@ -766,10 +777,10 @@ namespace ClassSeating.WinUI.Pages
 
             if (_metricSnapshots.Count == 0)
             {
-                // 班级里有快照、但每份快照都没有停在在用座位上的学生时，不能说“还没有快照”。
+                // 班级里有快照、但每份快照都没有停在用座位上的学生时，不能说“还没有快照”。
                 int totalSnapshots = _state.Class?.Snapshots?.Count ?? 0;
                 string emptyText = totalSnapshots > 0
-                    ? totalSnapshots + " 份快照里都没有停在在用座位上的学生，暂无可统计的快照"
+                    ? totalSnapshots + " 份快照里都没有停在用座位上的学生，暂无可统计的快照"
                     : "还没有快照可供统计";
                 string noSnapshotHint = totalSnapshots > 0
                     ? "先排座并保存快照，再回来查看变化趋势"
@@ -976,16 +987,26 @@ namespace ClassSeating.WinUI.Pages
         private void ShowChartPlaceholder(string text)
         {
             _metricChartMessage = text ?? "";
+            DrawChartMessage(_metricChartMessage);
+        }
+
+        /// <summary>
+        /// 只在画布上写一行占位说明，不记进 <c>_metricChartMessage</c>：
+        /// 记进去会让后续尺寸变化触发的重绘一直停在旧说明，窗口拉宽也画不出图。
+        /// </summary>
+        private void DrawChartMessage(string text)
+        {
             MetricCanvas.Children.Clear();
+            if (string.IsNullOrEmpty(text)) return;
             SeatPalette palette = Visuals.Palette(this);
             TextBlock block = new()
             {
-                Text = _metricChartMessage,
+                Text = text,
                 FontSize = 12,
                 Foreground = Visuals.Brush(palette.SeatSubText),
                 TextWrapping = TextWrapping.Wrap
             };
-            AutomationProperties.SetName(block, _metricChartMessage);
+            AutomationProperties.SetName(block, text);
             double width = MetricChartHost.ActualWidth;
             if (width > 24) block.Width = width - 20;
             Canvas.SetLeft(block, 10);
@@ -1063,7 +1084,12 @@ namespace ClassSeating.WinUI.Pages
 
             double width = MetricChartHost.ActualWidth;
             double height = MetricChartHost.ActualHeight;
-            if (width < 120 || height < 80) return;
+            if (width < 120 || height < 80)
+            {
+                // 极窄窗口下绘图区放不下坐标轴，直接留白会被读成“这个指标没有数据”，这里补一句临时说明。
+                DrawChartMessage(StatsDisplayFormatter.ChartTooSmallNote);
+                return;
+            }
 
             StatsChartLayout.AxisRange(values, out double min, out double max);
 
@@ -1219,50 +1245,23 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             string subjectId = SelectedMetricId(CboMetricSubject, _metricSubjectIds);
-            string anchorId = SelectedMetricId(CboMetricAnchor, _metricAnchorIds);
             string subjectName = string.IsNullOrEmpty(subjectId) ? "全班平均" : (CboMetricSubject.SelectedItem as string ?? "学生");
             string anchorName = MetricNeedsAnchor ? (CboMetricAnchor.SelectedItem as string ?? "") : "";
 
-            List<double> valid = [];
-            foreach (MetricSample sample in _metricSamples)
-            {
-                if (sample != null && !double.IsNaN(sample.Value)) valid.Add(sample.Value);
-            }
-            StringBuilder sb = new();
-            sb.Append("指标,").Append(ClipboardText.CsvField(CurrentMetricName)).Append('\n');
-            if (MetricNeedsAnchor) sb.Append("参照同学,").Append(ClipboardText.CsvField(anchorName)).Append('\n');
-            sb.Append("统计对象,").Append(ClipboardText.CsvField(subjectName)).Append('\n');
-            sb.Append("有效样本,").Append(valid.Count).Append(" / ").Append(_metricSamples.Count).Append('\n');
-            if (valid.Count > 0)
-            {
-                double min = valid[0], max = valid[0];
-                foreach (double value in valid)
-                {
-                    if (value < min) min = value;
-                    if (value > max) max = value;
-                }
-                sb.Append("平均,").Append(StatsDisplayFormatter.MetricTwoDecimals(StatsSnapshotMetrics.Mean(valid))).Append('\n');
-                sb.Append("中位数,").Append(StatsDisplayFormatter.MetricTwoDecimals(StatsSnapshotMetrics.Median(valid))).Append('\n');
-                sb.Append("最低,").Append(StatsDisplayFormatter.MetricTwoDecimals(min)).Append('\n');
-                sb.Append("最高,").Append(StatsDisplayFormatter.MetricTwoDecimals(max)).Append('\n');
-                sb.Append("变化（最新−最早）,").Append(StatsDisplayFormatter.MetricChange(valid[valid.Count - 1] - valid[0])).Append('\n');
-            }
-            sb.Append("快照,时间,数值,状态\n");
+            // 快照列取与趋势图 X 轴、悬停、“最近取值”同一份去重标签，序号列保留样本顺序；
+            // 口径行（平均/中位数/最低/最高/变化）与表格、图例都由 StatsMetricCsvBuilder 统一拼接。
+            List<MetricCsvSample> rows = [];
             for (int i = 0; i < _metricSamples.Count; i++)
             {
                 MetricSample sample = _metricSamples[i];
-                bool sampleValid = sample != null && !double.IsNaN(sample.Value);
-                DateTime sampleTime = sample?.Snapshot?.CreateTime ?? DateTime.MinValue;
-                string time = sampleTime == DateTime.MinValue
-                    ? "" : sampleTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-                sb.Append('#').Append(i + 1).Append(',')
-                    .Append(ClipboardText.CsvField(time)).Append(',')
-                    .Append(StatsDisplayFormatter.MetricValue(sampleValid ? sample.Value : double.NaN)).Append(',')
-                    .Append(sampleValid ? "有效" : "未入座或停用")
-                    .Append('\n');
+                rows.Add(new MetricCsvSample(MetricLabel(i),
+                    sample?.Snapshot?.CreateTime ?? DateTime.MinValue,
+                    sample?.Value ?? double.NaN));
             }
+            string csv = StatsMetricCsvBuilder.Build(CurrentMetricName, subjectName,
+                MetricNeedsAnchor, anchorName, rows);
 
-            if (ClipboardHelper.SetText(sb.ToString()))
+            if (ClipboardHelper.SetText(csv))
                 _state.RaiseStatus("已复制跨快照指标数据");
             else
                 _state.RaiseStatus(WorkflowText.CopyFailedStatus);

@@ -29,12 +29,22 @@ namespace ClassSeating.WinUI.Helpers
         /// <summary>快照是否至少有一条有效入座记录；只有停用座位记录或空快照不算“有人入座”。</summary>
         public static bool HasAnyActiveAssignment(SeatingSnapshot snapshot)
         {
-            if (snapshot?.Assignments == null) return false;
+            return CountActiveAssignments(snapshot) > 0;
+        }
+
+        /// <summary>
+        /// 快照里停在用座位上的记录条数（与 <see cref="HasAnyActiveAssignment"/> 共用同一判定）：
+        /// 供「与上一快照对比」说清“无人可比”出在哪一侧，而不是只报一句没有变动。
+        /// </summary>
+        public static int CountActiveAssignments(SeatingSnapshot snapshot)
+        {
+            if (snapshot?.Assignments == null) return 0;
+            int count = 0;
             foreach (StudentSeatPair pair in snapshot.Assignments)
             {
-                if (IsActiveAssignment(snapshot, pair)) return true;
+                if (IsActiveAssignment(snapshot, pair)) count++;
             }
-            return false;
+            return count;
         }
 
         public static double Compute(SeatingSnapshot snapshot, string subjectId, string anchorId,

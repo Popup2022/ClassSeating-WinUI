@@ -112,5 +112,16 @@ namespace ClassSeating.WinUI.Helpers
             if (previewing) return "正在预览快照，定位只作用于当前座位图；退出预览后可逐条定位。";
             return "";
         }
+
+        /// <summary>
+        /// 从统计页报告点“定位”时座位页正处于只读态：页面照样会跳过去，但座位不会高亮，
+        /// 不说明就成了“点了没反应”。返回空串表示没有阻挡，按正常定位处理。
+        /// </summary>
+        public static string StatsLocateBlockedNote(bool previewing, bool isPresentationMode)
+        {
+            string reason = LocateUnavailableNote(previewing, isPresentationMode);
+            if (reason.Length == 0) return "";
+            return "已切到座位页，但这次定位没有生效：" + reason;
+        }
     }
 }

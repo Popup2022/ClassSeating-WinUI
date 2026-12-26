@@ -277,5 +277,53 @@ namespace ClassSeating.WinUI.Helpers
             if (f.ConsecutiveBack > 0) sb.Append("，当前连续后排 ").Append(f.ConsecutiveBack).Append(" 轮（含当前）");
             return sb.ToString();
         }
+
+        /// <summary>
+        /// 「与上一快照对比」在两侧没有共同有效入座学生（<c>diff.Common == 0</c>）时的说明：
+        /// 把“没有变动”和“根本没法比”分开，避免快照里只剩停用座位记录（或当前无人入座）时，
+        /// 页面只留下一句会让人误读为“位置没变”的提示。
+        /// 人数口径与「复制统计结果」一致：一侧无人时，另一侧全部按新增或移除计入。
+        /// </summary>
+        public static string DiffNoCommonNote(int currentSeated, int snapshotActive)
+        {
+            if (currentSeated <= 0 && snapshotActive <= 0)
+                return "当前座位图和这份快照都没有停在用座位上的学生，无法按学生对照。";
+            if (currentSeated <= 0)
+                return "当前座位图上没有停在用座位上的学生，快照里的 "
+                    + Count(snapshotActive) + " 条有效入座记录全部按移除计入。";
+            if (snapshotActive <= 0)
+                return "这份快照里没有停在用座位上的记录，当前 "
+                    + Count(currentSeated) + " 名在座学生全部按新增计入。";
+            return "当前座位图的 " + Count(currentSeated) + " 名在座学生与这份快照里的 "
+                + Count(snapshotActive) + " 条有效入座记录没有交集，平均排号变化无从比较。";
+        }
+
+        /// <summary>趋势图可用区太小（窗口极窄）时的占位说明：不写死成“无数据”，放大窗口后会重新出图。</summary>
+        public const string ChartTooSmallNote = "图表区域太窄，暂时无法展开；把窗口拉宽后可查看趋势线";
+
+        /// <summary>
+        /// 参照同学下拉的标题：非距离类指标时该项用不到，而下拉置灰后悬停说明不会出现，
+        /// 直接把原因写进标题，避免看起来像控件坏了。
+        /// </summary>
+        public static string MetricAnchorHeader(bool needsAnchor)
+        {
+            return needsAnchor ? "参照同学" : "参照同学（当前指标不需要）";
+        }
+
+        private static string Count(int value)
+        {
+            return Math.Max(0, value).ToString(CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 「与上一快照对比」的平均排号变化一行：没有任何学生两处都有效入座时说“无从比较”，
+        /// 不能沿用求解出来的 0.00 —— 那会把“没法比”读成“没人动过”。
+        /// </summary>
+        public static string AvgRowDeltaText(double avgDelta, int common)
+        {
+            if (common <= 0) return "平均排号变化无从比较（两处均有效入座 0 人）";
+            return "平均排号变化 " + MetricChange(avgDelta) + " 排（仅统计两处均有效入座的 "
+                + Count(common) + " 人）";
+        }
     }
 }

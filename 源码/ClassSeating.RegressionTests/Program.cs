@@ -314,6 +314,8 @@ internal static class Program
             Test("统计座位条形满格与数字同基准", StatsBarRatioMatchesDisplayedNumber),
             Test("趋势图坐标轴与标签布局不重叠不裁切", StatsTrendChartAxisLayout),
             Test("同分钟快照标签可区分", StatsSnapshotLabelsDistinct),
+            Test("指标CSV快照列与屏幕标签同源", StatsMetricCsvMatchesScreenLabels),
+            Test("快照对比无从比较时的说明与计数", StatsDiffNoCommonNotesAndActiveCount),
             Test("公平性累计批量口径与逐项参考一致", FairnessBatchMatchesReference),
             Test("跨快照指标序列与批量汇总口径一致", CrossSnapshotBatchMatchesReference),
             Test("快照列表签名仅随可见内容变化", SnapshotListSignatureTracksVisibleItems),
@@ -15040,6 +15042,129 @@ internal static class Program
             && StatsDisplayFormatter.SnapshotLabels([null], [7]).Count == 1
             && StatsDisplayFormatter.SnapshotLabels([null], [7])[0] == "#8",
             "空列表与无时间快照应回退为 #n");
+    }
+
+    private static void StatsMetricCsvMatchesScreenLabels()
+    {
+        DateTime baseTime = new(2026, 4, 20, 9, 30, 0);
+        List<SeatingSnapshot> snaps =
+        [
+            new SeatingSnapshot { Name = "A", CreateTime = baseTime.AddSeconds(10) },
+            new SeatingSnapshot { Name = "B", CreateTime = baseTime.AddSeconds(50) },
+            new SeatingSnapshot { Name = "C", CreateTime = DateTime.MinValue }
+        ];
+        // 与统计页 RefreshMetricLabels 同源：同分钟两份补到秒，无创建时间的回退为 #n。
+        List<string> labels = StatsDisplayFormatter.SnapshotLabels(snaps, [0, 1, 2]);
+        Assert(labels[0] == "04-20 09:30:10" && labels[1] == "04-20 09:30:50" && labels[2] == "#3",
+            "用例前置标签异常：" + string.Join(" | ", labels));
+
+        List<MetricCsvSample> rows =
+        [
+            new MetricCsvSample(labels[0], snaps[0].CreateTime, 3),
+            new MetricCsvSample(labels[1], snaps[1].CreateTime, double.NaN),
+            new MetricCsvSample(labels[2], snaps[2].CreateTime, 5)
+        ];
+        string[] lines = StatsMetricCsvBuilder
+            .Build("排号（1 = 靠讲台）", "甲", true, "乙", rows)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert(lines[0] == "指标,排号（1 = 靠讲台）" && lines[1] == "参照同学,乙"
+            && lines[2] == "统计对象,甲" && lines[3] == "有效样本,2 / 3",
+            "口径行顺序或计数变化：" + string.Join(" | ", lines));
+        Assert(lines[4] == "平均,4.00" && lines[5] == "中位数,4.00" && lines[6] == "最低,3.00"
+            && lines[7] == "最高,5.00" && lines[8] == "变化（最新−最早）,+2.00",
+            "汇总行应只按有效样本计算，实际：" + string.Join(" | ", lines));
+        Assert(lines[9] == "快照,序号,时间,数值,状态", "表头列变化：" + lines[9]);
+        Assert(lines[10] == "04-20 09:30:10,1,2026-04-20 09:30,3,有效",
+            "快照列应与屏幕标签同源，实际：" + lines[10]);
+        Assert(lines[11] == "04-20 09:30:50,2,2026-04-20 09:30,,未入座或停用",
+            "无取值样本应留空数值并标注原因，实际：" + lines[11]);
+        Assert(lines[12] == "#3,3,,5,有效",
+            "无创建时间的快照时间列留空、序号仍按样本顺序，实际：" + lines[12]);
+        Assert(lines.Length == 13, "行数变化（应为 10 行说明 + 3 行样本）：" + lines.Length);
+
+        // 不需要参照同学的指标不写参照行；含逗号的标签要按 CSV 转义。
+        string[] plain = StatsMetricCsvBuilder
+            .Build("列号（1 = 最左）", "甲, 乙", false, "",
+                [new MetricCsvSample("甲,乙", DateTime.MinValue, double.NaN)])
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert(plain[0] == "指标,列号（1 = 最左）" && plain[1] == "统计对象,\"甲, 乙\"",
+            "不需要参照同学时不应多出参照行，且对象名要转义：" + string.Join(" | ", plain));
+        Assert(plain[2] == "有效样本,0 / 1" && plain[3] == "快照,序号,时间,数值,状态"
+            && plain[4] == "\"甲,乙\",1,,,未入座或停用" && plain.Length == 5,
+            "无有效样本时不输出汇总行、标签仍要转义：" + string.Join(" | ", plain));
+
+        string[] empty = StatsMetricCsvBuilder.Build("排号（1 = 靠讲台）", "全班平均", false, "", null)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert(empty.Length == 4 && empty[3] == "快照,序号,时间,数值,状态",
+            "空样本列表应只留下口径行与表头：" + string.Join(" | ", empty));
+    }
+
+    private static void StatsDiffNoCommonNotesAndActiveCount()
+    {
+        var empty = new SeatingSnapshot { Name = "空", Rows = 2, Columns = 3 };
+        Assert(StatsSnapshotMetrics.CountActiveAssignments(empty) == 0
+            && !StatsSnapshotMetrics.HasAnyActiveAssignment(empty),
+            "没有入座记录的快照计数应为 0");
+
+        var onlyInactive = new SeatingSnapshot { Name = "全停用", Rows = 2, Columns = 3 };
+        onlyInactive.Assignments.Add(Pair("s1", 0, 1));
+        onlyInactive.InactiveSeats = [1];
+        Assert(StatsSnapshotMetrics.CountActiveAssignments(onlyInactive) == 0
+            && !StatsSnapshotMetrics.HasAnyActiveAssignment(onlyInactive),
+            "只有停用座位记录的快照不应算作有人入座");
+
+        var mixed = new SeatingSnapshot { Name = "混合", Rows = 2, Columns = 3 };
+        mixed.Assignments.Add(Pair("s1", 0, 1));
+        mixed.Assignments.Add(Pair("s2", 0, 2));
+        mixed.InactiveSeats = [1];
+        Assert(StatsSnapshotMetrics.CountActiveAssignments(mixed) == 1
+            && StatsSnapshotMetrics.HasAnyActiveAssignment(mixed),
+            "计数应只统计启用座位上的记录");
+        Assert(StatsSnapshotMetrics.CountActiveAssignments(null) == 0, "空快照计数应为 0");
+
+        Assert(StatsDisplayFormatter.DiffNoCommonNote(0, 0)
+                == "当前座位图和这份快照都没有停在用座位上的学生，无法按学生对照。",
+            "两侧都无人入座时应说明无法对照");
+        Assert(StatsDisplayFormatter.DiffNoCommonNote(0, 4)
+                == "当前座位图上没有停在用座位上的学生，快照里的 4 条有效入座记录全部按移除计入。",
+            "当前无人时应说明按移除计入");
+        Assert(StatsDisplayFormatter.DiffNoCommonNote(6, 0)
+                == "这份快照里没有停在用座位上的记录，当前 6 名在座学生全部按新增计入。",
+            "快照无人时应说明按新增计入，而不是“没有学生发生换排或换列”");
+        Assert(StatsDisplayFormatter.DiffNoCommonNote(2, 3)
+                == "当前座位图的 2 名在座学生与这份快照里的 3 条有效入座记录没有交集，平均排号变化无从比较。",
+            "两侧都有人却没交集时应说清无从比较");
+        Assert(StatsDisplayFormatter.DiffNoCommonNote(-1, -2) == StatsDisplayFormatter.DiffNoCommonNote(0, 0),
+            "负数人数应按 0 处理");
+
+        Assert(StatsDisplayFormatter.AvgRowDeltaText(0, 0)
+                == "平均排号变化无从比较（两处均有效入座 0 人）",
+            "无人可比时不能显示“变化 0.00 排”");
+        Assert(StatsDisplayFormatter.AvgRowDeltaText(-1.5, 12)
+                == "平均排号变化 -1.50 排（仅统计两处均有效入座的 12 人）",
+            "有人可比时保持原文案");
+        Assert(StatsDisplayFormatter.ChartTooSmallNote.Contains("窗口")
+            && StatsDisplayFormatter.MetricAnchorHeader(true) == "参照同学"
+            && StatsDisplayFormatter.MetricAnchorHeader(false) == "参照同学（当前指标不需要）",
+            "置灰控件的悬停说明不会出现，原因要写进标题与占位文案");
+
+        // 与真实差异计算对账：快照里只剩停用座位记录时，对比区要落进“无从比较”而不是“没有变动”。
+        var room = new Classroom(2, 3);
+        var s1 = Student("s1", "张三");
+        room.Seats[0, 0].Student = s1;
+        SnapshotDiff diff = FairnessAnalyzer.Diff(room, [s1], onlyInactive);
+        Assert(diff.CurrentSeated == 1 && diff.Common == 0 && diff.Added == 1 && diff.Moves.Count == 0,
+            "差异计算前置条件变化：在座 " + diff.CurrentSeated + "，共同 " + diff.Common);
+        Assert(StatsDisplayFormatter.DiffNoCommonNote(diff.CurrentSeated,
+                StatsSnapshotMetrics.CountActiveAssignments(onlyInactive))
+                == "这份快照里没有停在用座位上的记录，当前 1 名在座学生全部按新增计入。",
+            "对比区说明应与差异计数的实际口径一致");
+
+        Assert(ArrangeResultText.StatsLocateBlockedNote(false, false) == ""
+            && ArrangeResultText.StatsLocateBlockedNote(true, false).Contains("正在预览快照")
+            && ArrangeResultText.StatsLocateBlockedNote(false, true).Contains("演示模式")
+            && ArrangeResultText.StatsLocateBlockedNote(true, false).StartsWith("已切到座位页"),
+            "统计页定位被只读态挡下时必须说明跳转已发生但定位未生效");
     }
 
     private static void StatsSeatBreakdownBoundariesReconcile()

@@ -164,7 +164,7 @@
                 <StackPanel Spacing="8">
                     <TextBlock Text="跨快照指标" Style="{StaticResource SectionTitleStyle}" />
                     <TextBlock Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
-                               Text="选择统计指标与对象，查看它在历次已保存且至少有一人有效入座的快照（按时间从旧到新）中的变化趋势、平均数与中位数；距离 = 排差 + 列差，全班平均距离不含参照同学本人，停在用座位上的记录视为未入座。快照布局变化时，排号与距离仅作近似比较。" />
+                               Text="选择统计指标与对象，查看它在历次已保存且至少有一人有效入座的快照（按时间从旧到新，含与当前布局相同的那一份）中的变化趋势、平均数与中位数；距离 = 排差 + 列差，全班平均距离不含参照同学本人，停在用座位上的记录视为未入座。快照布局变化时，排号与距离仅作近似比较。本页「公平性累计」与「与上一快照对比」还会排除与当前布局重复的快照，份数可能比这里少。" />
                     <controls:WrappingPanel HorizontalSpacing="10" VerticalSpacing="8">
                         <ComboBox x:Name="CboMetric" Header="指标" MinWidth="190"
                                   AutomationProperties.Name="跨快照指标"
@@ -177,7 +177,7 @@
                                   ToolTipService.ToolTip="距离类指标需要选择一名参照同学；统计对象与参照相同时会自动改选其他同学" />
                         <Button Content="复制指标数据" Style="{StaticResource QuietButtonStyle}"
                                 VerticalAlignment="Bottom" Click="BtnCopyMetric_Click"
-                                ToolTipService.ToolTip="把当前跨快照指标复制为 CSV 文本（含每份快照的取值，复制前按当前座位重算）" />
+                                ToolTipService.ToolTip="把当前跨快照指标复制为 CSV 文本：列为快照、序号、时间、数值、状态，快照列与趋势图标签一致（同分钟的多份已区分）；复制前按当前座位重算" />
                     </controls:WrappingPanel>
                     <Grid x:Name="MetricChartHost" Height="160" SizeChanged="MetricChart_SizeChanged"
                           AutomationProperties.Name="跨快照指标趋势图"
@@ -194,7 +194,7 @@
                 <StackPanel Spacing="8">
                     <TextBlock Text="与上一快照对比" Style="{StaticResource SectionTitleStyle}" />
                     <TextBlock Style="{StaticResource QuietTextStyle}" TextWrapping="Wrap"
-                               Text="将当前有效座位与上一份历史快照按学生对照，停在用座位上的记录视为未入座；页面最多列出变动幅度最大的前 15 人，“复制统计结果”包含全部变动。" />
+                               Text="将当前有效座位与上一份历史快照按学生对照，停在用座位上的记录视为未入座；页面最多列出换排幅度最大的前 15 人（只换列没换排的排在最后），“复制统计结果”包含全部变动。" />
                     <StackPanel x:Name="DiffHost" Spacing="4" />
                 </StackPanel>
             </Border>

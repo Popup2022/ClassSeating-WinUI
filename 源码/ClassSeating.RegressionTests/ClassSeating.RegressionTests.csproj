@@ -75,6 +75,7 @@
     <Compile Include="..\WinUI\Helpers\StatsRuleDisplay.cs" Link="Helpers\StatsRuleDisplay.cs" />
     <Compile Include="..\WinUI\Helpers\StatsDisplayFormatter.cs" Link="Helpers\StatsDisplayFormatter.cs" />
     <Compile Include="..\WinUI\Helpers\StatsChartLayout.cs" Link="Helpers\StatsChartLayout.cs" />
+    <Compile Include="..\WinUI\Helpers\StatsMetricCsvBuilder.cs" Link="Helpers\StatsMetricCsvBuilder.cs" />
     <Compile Include="..\WinUI\Helpers\ReportExportPolicy.cs" Link="Helpers\ReportExportPolicy.cs" />
     <Compile Include="..\WinUI\Models\SettingsCatalog.cs" Link="Models\SettingsCatalog.cs" />
     <Compile Include="..\WinUI\Helpers\StatsSnapshotMetrics.cs" Link="Helpers\StatsSnapshotMetrics.cs" />

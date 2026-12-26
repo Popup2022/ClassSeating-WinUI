@@ -1412,10 +1412,14 @@ namespace ClassSeating.WinUI
             // 座位页正在预览快照时，打印与可打印网页输出的是当前布局（PNG/CSV 导出会跟随预览），
             // 不先说清就容易拿到一份和屏幕不一样的纸质座位表。
             string previewingName = "";
+            bool previewingSnapshot = false;
             if (_pages.TryGetValue("seating", out FrameworkElement seatingFrame)
                 && seatingFrame is SeatingPage seatingPage)
+            {
+                previewingSnapshot = seatingPage.IsPreviewingSnapshot;
                 previewingName = seatingPage.PreviewSnapshotName;
-            if (!string.IsNullOrEmpty(previewingName))
+            }
+            if (previewingSnapshot)
             {
                 bool keepGoing = await Helpers.DialogHelper.ConfirmAsync(
                     RootGrid?.XamlRoot ?? this.Content?.XamlRoot, "正在预览快照",
@@ -2132,8 +2136,16 @@ namespace ClassSeating.WinUI
         private void LocateSeatFromStats(int row, int col)
         {
             NavigateTo("seating");
-            if (_pages.TryGetValue("seating", out FrameworkElement page) && page is SeatingPage seatingPage)
-                seatingPage.LocateSeat(row, col);
+            if (!_pages.TryGetValue("seating", out FrameworkElement page) || page is not SeatingPage seatingPage) return;
+            // 座位图处于只读态时 FocusSeat 会直接返回：不跳过去不说，用户只看到换了页却没高亮任何座位。
+            string blocked = ArrangeResultText.StatsLocateBlockedNote(
+                seatingPage.IsPreviewingSnapshot, _state != null && _state.IsPresentationMode);
+            if (blocked.Length > 0)
+            {
+                _state?.RaiseStatus(blocked);
+                return;
+            }
+            seatingPage.LocateSeat(row, col);
         }
 
         private void ShowPage(string tag)
