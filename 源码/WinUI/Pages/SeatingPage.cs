@@ -43,6 +43,10 @@ namespace ClassSeating.WinUI.Pages
         // 单击快照即预览，不修改真实座位；恢复按钮把预览内容应用到座位。
         private bool _previewing;
         private int _previewIndex = -1;
+        // 正在预览的那一份快照的身份。座位改动会先结束预览，所以“序号换了对象”目前不会真的把旧布局留下；
+        // 但按序号判断会在排序/筛选换了序号时白白重绘一次座位图并重算违规标注，也认不出“同一份快照换了位置”。
+        private string _previewId;
+        private SeatingSnapshot _previewRef;
         private List<RuleViolation> _previewViolations = [];
         private bool _suppressPreview;
         private readonly bool _suppressSnapshotRefresh;
@@ -90,6 +94,15 @@ namespace ClassSeating.WinUI.Pages
             CboSnapshotFilter.Items.Add("零硬性违规");
             CboSnapshotFilter.SelectedIndex = 0;
             _suppressSnapshotRefresh = false;
+            // 排序/筛选依据的是快照创建当时记录的评价，手动保存的快照没有这些数字；
+            // 只说“快照排列顺序/按硬性规则满足情况过滤”会让用户以为是按当前规则重算的。XAML 里的短文案挪到这里统一维护。
+            ToolTipService.SetToolTip(CboSnapshotSort, SnapshotLifecycleFeedback.SortTip);
+            ToolTipService.SetToolTip(CboSnapshotFilter, SnapshotLifecycleFeedback.FilterTip);
+            // “更多”菜单里的三项在 XAML 里没有悬停说明（按钮区的同名操作有）：先补基础文案，
+            // UpdateSnapshotUi 再按当前状态追加置灰原因，可用时也不会残留旧原因。
+            ToolTipService.SetToolTip(BtnRenameSnapshot, SnapshotLifecycleFeedback.RenameTip);
+            ToolTipService.SetToolTip(BtnDeleteSnapshot, SnapshotLifecycleFeedback.DeleteTip);
+            ToolTipService.SetToolTip(BtnClearSnapshots, SnapshotLifecycleFeedback.ClearAllTip);
             AutomationProperties.SetName(BtnSnapshotSortDir, WorkflowText.SnapshotSortDirectionName(_snapshotSortDescending));
 
             _state.SeatingChanged += OnSeatingChanged;
@@ -616,10 +629,12 @@ namespace ClassSeating.WinUI.Pages
             if (hasSelection && allowPreview && index != _state.Class.CurrentSnapshotIndex)
             {
                 SeatingSnapshot previewSnap = _state.Class.Snapshots[index];
-                if (!_previewing || _previewIndex != index)
+                if (!_previewing || !SnapshotLifecycleFeedback.SameSnapshot(previewSnap, _previewId, _previewRef))
                 {
                     _previewing = true;
                     _previewIndex = index;
+                    _previewId = previewSnap?.Id;
+                    _previewRef = previewSnap;
                     _chart.PreviewSnapshot(previewSnap);
                     // 预览时按快照布局重新评价当前规则，违规标注与悬停都只反映该快照，不套用最近一次排座结果。
                     _previewViolations = EvaluatePreviewViolations(_chart.DisplayedClassroom);
@@ -628,7 +643,12 @@ namespace ClassSeating.WinUI.Pages
                     ApplyViolationOverlay();
                     UpdateSelectionHint();
                 }
-                LblPreview.Text = "正在预览“" + previewSnap.Name
+                else
+                {
+                    // 还是同一份快照，只是排序/筛选或增删后换了序号：同步索引即可，不必重绘座位图与重算违规标注。
+                    _previewIndex = index;
+                }
+                LblPreview.Text = "正在预览“" + SnapshotLifecycleFeedback.DisplayName(previewSnap)
                     + "”，座位图与导出（CSV/PNG）均使用该快照布局。点击“恢复此快照”应用。";
                 PreviewBanner.Visibility = Visibility.Visible;
             }
@@ -661,6 +681,8 @@ namespace ClassSeating.WinUI.Pages
             if (!_previewing) return;
             _previewing = false;
             _previewIndex = -1;
+            _previewId = null;
+            _previewRef = null;
             _previewViolations = [];
             _chart.EndPreview();
             TglViolationOverlay.IsEnabled = _state?.LastArrangeResult != null;
@@ -674,9 +696,13 @@ namespace ClassSeating.WinUI.Pages
 
         private SeatingSnapshot CurrentPreviewSnapshot()
         {
-            if (!_previewing || !_chart.IsPreviewing || _state.Class == null) return null;
-            if (_previewIndex < 0 || _previewIndex >= _state.Class.Snapshots.Count) return null;
-            return _state.Class.Snapshots[_previewIndex];
+            if (!_previewing || !_chart.IsPreviewing || _state?.Class == null) return null;
+            List<SeatingSnapshot> snapshots = _state.Class.Snapshots;
+            if (snapshots == null) return null;
+            // 按 Id 找回正在预览的那一份：那条快照被删掉时返回 null，预览即视为结束，
+            // 不能让顶栏打印提醒与导出说明报出没预览过的名字；本来就没有 Id 的旧数据才退回序号。
+            int resolved = SnapshotLifecycleFeedback.IndexById(snapshots, _previewId, _previewIndex);
+            return resolved < 0 ? null : snapshots[resolved];
         }
 
         /// <summary>
@@ -938,7 +964,7 @@ namespace ClassSeating.WinUI.Pages
                     AtomicFile.WriteAllBytes(path, data, createBackup: false);
                 }
                 _state.RaiseStatus("已导出 PNG" + (previewSnapshot != null
-                    ? "（快照“" + previewSnapshot.Name + "”）" : "") + "：" + path
+                    ? "（快照“" + SnapshotLifecycleFeedback.DisplayName(previewSnapshot) + "”）" : "") + "：" + path
                     + "（" + bitmap.PixelWidth + "×" + bitmap.PixelHeight
                     + (downsampled ? "，超大座位图已按像素上限降采样" : "") + "）");
             }
@@ -1004,7 +1030,7 @@ namespace ClassSeating.WinUI.Pages
                 string csv = SeatingCsvExporter.BuildCsv(exportRoom);
                 AtomicFile.WriteAllText(path, csv, new UTF8Encoding(true), createBackup: false);
                 _state.RaiseStatus("已导出" + (previewSnapshot != null
-                    ? "（快照“" + previewSnapshot.Name + "”）" : "") + "：" + path);
+                    ? "（快照“" + SnapshotLifecycleFeedback.DisplayName(previewSnapshot) + "”）" : "") + "：" + path);
             }
             catch (Exception ex)
             {
@@ -1481,8 +1507,12 @@ namespace ClassSeating.WinUI.Pages
             ListSnapshots.SelectedItem = target;
             _suppressPreview = false;
 
-            // 选中项与正在预览的快照/索引不一致时结束预览，避免横幅和座位图停留在旧快照。
-            if (_previewing && _previewIndex != SelectedSnapshotIndex)
+            // 选中项与正在预览的快照不再是同一份时才结束预览：切换排序/筛选会让同一条快照换序号，
+            // 旧口径按序号比较会把正在看的预览莫名其妙地顶掉，还会多绘一次座位图并重算违规标注。
+            int selectedIndex = SelectedSnapshotIndex;
+            SeatingSnapshot selectedSnap = selectedIndex >= 0 && selectedIndex < snapshots.Count
+                ? snapshots[selectedIndex] : null;
+            if (_previewing && !SnapshotLifecycleFeedback.SameSnapshot(selectedSnap, _previewId, _previewRef))
                 EndSnapshotPreview();
             UpdateSnapshotUi(_previewing);
             UpdateSnapshotCount();
@@ -1506,14 +1536,17 @@ namespace ClassSeating.WinUI.Pages
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+            // 旧文件里的快照可以没有名字：直接铺到列表上就是一个空标题（悬停也是空的），
+            // 读屏念出来只剩“快照 ”。与载入告警同一口径写「未命名」，重命名对话框仍用原名。
+            string shownName = SnapshotLifecycleFeedback.DisplayName(snap);
             TextBlock name = new()
             {
-                Text = snap.Name,
+                Text = shownName,
                 FontWeight = FontWeights.SemiBold,
                 FontSize = 13,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
-            ToolTipService.SetToolTip(name, snap.Name ?? "");
+            ToolTipService.SetToolTip(name, shownName);
             top.Children.Add(name);
 
             if (index == _state.Class.CurrentSnapshotIndex)
@@ -1580,8 +1613,9 @@ namespace ClassSeating.WinUI.Pages
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 IsDoubleTapEnabled = true
             };
-            AutomationProperties.SetName(item, "快照 " + snap.Name);
-            AutomationProperties.SetHelpText(item, WorkflowText.SnapshotItemHelpText(CanEditSnapshots));
+            AutomationProperties.SetName(item, "快照 " + shownName);
+            AutomationProperties.SetHelpText(item, WorkflowText.SnapshotItemHelpText(
+                CanEditSnapshots, _state.IsPresentationMode));
             item.DoubleTapped += SnapshotItem_DoubleTapped;
             item.RightTapped += SnapshotItem_RightTapped;
             return item;
@@ -1611,6 +1645,9 @@ namespace ClassSeating.WinUI.Pages
             if (item == null || !HasClass) return;
             if (index < 0 || index >= _state.Class.Snapshots.Count) return;
             bool canEdit = CanEditSnapshots;
+            // 右键菜单里的每一项都写明“这项会做什么”，灰掉时再追加原因；过去同名操作在按钮上有悬停说明、
+            // 在右键菜单里既没有说明也没有理由，用户只能点了才知道不能点。
+            string readOnly = SnapshotReadOnlyNote();
 
             MenuFlyout flyout = new();
             MenuFlyoutItem restore = new()
@@ -1619,9 +1656,13 @@ namespace ClassSeating.WinUI.Pages
                 IsEnabled = canEdit,
                 KeyboardAcceleratorTextOverride = "Enter"
             };
+            ToolTipService.SetToolTip(restore, ShortcutConsistency.ButtonTooltip(
+                SnapshotLifecycleFeedback.RestoreTip, canEdit ? "" : readOnly));
             restore.Click += (_, _) => { RestoreSnapshotAt(index); };
             flyout.Items.Add(restore);
             MenuFlyoutItem duplicate = new() { Text = "复制此快照（副本）", IsEnabled = canEdit };
+            ToolTipService.SetToolTip(duplicate, ShortcutConsistency.ButtonTooltip(
+                SnapshotLifecycleFeedback.DuplicateTip, canEdit ? "" : readOnly));
             duplicate.Click += (_, _) =>
             {
                 if (!EnsureSnapshotsEditable()) return;
@@ -1629,6 +1670,7 @@ namespace ClassSeating.WinUI.Pages
             };
             flyout.Items.Add(duplicate);
             MenuFlyoutItem copyInfo = new() { Text = "复制快照信息" };
+            ToolTipService.SetToolTip(copyInfo, SnapshotLifecycleFeedback.CopyInfoTip);
             copyInfo.Click += (_, _) => { CopySnapshotInfo(_state.Class.GetSnapshot(index)); };
             flyout.Items.Add(copyInfo);
             flyout.Items.Add(new MenuFlyoutSeparator());
@@ -1638,6 +1680,8 @@ namespace ClassSeating.WinUI.Pages
                 IsEnabled = canEdit,
                 KeyboardAcceleratorTextOverride = "F2"
             };
+            ToolTipService.SetToolTip(rename, ShortcutConsistency.ButtonTooltip(
+                SnapshotLifecycleFeedback.RenameTip, canEdit ? "" : readOnly));
             rename.Click += (_, _) =>
             {
                 _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
@@ -1650,6 +1694,8 @@ namespace ClassSeating.WinUI.Pages
                 IsEnabled = canEdit,
                 KeyboardAcceleratorTextOverride = "Delete"
             };
+            ToolTipService.SetToolTip(delete, ShortcutConsistency.ButtonTooltip(
+                SnapshotLifecycleFeedback.DeleteTip, canEdit ? "" : readOnly));
             delete.Click += (_, _) =>
             {
                 _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",
@@ -1660,6 +1706,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 flyout.Items.Add(new MenuFlyoutSeparator());
                 MenuFlyoutItem exit = new() { Text = "退出预览" };
+                ToolTipService.SetToolTip(exit, SnapshotLifecycleFeedback.ExitPreviewTip);
                 exit.Click += (_, _) => { EndSnapshotPreview(); };
                 flyout.Items.Add(exit);
             }
@@ -1677,27 +1724,37 @@ namespace ClassSeating.WinUI.Pages
         {
             if (!HasClass) return;
             MenuFlyout flyout = new();
+            string readOnly = SnapshotReadOnlyNote();
+            bool canSave = InteractionPolicy.CanSaveSnapshot(HasClass,
+                _state.IsArranging, _state.IsPresentationMode, _previewing);
             MenuFlyoutItem save = new()
             {
                 Text = "保存当前布局为快照",
-                IsEnabled = InteractionPolicy.CanSaveSnapshot(HasClass,
-                    _state.IsArranging, _state.IsPresentationMode, _previewing)
+                IsEnabled = canSave
             };
+            ToolTipService.SetToolTip(save, ShortcutConsistency.ButtonTooltip(SnapshotLifecycleFeedback.SaveTip,
+                canSave ? "" : readOnly,
+                canSave || !_previewing ? "" : ShortcutConsistency.SnapshotPreviewNote));
             save.Click += (_, _) => { BtnSaveSnapshot_Click(save, new RoutedEventArgs()); };
             flyout.Items.Add(save);
             if (!string.IsNullOrEmpty(TxtSnapshotSearch.Text))
             {
                 MenuFlyoutItem clear = new() { Text = "清空搜索" };
+                ToolTipService.SetToolTip(clear, "清掉搜索框里的关键词，恢复显示全部快照");
                 clear.Click += (_, _) => { TxtSnapshotSearch.Text = ""; };
                 flyout.Items.Add(clear);
             }
             flyout.Items.Add(new MenuFlyoutSeparator());
+            bool canClearAll = InteractionPolicy.CanClearSnapshots(_state.Class.Snapshots.Count,
+                _state.IsArranging, _state.IsPresentationMode);
             MenuFlyoutItem clearAll = new()
             {
                 Text = "清空全部快照…",
-                IsEnabled = InteractionPolicy.CanClearSnapshots(_state.Class.Snapshots.Count,
-                    _state.IsArranging, _state.IsPresentationMode)
+                IsEnabled = canClearAll
             };
+            ToolTipService.SetToolTip(clearAll, ShortcutConsistency.ButtonTooltip(SnapshotLifecycleFeedback.ClearAllTip,
+                canClearAll ? "" : readOnly,
+                canClearAll || _state.Class.Snapshots.Count > 0 ? "" : ShortcutConsistency.NoSnapshotYetNote));
             clearAll.Click += (_, _) => { BtnClearSnapshots_Click(clearAll, new RoutedEventArgs()); };
             flyout.Items.Add(clearAll);
             flyout.ShowAt(ListSnapshots, position);
@@ -1801,7 +1858,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (snap == null) return;
             StringBuilder sb = new();
-            sb.AppendLine("快照：" + snap.Name);
+            sb.AppendLine("快照：" + SnapshotLifecycleFeedback.DisplayName(snap));
             sb.AppendLine("时间：" + ExportFileNames.FullTimestamp(snap.CreateTime));
             sb.AppendLine("类型：" + Visuals.SnapshotTypeText(snap.Type));
             sb.AppendLine("人数：" + snap.Assignments.Count);
@@ -1858,8 +1915,9 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             EndSnapshotPreview();
-            if (_state.RestoreSnapshot(index))
-                _state.RaiseStatus("已恢复快照：" + snap.Name + "（可撤销）");
+            // 恢复后的状态由 AppState 一条写完（含“已按快照重建教室布局”“有 N 个座位无法还原”），
+            // 这里再补一句“已恢复快照：X（可撤销）”会把那些原因顶掉，用户只看到恢复了、看不到丢了什么。
+            _state.RestoreSnapshot(index);
         }
 
         private async void BtnRenameSnapshot_Click(object sender, RoutedEventArgs e)
@@ -1928,8 +1986,9 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("请先在右侧选择一个快照");
                 return;
             }
+            string shown = SnapshotLifecycleFeedback.DisplayName(snap);
             if (!await ConfirmDestructiveAsync("删除快照",
-                "确定删除快照“" + snap.Name + "”吗？" + ConfirmDialogText.UndoableTail, "删除")) return;
+                "确定删除快照“" + shown + "”吗？" + ConfirmDialogText.UndoableTail, "删除")) return;
             if (!ReferenceEquals(_state.Class, group))
             {
                 _state.RaiseStatus("班级已切换，本次删除已取消");
@@ -1944,7 +2003,7 @@ namespace ClassSeating.WinUI.Pages
             }
             if (_state.DeleteSnapshot(current))
             {
-                _state.RaiseStatus("已删除快照：" + snap.Name + "（可撤销）");
+                _state.RaiseStatus(SnapshotLifecycleFeedback.DeleteStatus(snap));
                 FocusSelectedSnapshot();
             }
         }

@@ -1777,9 +1777,14 @@ namespace ClassSeating.WinUI
             }
 
             Class.CurrentSnapshotIndex = -1;
+            string autoName = null;
+            int autoEvicted = 0;
             if (AutoSaveSnapshotEnabled)
             {
-                SeatingSnapshot snap = SeatingSnapshot.FromClassroom(room, "排座结果 #" + (Class.Snapshots.Count + 1), SnapshotType.Generated);
+                // 编号取已有「排座结果 #N」的最大值加一：达到上限后条数不再变化，用“条数 + 1”会让新快照反复同名。
+                autoName = SnapshotLifecycleFeedback.NextAutoSnapshotName(Class.Snapshots);
+                int countBefore = Class.Snapshots.Count;
+                SeatingSnapshot snap = SeatingSnapshot.FromClassroom(room, autoName, SnapshotType.Generated);
                 snap.TotalScore = result.TotalScore;
                 snap.HardSatisfied = result.HardConstraintsSatisfied;
                 snap.HardTotal = result.HardConstraintsTotal;
@@ -1787,6 +1792,7 @@ namespace ClassSeating.WinUI
                 snap.SoftTotal = result.SoftConstraintsTotal;
                 snap.Description = result.Message;
                 Class.AddSnapshot(snap, Math.Max(1, EffectiveMaxSnapshots));
+                autoEvicted = ConfirmDialogText.CountEvicted(countBefore, Class.Snapshots.Count);
             }
 
             SetDirty(true);
@@ -1801,6 +1807,8 @@ namespace ClassSeating.WinUI
                 + ResultComparisonFormatter.FormatSeed(result.Seed) + "）";
             string preflight = ArrangeResultText.PreflightNote(result.PreflightMessages);
             if (preflight.Length > 0) status += " · " + preflight;
+            // 自动保存的快照过去悄悄进了列表却毫无说明，被上限挤掉时更像“排座把快照弄丢了”。
+            if (autoName != null) status += SnapshotLifecycleFeedback.AutoSnapshotNote(autoName, autoEvicted);
             RaiseStatus(status);
             RaiseSeatingChanged();
             return result;
@@ -2006,7 +2014,7 @@ namespace ClassSeating.WinUI
                 dropNote = totalFailure
                     ? "；快照内容已无法还原（座位越界、座位已停用或学生已删除）"
                     : "；有 " + dropped + " 个座位无法还原（座位越界、座位已停用或学生已删除）";
-            RaiseStatus("已恢复快照：" + snap.Name + layoutNote + dropNote);
+            RaiseStatus(SnapshotLifecycleFeedback.RestoreStatus(snap, layoutNote, dropNote));
             // 布局参数被重建/同桌分组变化时，教室布局页的编辑框也必须同步刷新，
             // 只发 SeatingChanged 会让页面保留旧的行列/方向值，再次“应用布局”会把布局改回去。
             if (layoutChanged) RaiseClassChanged();
@@ -2111,17 +2119,19 @@ namespace ClassSeating.WinUI
             if (!PushUndo("复制快照")) return false;
             SeatingSnapshot copy = CloneSnapshot(src);
             copy.Id = Guid.NewGuid().ToString("N");
-            copy.Name = src.Name + " 副本";
+            copy.Name = SnapshotLifecycleFeedback.CopyName(src.Name);
             copy.CreateTime = DateTime.Now;
             copy.Description = src.Description;
             // 复制只是新增一份历史，当前座位并没有变成副本内容；
             // AddSnapshot 会把 CurrentSnapshotIndex 置 0，这里恢复原“当前快照”标记（插入后后移一位）。
             int previousIndex = Class.CurrentSnapshotIndex;
+            int countBefore = Class.Snapshots.Count;
             Class.AddSnapshot(copy, Math.Max(1, EffectiveMaxSnapshots));
             Class.CurrentSnapshotIndex = previousIndex < 0 || previousIndex + 1 >= Class.Snapshots.Count
                 ? -1 : previousIndex + 1;
             SetDirty(true);
-            RaiseStatus("已复制快照：" + src.Name);
+            RaiseStatus(SnapshotLifecycleFeedback.DuplicateStatus(src.Name, copy.Name,
+                ConfirmDialogText.CountEvicted(countBefore, Class.Snapshots.Count)));
             RaiseSeatingChanged();
             return true;
         }

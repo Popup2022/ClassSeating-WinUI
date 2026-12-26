@@ -96,5 +96,6 @@
     <Compile Include="..\WinUI\Helpers\ArrangeFlowPolicy.cs" Link="Helpers\ArrangeFlowPolicy.cs" />
     <Compile Include="..\WinUI\Helpers\ArrangeResultText.cs" Link="Helpers\ArrangeResultText.cs" />
     <Compile Include="..\WinUI\Helpers\RuleShelfFeedback.cs" Link="Helpers\RuleShelfFeedback.cs" />
+    <Compile Include="..\WinUI\Helpers\SnapshotLifecycleFeedback.cs" Link="Helpers\SnapshotLifecycleFeedback.cs" />
   </ItemGroup>
 </Project>

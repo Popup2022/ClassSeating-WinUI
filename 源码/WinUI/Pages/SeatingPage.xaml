@@ -200,11 +200,9 @@
                     </Grid>
                     <ComboBox x:Name="CboSnapshotSort" Grid.Column="1" Width="132" VerticalAlignment="Center"
                               AutomationProperties.Name="快照排序方式"
-                              ToolTipService.ToolTip="快照排列顺序"
                               SelectionChanged="SnapshotSort_SelectionChanged" />
                     <ComboBox x:Name="CboSnapshotFilter" Grid.Row="1" VerticalAlignment="Center"
                               AutomationProperties.Name="快照硬性规则筛选"
-                              ToolTipService.ToolTip="按硬性规则满足情况过滤"
                               SelectionChanged="SnapshotFilter_SelectionChanged" />
                     <Button x:Name="BtnSnapshotSortDir" Grid.Row="1" Grid.Column="1" Content="↓ 降序"
                             Style="{StaticResource QuietButtonStyle}" VerticalAlignment="Center"

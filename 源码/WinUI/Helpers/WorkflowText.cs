@@ -26,6 +26,7 @@ namespace ClassSeating.WinUI.Helpers
         public const string SnapshotHint = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键更多，Ctrl+Z 撤销。";
         public const string SnapshotItemHelp = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键打开更多操作";
         public const string SnapshotItemHelpArranging = "正在自动排座，请稍候再操作快照";
+        public const string SnapshotItemHelpPresentation = "演示模式下快照只读，按 Esc 退出演示后可操作";
         public const string StudentItemHelp = "双击或按 Enter/F2 编辑，右键、Shift+F10 或菜单键打开更多操作";
         public const string RuleItemHelp = "双击、Enter 或 F2 编辑，右键、Shift+F10 或菜单键打开启用、复制、移动、删除等操作";
         public const string FolderItemHelp = "双击或按 Enter 展开或收起，右键、Shift+F10 或菜单键打开规则架操作";
@@ -156,9 +157,14 @@ namespace ClassSeating.WinUI.Helpers
             return name + " 已经坐在" + SeatPickerButtonName(row, column) + "，未做修改";
         }
 
-        public static string SnapshotItemHelpText(bool canEdit)
+        /// <summary>
+        /// 快照列表项的读屏说明。只读的原因分演示模式与排座中两种：过去一律说“正在自动排座”，
+        /// 在演示模式下等于把用户指向一个并不存在的排座过程。
+        /// </summary>
+        public static string SnapshotItemHelpText(bool canEdit, bool presentation = false)
         {
-            return canEdit ? SnapshotItemHelp : SnapshotItemHelpArranging;
+            if (canEdit) return SnapshotItemHelp;
+            return presentation ? SnapshotItemHelpPresentation : SnapshotItemHelpArranging;
         }
 
         public static string SeatingEmptyTitle(int studentCount, int activeSeats)

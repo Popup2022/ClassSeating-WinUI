@@ -473,7 +473,12 @@ internal static class Program
             Test("上移下移与设为独立同一句话", RuleMoveAndStandaloneEntriesShareOneSentence),
             Test("批量启停与移架只报真改动条数", RuleBatchStatusesReportOnlyRealChanges),
             Test("删除规则确认框写明组内牵连", RuleDeleteConfirmSpellsOutGroupImpact),
-            Test("规则架计数与预设替换口径一致", RuleShelfCountsAndPresetNotesUseOneConvention)
+            Test("规则架计数与预设替换口径一致", RuleShelfCountsAndPresetNotesUseOneConvention),
+            Test("快照反馈处处有名且说不清的原因不顶掉", SnapshotLifecycleStatusesNameEverySnapshot),
+            Test("自动快照编号与上限挤掉说明不再重复", AutoSnapshotNamesStopRepeatingAtTheCap),
+            Test("预览按快照身份判断而非序号", SnapshotPreviewIdentitySurvivesListReshuffle),
+            Test("快照菜单与排序筛选说明讲清后果", SnapshotMenuAndSortTooltipsStateWhatTheyDo),
+            Test("演示模式快照帮助不说在排座", SnapshotListHelpSeparatesPresentationFromArranging)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -23334,6 +23339,184 @@ internal static class Program
             "移动结果点名架名与去向");
         Assert(RuleShelfFeedback.FolderMovedStatus(null, null) == "已把规则架“”移到顶层",
             "空名称不抛异常");
+    }
+
+    /// <summary>
+    /// 第 58 轮：快照生命周期的反馈文案。无名快照（旧文件允许）在列表、横幅、确认框、状态与导出说明里
+    /// 都不能变成空白或空书名号；恢复后的“重建布局／有 N 个座位无法还原”不能被页面那句“可撤销”顶掉；
+    /// 复制要说清副本名、可撤销与被上限挤掉的条数。
+    /// </summary>
+    private static void SnapshotLifecycleStatusesNameEverySnapshot()
+    {
+        Assert(SnapshotLifecycleFeedback.DisplayName("") == "未命名"
+            && SnapshotLifecycleFeedback.DisplayName("   ") == "未命名"
+            && SnapshotLifecycleFeedback.DisplayName((string)null) == "未命名"
+            && SnapshotLifecycleFeedback.DisplayName((SeatingSnapshot)null) == "未命名",
+            "空名回落「未命名」，与载入器告警同一口径");
+        Assert(SnapshotLifecycleFeedback.DisplayName(" 期中调整 ") == "期中调整", "有名快照按去空格显示");
+
+        Assert(SnapshotLifecycleFeedback.CopyName("期中调整") == "期中调整 副本", "有名副本沿用“原名 副本”");
+        Assert(SnapshotLifecycleFeedback.CopyName("") == "未命名 副本"
+            && !SnapshotLifecycleFeedback.CopyName("  ").StartsWith(" "),
+            "无名快照的副本不再叫“ 副本”：" + SnapshotLifecycleFeedback.CopyName(""));
+
+        string restore = SnapshotLifecycleFeedback.RestoreStatus(new SeatingSnapshot { Name = "" },
+            "（已按快照重建教室布局）", "；有 2 个座位无法还原（座位越界、座位已停用或学生已删除）");
+        Assert(restore.StartsWith("已恢复快照：未命名") && restore.Contains("已按快照重建教室布局")
+            && restore.Contains("有 2 个座位无法还原") && restore.EndsWith("（可撤销）"),
+            "恢复状态一条说完名字、原因与可撤销：" + restore);
+        Assert(SnapshotLifecycleFeedback.RestoreStatus(null, "", "") == "已恢复快照：未命名（可撤销）",
+            "没有附加说明时保持简洁，不抛异常");
+        Assert(!SnapshotLifecycleFeedback.RestoreStatus(new SeatingSnapshot { Name = "A" }, "", "").Contains("无法还原"),
+            "完整还原时不多说一句");
+
+        Assert(SnapshotLifecycleFeedback.DeleteStatus(new SeatingSnapshot { Name = "期中调整" })
+            == "已删除快照：期中调整（可撤销）", "删除状态沿用原口径");
+        Assert(SnapshotLifecycleFeedback.DeleteStatus(null).Contains("未命名"), "无名快照的删除反馈不留空白");
+
+        string dup = SnapshotLifecycleFeedback.DuplicateStatus("期中调整", "期中调整 副本", 1);
+        Assert(dup.Contains("期中调整 → “期中调整 副本”") && dup.Contains("（可撤销）")
+            && dup.Contains("最早的 1 条已移除"),
+            "复制要说清副本名、可撤销与被挤掉的条数：" + dup);
+        Assert(!SnapshotLifecycleFeedback.DuplicateStatus("A", "A 副本", 0).Contains("上限"),
+            "没挤掉旧快照时不提上限");
+        Assert(SnapshotLifecycleFeedback.DuplicateStatus("", "未命名 副本", 0).Contains("未命名 → “未命名 副本”"),
+            "无名快照的复制反馈也不能留空：" + SnapshotLifecycleFeedback.DuplicateStatus("", "未命名 副本", 0));
+    }
+
+    /// <summary>
+    /// 第 58 轮：自动快照的编号与说明。旧口径用“条数 + 1”，达到上限后条数不再变化，
+    /// 于是每次排座都生成同名快照；状态里也从不提这次自动存了哪一条、挤掉了几条。
+    /// </summary>
+    private static void AutoSnapshotNamesStopRepeatingAtTheCap()
+    {
+        Assert(SnapshotLifecycleFeedback.NextAutoSnapshotName(null) == "排座结果 #1", "空列表从 1 开始");
+        Assert(SnapshotLifecycleFeedback.NextAutoSnapshotName([]) == "排座结果 #1", "没有快照时从 1 开始");
+
+        List<SeatingSnapshot> fresh =
+        [
+            new SeatingSnapshot { Id = "a", Name = "排座结果 #1" },
+            new SeatingSnapshot { Id = "b", Name = "排座结果 #2" },
+            new SeatingSnapshot { Id = "c", Name = "排座结果 #3" }
+        ];
+        Assert(SnapshotLifecycleFeedback.NextAutoSnapshotName(fresh) == "排座结果 #4",
+            "未达上限时与旧的“条数 + 1”结果一致");
+
+        // 满额后插入一条挤掉一条，条数恒定，旧口径会反复写同一个名字。
+        List<SeatingSnapshot> capped =
+        [
+            new SeatingSnapshot { Id = "a", Name = "排座结果 #18" },
+            new SeatingSnapshot { Id = "b", Name = "排座结果 #19" },
+            new SeatingSnapshot { Id = "c", Name = "排座结果 #20" }
+        ];
+        Assert(SnapshotLifecycleFeedback.NextAutoSnapshotName(capped) == "排座结果 #21",
+            "按已有最大编号递增：" + SnapshotLifecycleFeedback.NextAutoSnapshotName(capped));
+        capped.Insert(0, new SeatingSnapshot { Id = "d", Name = "排座结果 #21" });
+        capped.RemoveAt(capped.Count - 1);
+        Assert(SnapshotLifecycleFeedback.NextAutoSnapshotName(capped) == "排座结果 #22",
+            "再排一次不会和上一条撞名");
+
+        Assert(SnapshotLifecycleFeedback.MaxAutoNumber([
+            new SeatingSnapshot { Id = "x", Name = "期中调整" },
+            new SeatingSnapshot { Id = "y", Name = "排座结果 7" },
+            new SeatingSnapshot { Id = "z", Name = "排座结果 #abc" },
+            new SeatingSnapshot { Id = "w", Name = null }]) == 0,
+            "不符合“排座结果 #N”的名字不参与编号");
+
+        string note = SnapshotLifecycleFeedback.AutoSnapshotNote("排座结果 #4", 0);
+        Assert(note.Contains("已自动保存快照“排座结果 #4”") && !note.Contains("上限"),
+            "自动保存要说库存了哪一条，没挤掉就不提上限：" + note);
+        Assert(SnapshotLifecycleFeedback.AutoSnapshotNote("", 2).Contains("未命名")
+            && SnapshotLifecycleFeedback.AutoSnapshotNote("", 2).Contains("最早的 2 条已移除"),
+            "无名与挤掉都要说明");
+    }
+
+    /// <summary>
+    /// 第 58 轮：预览身份判定。删除或重排后同一序号可能指向另一条快照，只比序号会让座位图、
+    /// 横幅、打印提醒与导出说明各说各话；重命名走写时复制但保留 Id，不该因此重绘。
+    /// </summary>
+    private static void SnapshotPreviewIdentitySurvivesListReshuffle()
+    {
+        SeatingSnapshot a = new() { Id = "id-a", Name = "第一次" };
+        SeatingSnapshot b = new() { Id = "id-b", Name = "第二次" };
+        Assert(SnapshotLifecycleFeedback.SameSnapshot(a, a.Id, a), "同一条快照判定为同一份");
+        Assert(!SnapshotLifecycleFeedback.SameSnapshot(b, a.Id, a),
+            "换了另一条就不是同一份，即使序号没变");
+        Assert(!SnapshotLifecycleFeedback.SameSnapshot(null, a.Id, a), "空对象不算同一份");
+
+        SeatingSnapshot renamed = new() { Id = "id-a", Name = "改过名" };
+        Assert(SnapshotLifecycleFeedback.SameSnapshot(renamed, a.Id, a),
+            "重命名换了对象但 Id 不变，预览仍是同一份");
+
+        SeatingSnapshot noIdA = new() { Id = "", Name = "无 Id" };
+        SeatingSnapshot noIdB = new() { Id = "", Name = "无 Id 的另一条" };
+        Assert(SnapshotLifecycleFeedback.SameSnapshot(noIdA, "", noIdA)
+            && !SnapshotLifecycleFeedback.SameSnapshot(noIdB, "", noIdA),
+            "缺 Id 的旧数据退回按对象引用判断");
+
+        List<SeatingSnapshot> before = [a, b];
+        Assert(SnapshotLifecycleFeedback.IndexById(before, "id-b", 0) == 1, "按 Id 找回所在位置");
+        List<SeatingSnapshot> afterDelete = [b];
+        Assert(SnapshotLifecycleFeedback.IndexById(afterDelete, "id-a", 0) == -1,
+            "被删除的快照不能拿旧序号顶上，否则会报出没预览过的名字");
+        Assert(SnapshotLifecycleFeedback.IndexById(afterDelete, "", 3) == -1
+            && SnapshotLifecycleFeedback.IndexById(afterDelete, "", 0) == 0,
+            "没有 Id 时才退回序号，越界返回 -1");
+        Assert(SnapshotLifecycleFeedback.IndexById(null, "id-a", 0) == -1, "空列表不抛异常");
+    }
+
+    /// <summary>
+    /// 第 58 轮：快照菜单与排序/筛选说明。右键菜单每一项都要能读出“这项会做什么”，
+    /// 排序/筛选要交代依据的是快照创建当时记录的评价，而不是按当前规则重算。
+    /// </summary>
+    private static void SnapshotMenuAndSortTooltipsStateWhatTheyDo()
+    {
+        string[] tips =
+        [
+            SnapshotLifecycleFeedback.RestoreTip, SnapshotLifecycleFeedback.DuplicateTip,
+            SnapshotLifecycleFeedback.CopyInfoTip, SnapshotLifecycleFeedback.RenameTip,
+            SnapshotLifecycleFeedback.DeleteTip, SnapshotLifecycleFeedback.SaveTip,
+            SnapshotLifecycleFeedback.ClearAllTip, SnapshotLifecycleFeedback.ExitPreviewTip
+        ];
+        foreach (string tip in tips)
+        {
+            Assert(!string.IsNullOrWhiteSpace(tip) && tip.Length >= 10, "菜单说明不能为空或凑数：" + tip);
+        }
+        Assert(SnapshotLifecycleFeedback.RestoreTip.Contains("可撤销")
+            && SnapshotLifecycleFeedback.DeleteTip.Contains("可撤销")
+            && SnapshotLifecycleFeedback.ClearAllTip.Contains("可撤销"),
+            "会改动文档的菜单项都要写明可撤销，与按钮区同一口径");
+        Assert(SnapshotLifecycleFeedback.RenameTip.Contains("只改名字"),
+            "重命名要说清不动座次：" + SnapshotLifecycleFeedback.RenameTip);
+        Assert(!SnapshotLifecycleFeedback.CopyInfoTip.Contains("可撤销"),
+            "只读操作不该谎称可撤销");
+
+        Assert(SnapshotLifecycleFeedback.SortTip.StartsWith("快照排列顺序")
+            && SnapshotLifecycleFeedback.SortTip.Contains("创建当时记录")
+            && SnapshotLifecycleFeedback.SortTip.Contains("排在最后"),
+            "排序悬停要交代评价来源与未记录快照的位置：" + SnapshotLifecycleFeedback.SortTip);
+        Assert(SnapshotLifecycleFeedback.FilterTip.Contains("零硬性违规")
+            && SnapshotLifecycleFeedback.FilterTip.Contains("没有评价记录"),
+            "筛选悬停要说明未评价快照按没有未满足项处理：" + SnapshotLifecycleFeedback.FilterTip);
+        Assert(ShortcutConsistency.ButtonTooltip(SnapshotLifecycleFeedback.DeleteTip, "演示模式下不能改快照，请按 Esc 退出演示")
+            == SnapshotLifecycleFeedback.DeleteTip + "（演示模式下不能改快照，请按 Esc 退出演示）",
+            "菜单项的置灰原因沿用按钮同一拼装口径");
+    }
+
+    /// <summary>
+    /// 第 58 轮：演示模式下的快照列表读屏说明不能再写“正在自动排座”，那是另一个不存在的原因。
+    /// </summary>
+    private static void SnapshotListHelpSeparatesPresentationFromArranging()
+    {
+        Assert(WorkflowText.SnapshotItemHelpText(true).Contains("F2")
+            && WorkflowText.SnapshotItemHelpText(true).Contains("菜单键"), "可编辑时说明仍列全部入口");
+        Assert(WorkflowText.SnapshotItemHelpText(false).Contains("排座")
+            && !WorkflowText.SnapshotItemHelpText(false).Contains("演示"), "排座中的说明保持不变");
+        Assert(WorkflowText.SnapshotItemHelpText(false, true).Contains("演示模式")
+            && !WorkflowText.SnapshotItemHelpText(false, true).Contains("排座"),
+            "演示模式要说真实原因：" + WorkflowText.SnapshotItemHelpText(false, true));
+        Assert(WorkflowText.SnapshotItemHelpText(false, true).Contains("Esc"),
+            "要说怎么退出只读态，和拦截提示同一口径");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>
