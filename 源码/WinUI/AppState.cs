@@ -1493,9 +1493,14 @@ namespace ClassSeating.WinUI
             return true;
         }
 
-        public void SetSeatActive(Seat seat, bool active)
+        /// <summary>
+        /// 单个座位启用/停用。返回是否真正改动了座位：调用方只在返回 true 时报“已启用/已停用”，
+        /// 避免与“座位图已刷新”“演示模式下不能修改座位”“正在自动排座”这些拒绝原因同时出现，
+        /// 让用户看到一条自相矛盾的成功提示。
+        /// </summary>
+        public bool SetSeatActive(Seat seat, bool active)
         {
-            if (seat == null) return;
+            if (seat == null) return false;
             // 撤销/重做或应用布局后 Classroom 会被整体替换，旧引用不再属于当前模型。
             // 按行列取回当前模型中的座位，避免修改失效（界面上表现为“点了没反应”）。
             Classroom current = Class == null ? null : Class.Classroom;
@@ -1504,7 +1509,7 @@ namespace ClassSeating.WinUI
             {
                 RaiseSeatingChanged();
                 RaiseStatus("座位图已刷新，请重试");
-                return;
+                return false;
             }
             Seat live = current.Seats[seat.Row, seat.Column];
             if (!ReferenceEquals(live, seat))
@@ -1512,15 +1517,49 @@ namespace ClassSeating.WinUI
                 RaiseSeatingChanged();
                 seat = live;
             }
-            if (seat.IsActive == active) return;
-            if (RejectInPresentation()) return;
-            if (!PushUndo(active ? "启用座位" : "停用座位")) return;
+            if (UndoChangeGuard.SeatToggleUnchanged(seat, active)) return false;
+            if (RejectInPresentation()) return false;
+            if (!PushUndo(active ? "启用座位" : "停用座位")) return false;
             seat.IsActive = active;
             if (!active) seat.Student = null;
             Class.CurrentSnapshotIndex = -1;
             LastArrangeResult = null;
             SetDirty(true);
             RaiseSeatingChanged();
+            return true;
+        }
+
+        /// <summary>
+        /// 按行列批量启用/停用座位（整排、整列），与单座启停同样只算一个撤销步骤，
+        /// 并一并失效最近排座结果与快照定位——批量停用会把学生移出座位，旧结果的违规标注不再成立。
+        /// 返回值：实际改动的座位数；0 表示没有座位需要改动；-1 表示操作被拒绝且原因已在状态栏说明。
+        /// </summary>
+        public int SetSeatsActive(List<(int Row, int Column)> coords, bool active)
+        {
+            Classroom current = Class == null ? null : Class.Classroom;
+            if (current == null || coords == null || coords.Count == 0) return 0;
+            List<Seat> targets = [];
+            foreach ((int row, int col) in coords)
+            {
+                if (row < 0 || row >= current.Rows || col < 0 || col >= current.Columns) continue;
+                Seat seat = current.Seats[row, col];
+                if (seat != null && !UndoChangeGuard.SeatToggleUnchanged(seat, active)
+                    && !targets.Contains(seat)) targets.Add(seat);
+            }
+            if (targets.Count == 0) return 0;
+            if (RejectInPresentation()) return -1;
+            if (!PushUndo("调整座位启停")) return -1;
+            foreach (Seat seat in targets)
+            {
+                seat.IsActive = active;
+                if (!active) seat.Student = null;
+            }
+            Class.CurrentSnapshotIndex = -1;
+            LastArrangeResult = null;
+            SetDirty(true);
+            // 与单座启停一致：只改启用状态，不改变教室结构，避免教室页把未应用的布局参数重置。
+            RaiseSeatingChanged();
+            return targets.Count;
         }
 
         public List<Student> GetUnseatedStudents()

@@ -1115,13 +1115,15 @@ namespace ClassSeating.WinUI.Pages
                     }
                     if (liveSeat.IsActive == targetActive)
                     {
-                        _state.RaiseStatus(targetActive ? "座位已启用" : "座位已停用");
+                        _state.RaiseStatus(WorkflowText.SeatToggleAlreadyStatus(targetActive,
+                            liveSeat.Row + 1, liveSeat.Column + 1));
                         return;
                     }
                     if (!targetActive && liveSeat.IsActive && liveSeat.Student != null)
                     {
                         if (!await ConfirmDestructiveAsync("停用座位",
-                            ConfirmDialogText.SeatDisableSingle(liveSeat.Student.Name), "停用")) return;
+                            ConfirmDialogText.SeatDisableSingle(liveSeat.Student.Name,
+                                SeatEditFeedback.FixedSeatDisableNote(group, liveSeat)), "停用")) return;
                         if (!ReferenceEquals(_state.Class, group))
                         {
                             _state.RaiseStatus("班级已切换，本次操作已取消");
@@ -1140,8 +1142,11 @@ namespace ClassSeating.WinUI.Pages
                             return;
                         }
                     }
-                    _state.SetSeatActive(liveSeat, targetActive);
-                    _state.RaiseStatus(targetActive ? "座位已启用" : "座位已停用");
+                    // 与教室布局页同一口径：改动成功才报“已启用/已停用第 X 排第 Y 列”，
+                    // 被拒绝时状态层已经说明原因，这里不再补一句自相矛盾的成功提示。
+                    if (_state.SetSeatActive(liveSeat, targetActive))
+                        _state.RaiseStatus(WorkflowText.SeatToggleAppliedStatus(targetActive,
+                            liveSeat.Row + 1, liveSeat.Column + 1));
                 });
             };
             if (flyout.Items.Count > 0) flyout.Items.Add(new MenuFlyoutSeparator());
@@ -1281,8 +1286,24 @@ namespace ClassSeating.WinUI.Pages
             {
                 ListViewItem selected = list.SelectedItem as ListViewItem;
                 Student chosen = selected == null ? null : selected.Tag as Student;
-                if (chosen != null && _state.AssignStudent(seat, chosen))
-                    _state.RaiseStatus("已安排 " + chosen.Name);
+                if (chosen == null) return;
+                Seat liveSeat = _state.ResolveLiveSeat(seat) ?? seat;
+                // 顶替原有学生时要点名被移出的人：只报“已安排 张三”，李四 像是自己离座的。
+                string replacedName = liveSeat.Student != null && liveSeat.Student.Id != chosen.Id
+                    ? liveSeat.Student.Name : null;
+                if (_state.AssignStudent(liveSeat, chosen))
+                {
+                    _state.RaiseStatus(WorkflowText.SeatAssignStatus(chosen.Name, replacedName,
+                        SeatEditFeedback.AssignFixedNote(group, liveSeat, chosen)));
+                }
+                else if (UndoChangeGuard.AssignStudentUnchanged(_state.Class == null ? null : _state.Class.Classroom,
+                    liveSeat, _state.ResolveLiveStudent(chosen)))
+                {
+                    // 选择框里已入座的学生也可以再选一次，落在同一座位就是空操作；
+                    // 不说明的话点了“安排”像没生效。其余失败原因由状态层给出。
+                    _state.RaiseStatus(WorkflowText.SeatAssignUnchangedStatus(chosen.Name,
+                        liveSeat.Row + 1, liveSeat.Column + 1));
+                }
             }
             else if (result == ContentDialogResult.Secondary)
             {

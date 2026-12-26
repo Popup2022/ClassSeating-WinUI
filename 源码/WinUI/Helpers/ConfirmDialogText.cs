@@ -14,21 +14,33 @@ namespace ClassSeating.WinUI.Helpers
         /// <summary>可撤销的破坏性操作统一后缀（与“撤销/重做”实际覆盖范围一致，不夸大）。</summary>
         public const string UndoableTail = "此操作可以用 Ctrl+Z 撤销。";
 
-        /// <summary>单个座位停用确认：点名被移出的学生，并说明可撤销。</summary>
-        public static string SeatDisableSingle(string studentName)
+        /// <summary>
+        /// 单个座位停用确认：点名被移出的学生，并说明可撤销。
+        /// 该座位若被“固定位置”规则指向，停用不会改写规则，必须由 fixedNote 说明后果，
+        /// 否则用户要到排座诊断里看到“固定座位已停用”才知道出了问题。
+        /// </summary>
+        public static string SeatDisableSingle(string studentName, string fixedNote = null)
         {
             string name = (studentName ?? "").Trim();
             string who = name.Length == 0 ? "该座位上有学生" : "该座位上有学生“" + name + "”";
-            return who + "，停用后会被移出座位。" + UndoableTail + "确定停用吗？";
+            return who + "，停用后会被移出座位。" + Note(fixedNote)
+                + UndoableTail + "确定停用吗？";
         }
 
-        /// <summary>按排/列批量停用确认：给出会被移出的学生数量。</summary>
-        public static string SeatDisableRange(string label, int occupied)
+        /// <summary>按排/列批量停用确认：给出会被移出的学生数量，并按需补充固定位置规则的后果。</summary>
+        public static string SeatDisableRange(string label, int occupied, string fixedNote = null)
         {
             string head = (label ?? "").Trim();
             if (head.Length == 0) head = "所选座位";
-            return head + "有 " + occupied + " 个座位上有学生，停用后学生会被移出座位。"
+            return head + "有 " + occupied + " 个座位上有学生，停用后学生会被移出座位。" + Note(fixedNote)
                 + UndoableTail + "继续吗？";
+        }
+
+        /// <summary>可选补充说明：为空时不产生任何标点，保证老文案一字不变。</summary>
+        private static string Note(string note)
+        {
+            string text = (note ?? "").Trim();
+            return text.Length == 0 ? "" : text + " ";
         }
 
         /// <summary>全部停用确认：同时清空座位这一后果必须写出来。</summary>

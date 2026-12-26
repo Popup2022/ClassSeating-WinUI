@@ -16,6 +16,16 @@ namespace ClassSeating.WinUI.Helpers
             return ReferenceEquals(a.Student, b.Student);
         }
 
+        /// <summary>
+        /// 座位启停是否没有实际变化：状态相同即无变化（停用座位不会残留学生被反复清空）。
+        /// 座位引用为空按“无法判定”处理，返回 false 交给调用方自行兜底。
+        /// </summary>
+        public static bool SeatToggleUnchanged(Seat seat, bool active)
+        {
+            if (seat == null) return false;
+            return seat.IsActive == active;
+        }
+
         public static bool AssignStudentUnchanged(Classroom room, Seat target, Student student)
         {
             if (room == null || target == null) return false;

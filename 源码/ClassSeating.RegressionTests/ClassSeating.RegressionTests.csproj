@@ -90,5 +90,6 @@
     <Compile Include="..\WinUI\Services\FairnessModels.cs" Link="Services\FairnessModels.cs" />
     <Compile Include="..\WinUI\Helpers\ShortcutConsistency.cs" Link="Helpers\ShortcutConsistency.cs" />
     <Compile Include="..\WinUI\Helpers\ExternalLinkOpener.cs" Link="Helpers\ExternalLinkOpener.cs" />
+    <Compile Include="..\WinUI\Helpers\SeatEditFeedback.cs" Link="Helpers\SeatEditFeedback.cs" />
   </ItemGroup>
 </Project>

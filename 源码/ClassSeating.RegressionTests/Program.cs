@@ -445,7 +445,14 @@ internal static class Program
             Test("无声失败的快捷键路径改说下一步", SilentShortcutPathsNowExplainThemselves),
             Test("方向键跳过停用座位而不是卡住", ArrowKeysStepOverInactiveSeats),
             Test("外部链接失败说明给出地址与手动入口", ExternalLinkFailureNoteCarriesUrlAndFallback),
-            Test("帮助文案覆盖已实现的快捷键绑定", HelpTextListsEveryImplementedShortcut)
+            Test("帮助文案覆盖已实现的快捷键绑定", HelpTextListsEveryImplementedShortcut),
+            Test("点击停用座位说明原因并给出入口", InactiveSeatClickExplainsWhyItIsIgnored),
+            Test("座位启停反馈统一带座位定位", SeatToggleFeedbackNamesTheSeat),
+            Test("启停无变化的判定只认模型当前状态", SeatToggleUnchangedGuardMatchesModel),
+            Test("安排学生反馈点名被移出的学生", AssignFeedbackNamesTheEvictedStudent),
+            Test("重复安排同一座位说明未做修改", RepeatAssignSaysNothingChanged),
+            Test("停用确认框可补充固定位置后果", DisableConfirmCanWarnAboutFixedSeat),
+            Test("固定位置提醒与座位图同口径", FixedSeatReminderMatchesTheChartRuleSet)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -22244,6 +22251,168 @@ internal static class Program
         Assert(help.Contains("F2 重命名规则架"), "规则架重命名的快捷键要与实现一致");
         Assert(help.Contains("自动跳过已停用的座位"),
             "方向键会跳过停用座位，帮助要说明以免被当成失灵");
+    }
+
+    /// <summary>
+    /// 座位图上点到停用座位：以前静默返回，与拖到停用座位会说明原因不一致；
+    /// 停用座位上残留学生时还要给出“清空该座位”的入口。
+    /// </summary>
+    private static void InactiveSeatClickExplainsWhyItIsIgnored()
+    {
+        string empty = WorkflowText.SeatClickInactiveStatus(false);
+        string residual = WorkflowText.SeatClickInactiveStatus(true);
+        Assert(empty.Contains("已停用") && empty.Contains("不能选中或交换")
+            && empty.Contains("启用该座位"), "停用座位的点击提示要说明原因与入口：" + empty);
+        Assert(!empty.Contains("清空该座位"), "空停用座位没有可清空的对象，不该提清空：" + empty);
+        Assert(residual.Contains("上面还有学生") && residual.Contains("清空该座位")
+            && residual.Contains("启用该座位"), "残留学生要同时给出清空与启用：" + residual);
+        Assert(empty.Contains("右键") && empty.Contains("Shift+F10") && empty.Contains("菜单键"),
+            "键盘入口要和悬浮提示一样写全：" + empty);
+        Assert(WorkflowText.SeatDropSelfStatus.Contains("拖回")
+            && WorkflowText.SeatDropSelfStatus.Contains("座位未改动"), "拖回原位也要说明座位未改动");
+    }
+
+    /// <summary>座位启停在教室页与排座页共用同一句式，并且都要带上是第几排第几列。</summary>
+    private static void SeatToggleFeedbackNamesTheSeat()
+    {
+        Assert(WorkflowText.SeatToggleAppliedStatus(true, 2, 3) == "已启用第 2 排第 3 列",
+            "启用成功的措辞漂移：" + WorkflowText.SeatToggleAppliedStatus(true, 2, 3));
+        Assert(WorkflowText.SeatToggleAppliedStatus(false, 2, 3) == "已停用第 2 排第 3 列",
+            "停用成功的措辞漂移：" + WorkflowText.SeatToggleAppliedStatus(false, 2, 3));
+        Assert(WorkflowText.SeatToggleAlreadyStatus(true, 1, 1) == "第 1 排第 1 列已启用",
+            "无变化时的措辞漂移：" + WorkflowText.SeatToggleAlreadyStatus(true, 1, 1));
+        Assert(WorkflowText.SeatToggleAlreadyStatus(false, 4, 5) == "第 4 排第 5 列已停用",
+            "无变化时也要定位座位：" + WorkflowText.SeatToggleAlreadyStatus(false, 4, 5));
+    }
+
+    /// <summary>启停无变化的判定只认模型当前状态，空引用按“无法判定”交给调用方兜底。</summary>
+    private static void SeatToggleUnchangedGuardMatchesModel()
+    {
+        Seat on = new(0, 0, true);
+        Seat off = new(0, 1, false);
+        Assert(UndoChangeGuard.SeatToggleUnchanged(on, true) && !UndoChangeGuard.SeatToggleUnchanged(on, false),
+            "启用座位再启用应判为无变化");
+        Assert(UndoChangeGuard.SeatToggleUnchanged(off, false) && !UndoChangeGuard.SeatToggleUnchanged(off, true),
+            "停用座位再停用应判为无变化");
+        Assert(!UndoChangeGuard.SeatToggleUnchanged(null, true), "空座位不能判为无变化");
+    }
+
+    /// <summary>安排/更换学生：顶替别人必须点名被移出的学生，涉及固定位置时要一并说明。</summary>
+    private static void AssignFeedbackNamesTheEvictedStudent()
+    {
+        Assert(WorkflowText.SeatAssignStatus("张三", null, null) == "已安排 张三（可撤销）",
+            "空座安排的措辞漂移：" + WorkflowText.SeatAssignStatus("张三", null, null));
+        string replaced = WorkflowText.SeatAssignStatus("张三", "李四", "");
+        Assert(replaced == "已安排 张三，原座位上的 李四 已回到未入座名单（可撤销）",
+            "被顶替的学生必须出现在反馈里：" + replaced);
+        string noted = WorkflowText.SeatAssignStatus("", null, "注意：该座位是固定位置规则指定的座位，请确认规则是否仍需保留。");
+        Assert(noted.StartsWith("已安排 该学生") && noted.Contains("固定位置规则"),
+            "学生名缺失时仍要有主语与提醒：" + noted);
+        Assert(WorkflowText.SeatAssignStatus("张三", "   ", null) == "已安排 张三（可撤销）",
+            "空白名字不应产生“原座位上的”片段");
+    }
+
+    /// <summary>选择框里已入座的学生可以再选一次，落在同一座位是空操作，必须说明未做修改。</summary>
+    private static void RepeatAssignSaysNothingChanged()
+    {
+        Assert(WorkflowText.SeatAssignUnchangedStatus("张三", 2, 3) == "张三 已经坐在第 2 排第 3 列，未做修改",
+            "重复安排的措辞漂移：" + WorkflowText.SeatAssignUnchangedStatus("张三", 2, 3));
+        Assert(WorkflowText.SeatAssignUnchangedStatus(null, 1, 2).StartsWith("该学生 已经坐在"),
+            "学生名缺失时要有兜底主语");
+    }
+
+    /// <summary>
+    /// 停用确认框：没有固定位置规则时老文案一字不变；有规则时把“规则不会跟着改”写在确认前。
+    /// </summary>
+    private static void DisableConfirmCanWarnAboutFixedSeat()
+    {
+        Assert(ConfirmDialogText.SeatDisableSingle("张三")
+            == "该座位上有学生“张三”，停用后会被移出座位。" + ConfirmDialogText.UndoableTail + "确定停用吗？",
+            "补充说明默认不能改动老文案");
+        string noted = ConfirmDialogText.SeatDisableSingle("张三",
+            "该座位是固定位置规则“硬固定”指定的座位，停用后规则仍指向这个座位。");
+        Assert(noted.Contains("固定位置规则“硬固定”") && noted.EndsWith("确定停用吗？")
+            && noted.Contains(ConfirmDialogText.UndoableTail), "固定位置提醒要夹在影响与可撤销之间：" + noted);
+        Assert(ConfirmDialogText.SeatDisableSingle("", null) == ConfirmDialogText.SeatDisableSingle("", "   "),
+            "空白补充说明不应产生多余空格");
+        Assert(ConfirmDialogText.SeatDisableRange("第 3 排", 7)
+            == "第 3 排有 7 个座位上有学生，停用后学生会被移出座位。" + ConfirmDialogText.UndoableTail + "继续吗？",
+            "批量停用的老文案一字不变");
+        Assert(ConfirmDialogText.SeatDisableRange("第 3 排", 7, "其中 2 条固定位置规则指向这些座位。")
+            .Contains("其中 2 条"), "批量停用也要能补充固定位置后果");
+    }
+
+    /// <summary>
+    /// 固定位置提醒所用的规则集合必须与座位图“已固定”标记一致：只有启用且生效的硬性固定规则参与，
+    /// 软固定与已停用规则都不算，否则提示会拦住本可以执行的交换。
+    /// </summary>
+    private static void FixedSeatReminderMatchesTheChartRuleSet()
+    {
+        Classroom room = new(3, 4);
+        Student hardStudent = Student("fh", "硬固定生");
+        Student softStudent = Student("fs", "软固定生");
+        Student freeStudent = Student("ff", "自由生");
+        SeatingRule Make(string id, string name, RulePriority priority, bool enabled, int row, int col, string studentId)
+        {
+            SeatingRule rule = new(RuleType.FixedPosition, name)
+            {
+                Id = id,
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [studentId],
+                IsEnabled = enabled,
+                Priority = priority
+            };
+            rule.TargetRow = row;
+            rule.TargetColumn = col;
+            return rule;
+        }
+        SeatingRule hard = Make("r-hard", "硬固定", RulePriority.Hard, true, 1, 2, hardStudent.Id);
+        SeatingRule soft = Make("r-soft", "软固定", RulePriority.Low, true, 0, 0, softStudent.Id);
+        SeatingRule disabled = Make("r-off", "停用固定", RulePriority.Hard, false, 2, 3, freeStudent.Id);
+        ClassGroup cls = new()
+        {
+            Name = "固定提醒班",
+            Classroom = room,
+            Students = [hardStudent, softStudent, freeStudent],
+            Rules = [hard, soft, disabled]
+        };
+
+        List<SeatingRule> fixedRules = SeatEditFeedback.ActiveFixedRules(cls);
+        Assert(fixedRules.Count == 1 && fixedRules[0].Id == "r-hard",
+            "固定位置提醒口径应与座位图的“已固定”一致：" + string.Join(",", fixedRules.ConvertAll(r => r.Id)));
+        Assert(SeatEditFeedback.ActiveFixedRules(null).Count == 0, "没有班级时固定位置判定要兜底为空");
+        Assert(SeatEditFeedback.SeatIsFixedTarget(fixedRules, room.Seats[1, 2]), "硬固定目标座位应命中");
+        Assert(!SeatEditFeedback.SeatIsFixedTarget(fixedRules, room.Seats[0, 0]), "软固定不参与提醒");
+        Assert(!SeatEditFeedback.SeatIsFixedTarget(fixedRules, room.Seats[2, 3]), "已停用规则不参与提醒");
+        Assert(!SeatEditFeedback.RuleTargetsSeat(hard, -1, -1), "无效行列不应命中固定目标");
+        Assert(SeatEditFeedback.CountFixedRulesOnSeats(fixedRules, [room.Seats[1, 2], room.Seats[0, 0]]) == 1,
+            "批量计数只算生效规则");
+        Assert(SeatEditFeedback.CountFixedRulesOnSeats(fixedRules, [room.Seats[0, 0]]) == 0,
+            "没有命中时计数应为 0");
+        Assert(SeatEditFeedback.StudentHasFixedRule(fixedRules, hardStudent)
+            && !SeatEditFeedback.StudentHasFixedRule(fixedRules, softStudent)
+            && !SeatEditFeedback.StudentHasFixedRule(fixedRules, null), "学生固定判定只认生效规则");
+        Assert(SeatEditFeedback.FixedSeatDisableNote(fixedRules, room.Seats[1, 2]).Contains("“硬固定”")
+            && SeatEditFeedback.FixedSeatDisableNote(fixedRules, room.Seats[1, 2]).Contains("仍指向这个座位"),
+            "停用确认要说明规则不会跟着改");
+        Assert(SeatEditFeedback.FixedSeatDisableNote(fixedRules, room.Seats[0, 0]) == "",
+            "未命中固定规则时不应追加说明");
+        Assert(SeatEditFeedback.FixedSeatDisableNote(fixedRules, null) == "", "空座位不生成提醒");
+        Assert(SeatEditFeedback.FixedRangeDisableNote(fixedRules, [room.Seats[1, 2]]).Contains("其中 1 条"),
+            "批量停用提醒要给出命中的规则条数");
+        Assert(SeatEditFeedback.FixedRangeDisableNote(fixedRules, [room.Seats[0, 0]]) == "",
+            "批量停用未命中时不追加说明");
+        string assignNote = SeatEditFeedback.AssignFixedNote(fixedRules, room.Seats[1, 2], hardStudent);
+        Assert(assignNote.Contains("该学生另有固定位置规则") && assignNote.Contains("该座位是固定位置规则指定的座位"),
+            "学生与座位都命中时要一并说明：" + assignNote);
+        Assert(SeatEditFeedback.AssignFixedNote(fixedRules, room.Seats[0, 1], freeStudent) == "",
+            "与固定位置无关的安排不该唠叨");
+        SeatingRule unnamed = Make("r-noname", "", RulePriority.Hard, true, 2, 0, softStudent.Id);
+        Assert(SeatEditFeedback.FixedSeatDisableNote([unnamed], room.Seats[2, 0]).Contains("未命名规则"),
+            "无名规则也要能在提醒里定位");
+        SeatingRule noTarget = Make("r-none", "无目标", RulePriority.Hard, true, -1, -1, softStudent.Id);
+        Assert(SeatEditFeedback.FixedSeatDisableNote([noTarget], room.Seats[0, 0]) == "",
+            "未填目标座位的规则由诊断单独提示，这里不重复");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

@@ -459,7 +459,8 @@ namespace ClassSeating.WinUI.Pages
             if (seat.IsActive && seat.Student != null)
             {
                 string studentName = seat.Student.Name;
-                if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableSingle(studentName), group)) return;
+                if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableSingle(studentName,
+                    SeatEditFeedback.FixedSeatDisableNote(group, seat)), group)) return;
                 if (!ReferenceEquals(_state.Class, group))
                 {
                     _state.RaiseStatus("班级已切换，本次座位调整已取消");
@@ -486,7 +487,11 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("班级已切换，本次座位调整已取消");
                 return;
             }
-            _state.SetSeatActive(seat, !seat.IsActive);
+            // 左键点击与右键菜单必须给同一句反馈：以前左键改完状态栏什么都不写，
+            // 用户只能靠颜色猜自己到底启停了没有。
+            bool clickTarget = !seat.IsActive;
+            if (_state.SetSeatActive(seat, clickTarget))
+                _state.RaiseStatus(WorkflowText.SeatToggleAppliedStatus(clickTarget, row + 1, col + 1));
             });
         }
 
@@ -562,13 +567,14 @@ namespace ClassSeating.WinUI.Pages
                 }
                 if (seat.IsActive == targetActive)
                 {
-                    _state.RaiseStatus(targetActive ? "座位已启用" : "座位已停用");
+                    _state.RaiseStatus(WorkflowText.SeatToggleAlreadyStatus(targetActive, row + 1, col + 1));
                     return;
                 }
                 if (!targetActive && seat.IsActive && seat.Student != null)
                 {
                     string studentName = seat.Student.Name;
-                    if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableSingle(studentName), group)) return;
+                    if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableSingle(studentName,
+                        SeatEditFeedback.FixedSeatDisableNote(group, seat)), group)) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {
                         _state.RaiseStatus("班级已切换，本次座位调整已取消");
@@ -587,10 +593,10 @@ namespace ClassSeating.WinUI.Pages
                         return;
                     }
                 }
-                _state.SetSeatActive(seat, targetActive);
-                Seat after = CurrentSeat();
-                bool activeNow = after != null && after.IsActive;
-                _state.RaiseStatus((activeNow ? "已启用" : "已停用") + "第 " + (row + 1) + " 排第 " + (col + 1) + " 列");
+                // 只有真正改动才报“已启用/已停用”：被演示模式或撤销栈受限时，
+                // 状态层已经给出原因，这里再补一句成功文案会自相矛盾。
+                if (_state.SetSeatActive(seat, targetActive))
+                    _state.RaiseStatus(WorkflowText.SeatToggleAppliedStatus(targetActive, row + 1, col + 1));
                 });
             };
             flyout.Items.Add(toggle);
@@ -697,7 +703,9 @@ namespace ClassSeating.WinUI.Pages
                 int occupied = targets.FindAll(s => s.IsActive && s.Student != null).Count;
                 if (occupied > 0)
                 {
-                    if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableRange(label, occupied), group)) return;
+                    if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableRange(label, occupied,
+                        SeatEditFeedback.FixedRangeDisableNote(SeatEditFeedback.ActiveFixedRules(group), targets)),
+                        group)) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {
                         _state.RaiseStatus("班级已切换，本次调整已取消");
@@ -724,16 +732,20 @@ namespace ClassSeating.WinUI.Pages
                 }
                 return;
             }
-            if (!_state.PushUndo("调整座位启停")) return;
-            foreach (Seat seat in liveTargets)
+            // 整排/整列的写入收回状态层：与单座启停共用同一套守卫（演示模式、撤销步骤、
+            // 快照定位失效、最近排座结果失效），页面不再直接改 Seat。
+            int applied = _state.SetSeatsActive(coords, active);
+            if (applied < 0) return;
+            if (applied == 0)
             {
-                seat.IsActive = active;
-                if (!active) seat.Student = null;
+                BuildPreview();
+                _state.RaiseStatus("座位状态已变化，请重试");
+                return;
             }
-            group.CurrentSnapshotIndex = -1;
-            _state.MarkDirty();
-            _state.RaiseSeatingChanged();
-            _state.RaiseStatus(label + "已" + (active ? "启用 " : "停用 ") + liveTargets.Count + " 个座位");
+            string rangeStatus = label + "已" + (active ? "启用 " : "停用 ") + applied + " 个座位";
+            string fixedNote = SeatEditFeedback.FixedRangeDisableNote(
+                SeatEditFeedback.ActiveFixedRules(group), liveTargets);
+            _state.RaiseStatus(ConfirmDialogText.Combine(rangeStatus, fixedNote));
         }
 
         /// <summary>

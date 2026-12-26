@@ -22,6 +22,7 @@ namespace ClassSeating.WinUI.Helpers
         public const string SeatDragFixedStatus = "该座位已固定，请先取消固定位置再拖动交换";
         public const string SeatSwapFixedStatus = "该座位已固定，请先取消固定位置再交换";
         public const string SeatSwapFixedMenuStatus = "该座位已固定，请先在右键菜单中取消固定位置再交换";
+        public const string SeatDropSelfStatus = "拖回了原来的座位，座位未改动";
         public const string SnapshotHint = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键更多，Ctrl+Z 撤销。";
         public const string SnapshotItemHelp = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键打开更多操作";
         public const string SnapshotItemHelpArranging = "正在自动排座，请稍候再操作快照";
@@ -107,6 +108,52 @@ namespace ClassSeating.WinUI.Helpers
             if (!hasStudent)
                 return "左键选中后可与其他座位交换，也可直接拖动；右键、Shift+F10 或菜单键可安排学生或停用座位。";
             return "左键选中后可与其他座位交换，也可直接拖动；右键、Shift+F10 或菜单键可更换学生、编辑信息、清空该座位或停用座位。";
+        }
+
+        /// <summary>
+        /// 座位图里点到已停用座位的提示：停用座位既不进入选中也不参与交换，
+        /// 与拖到停用座位（SeatDropInactiveStatus）一样要说明原因，否则像界面失灵。
+        /// 残留学生（旧文件/异常数据）时还要给出“清空该座位”的入口。
+        /// </summary>
+        public static string SeatClickInactiveStatus(bool hasResidualStudent)
+        {
+            return hasResidualStudent
+                ? "该座位已停用但上面还有学生，不能选中或交换；可右键、Shift+F10 或菜单键清空该座位、启用该座位"
+                : "该座位已停用，不能选中或交换；可右键、Shift+F10 或菜单键启用该座位";
+        }
+
+        /// <summary>座位启停真正生效后的反馈（左键点击与右键菜单、排座页与教室页共用同一句式）。</summary>
+        public static string SeatToggleAppliedStatus(bool active, int row, int column)
+        {
+            return (active ? "已启用" : "已停用") + SeatPickerButtonName(row, column);
+        }
+
+        /// <summary>座位已是目标状态：说明没有改动，并保留与成功反馈同样的座位定位。</summary>
+        public static string SeatToggleAlreadyStatus(bool active, int row, int column)
+        {
+            return SeatPickerButtonName(row, column) + (active ? "已启用" : "已停用");
+        }
+
+        /// <summary>
+        /// 安排/更换学生的结果反馈：顶替了原有学生时必须点名被移出的学生，
+        /// 否则用户只会看到“已安排 张三”，不知道 李四 为什么突然不在座位上了。
+        /// </summary>
+        public static string SeatAssignStatus(string studentName, string replacedName, string fixedNote)
+        {
+            string name = string.IsNullOrWhiteSpace(studentName) ? "该学生" : studentName.Trim();
+            string text = "已安排 " + name;
+            string replaced = (replacedName ?? "").Trim();
+            if (replaced.Length > 0) text += "，原座位上的 " + replaced + " 已回到未入座名单";
+            text += "（可撤销）";
+            string note = (fixedNote ?? "").Trim();
+            return note.Length == 0 ? text : text + "；" + note;
+        }
+
+        /// <summary>安排的学生本来就坐在这个座位：说明未做修改，而不是点了确定毫无反应。</summary>
+        public static string SeatAssignUnchangedStatus(string studentName, int row, int column)
+        {
+            string name = string.IsNullOrWhiteSpace(studentName) ? "该学生" : studentName.Trim();
+            return name + " 已经坐在" + SeatPickerButtonName(row, column) + "，未做修改";
         }
 
         public static string SnapshotItemHelpText(bool canEdit)

@@ -1008,7 +1008,12 @@ namespace ClassSeating.WinUI.Controls
                 State?.RaiseStatus(WorkflowText.SeatDropInactiveStatus);
                 return;
             }
-            if (target == source) return;
+            // 拖回原位同样要说明，否则“松手没反应”和拖拽失败无法区分。
+            if (target == source)
+            {
+                State?.RaiseStatus(WorkflowText.SeatDropSelfStatus);
+                return;
+            }
             if (IsStudentFixed(target.Student) || IsStudentFixed(source.Student))
             {
                 State?.RaiseStatus(WorkflowText.SeatSwapFixedStatus);
@@ -1784,7 +1789,13 @@ namespace ClassSeating.WinUI.Controls
                 State.RaiseStatus(WorkflowText.SeatStatusArranging);
                 return;
             }
-            if (!seat.IsActive) return;
+            // 停用座位不参与选中/交换：与拖到停用座位一样说明原因，别让用户以为点击丢了。
+            // 按下（PointerPressed）仍保持静默，避免与这次 Click 重复播报。
+            if (!seat.IsActive)
+            {
+                State?.RaiseStatus(WorkflowText.SeatClickInactiveStatus(seat.Student != null));
+                return;
+            }
 
             if (_selectedRow < 0)
             {
