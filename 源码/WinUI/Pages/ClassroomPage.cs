@@ -979,9 +979,13 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
 
+            // 影响范围要在应用前先记下来：改行列/方向会让最近排座结果失效，快照仍按当时布局保存。
+            bool hadArrangeResult = _state.LastArrangeResult != null;
+            int snapshotCount = group.Snapshots?.Count ?? 0;
             if (_state.ApplyClassroomLayout(rows, cols, pickedDir, podium, hasDeskmates, perDesk))
                 _state.RaiseStatus(string.Format("布局已应用：{0} 排 × {1} 列，讲台在{2}{3}", rows, cols,
-                    Visuals.DirectionName(pickedDir), keepNote));
+                    Visuals.DirectionName(pickedDir), keepNote)
+                    + RosterEditFeedback.LayoutImpactNote(lost > 0, hadArrangeResult, snapshotCount));
             else if (rows == room.Rows && cols == room.Columns && pickedDir == room.Direction
                 && podium == room.PodiumWidth && hasDeskmates == room.HasDeskmates
                 && perDesk == room.StudentsPerDesk)

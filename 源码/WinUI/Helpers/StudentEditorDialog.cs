@@ -36,10 +36,10 @@ namespace ClassSeating.WinUI.Helpers
             SeatPalette palette = Visuals.Palette(root.Content as FrameworkElement);
             Style sectionStyle = Application.Current.Resources["SubsectionTitleStyle"] as Style;
 
-            TextBox name = new() { Text = draft.Name ?? "", MaxLength = 20 };
-            name.Header = BuildRequiredHeader("姓名", palette);
-            TextBox number = new() { Text = draft.StudentNumber ?? "", MaxLength = 20 };
-            number.Header = BuildOptionalHeader("学号", palette);
+            TextBox name = new() { Text = draft.Name ?? "", MaxLength = RosterEditFeedback.TextFieldLimit };
+            name.Header = BuildRequiredHeader("姓名", palette, RosterEditFeedback.FieldLimitNote());
+            TextBox number = new() { Text = draft.StudentNumber ?? "", MaxLength = RosterEditFeedback.TextFieldLimit };
+            number.Header = BuildOptionalHeader("学号", palette, RosterEditFeedback.FieldLimitNote());
 
             ComboBox gender = new() { MinWidth = 160 };
             gender.Header = BuildOptionalHeader("性别", palette);
@@ -81,8 +81,8 @@ namespace ClassSeating.WinUI.Helpers
                 TextWrapping = TextWrapping.Wrap
             };
 
-            TextBox group = new() { Text = draft.Group ?? "", MaxLength = 20 };
-            group.Header = BuildOptionalHeader("小组", palette);
+            TextBox group = new() { Text = draft.Group ?? "", MaxLength = RosterEditFeedback.TextFieldLimit };
+            group.Header = BuildOptionalHeader("小组", palette, RosterEditFeedback.FieldLimitNote());
 
             ToggleSwitch leader = new()
             {
@@ -330,7 +330,7 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>构建带主题感知红 * 的必填字段 Header。</summary>
-        private static object BuildRequiredHeader(string label, SeatPalette palette)
+        private static object BuildRequiredHeader(string label, SeatPalette palette, string limit = null)
         {
             StackPanel sp = new() { Orientation = Orientation.Horizontal, Spacing = 2 };
             sp.Children.Add(new TextBlock { Text = label });
@@ -339,11 +339,12 @@ namespace ClassSeating.WinUI.Helpers
                 Text = "*",
                 Foreground = Visuals.Brush(palette.VisionAlert)
             });
+            AddLimitNote(sp, palette, limit);
             return sp;
         }
 
         /// <summary>构建带主题感知次要文字“选填”提示的非必填字段 Header。</summary>
-        private static object BuildOptionalHeader(string label, SeatPalette palette)
+        private static object BuildOptionalHeader(string label, SeatPalette palette, string limit = null)
         {
             StackPanel sp = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
             sp.Children.Add(new TextBlock { Text = label });
@@ -353,7 +354,24 @@ namespace ClassSeating.WinUI.Helpers
                 FontSize = 11,
                 Foreground = Visuals.Brush(palette.SeatSubText)
             });
+            AddLimitNote(sp, palette, limit);
             return sp;
+        }
+
+        /// <summary>
+        /// 字数上限要写在场标签上：输入框用 MaxLength 截断，超过部分粘贴进去会直接消失，
+        /// 不写出来用户只会以为“程序把我粘贴的内容弄丢了”。
+        /// </summary>
+        private static void AddLimitNote(StackPanel target, SeatPalette palette, string limit)
+        {
+            string note = (limit ?? "").Trim();
+            if (note.Length == 0) return;
+            target.Children.Add(new TextBlock
+            {
+                Text = "（" + note + "）",
+                FontSize = 11,
+                Foreground = Visuals.Brush(palette.SeatSubText)
+            });
         }
     }
 }

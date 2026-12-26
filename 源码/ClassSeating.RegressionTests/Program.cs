@@ -452,7 +452,16 @@ internal static class Program
             Test("安排学生反馈点名被移出的学生", AssignFeedbackNamesTheEvictedStudent),
             Test("重复安排同一座位说明未做修改", RepeatAssignSaysNothingChanged),
             Test("停用确认框可补充固定位置后果", DisableConfirmCanWarnAboutFixedSeat),
-            Test("固定位置提醒与座位图同口径", FixedSeatReminderMatchesTheChartRuleSet)
+            Test("固定位置提醒与座位图同口径", FixedSeatReminderMatchesTheChartRuleSet),
+            Test("名单写操作的拦截原因与置灰提示同源", RosterGuardReasonsMatchReadOnlyPolicy),
+            Test("批量写操作只报真正改动的人数", RosterCountedStatusesReportOnlyRealChanges),
+            Test("多选时编辑反馈限定当前行", RosterSingleEditStatusExplainsSelectionScope),
+            Test("复制学生按名单显示顺序", RosterCopyFollowsDisplayOrderNotClickOrder),
+            Test("删除学生的牵连统计覆盖座位规则快照", RosterDeleteImpactCountsSeatsRulesAndSnapshots),
+            Test("删除确认与结果反馈写明牵连后果", RosterDeleteWordingSpellsOutConsequences),
+            Test("班级信息保存反馈说清影响范围", ClassInfoEditFeedbackStatesScopeAndUndo),
+            Test("应用布局说明覆盖移出与快照", AppliedLayoutNoteCoversMovedOutAndSnapshots),
+            Test("字数上限提示与输入框同源", RosterFieldLimitCaptionSharesOneValue)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -22413,6 +22422,317 @@ internal static class Program
         SeatingRule noTarget = Make("r-none", "无目标", RulePriority.Hard, true, -1, -1, softStudent.Id);
         Assert(SeatEditFeedback.FixedSeatDisableNote([noTarget], room.Seats[0, 0]) == "",
             "未填目标座位的规则由诊断单独提示，这里不重复");
+    }
+
+    /// <summary>
+    /// 第 54 轮：名单写操作（新增/编辑/删除/批量/设班干部/移组）的拦截原因与悬停提示
+    /// 必须出自同一处，并与只读策略严格同真同假，不再出现“按钮灰着却不知道为什么”
+    /// 或状态栏与悬停两套说法。
+    /// </summary>
+    private static void RosterGuardReasonsMatchReadOnlyPolicy()
+    {
+        Assert(RosterEditFeedback.GuardReason(true, false, false) == "", "可编辑时不应给出拦截原因");
+        Assert(RosterEditFeedback.TipWithReason("新增学生", true, false, false) == "新增学生",
+            "可用按钮的悬停文案必须原样保留");
+        Assert(RosterEditFeedback.GuardReason(true, true, true)
+            == "演示模式下不能修改学生，请按 Esc 退出演示",
+            "演示模式要说清退出方式：" + RosterEditFeedback.GuardReason(true, true, true));
+        Assert(RosterEditFeedback.GuardReason(true, false, true)
+            == "正在自动排座，请稍候再修改学生",
+            "排座中要说清等待口径：" + RosterEditFeedback.GuardReason(true, false, true));
+        Assert(RosterEditFeedback.GuardReason(false, false, false) == WorkflowText.NoClassStatus,
+            "无班级沿用全局状态栏说法，不再自造一句");
+        Assert(RosterEditFeedback.TipWithReason("删除选中学生", false, false, false)
+            == "删除选中学生（" + WorkflowText.NoClassStatus + "）", "无班级时悬停要写明门槛");
+        Assert(RosterEditFeedback.TipWithReason("全部停用", true, false, true)
+            == "全部停用（正在自动排座，请稍候再修改学生）", "排座中的悬停原因同样只包一层括号");
+        Assert(!RosterEditFeedback.TipWithReason("批量修改", true, true, false).Contains("（（"),
+            "括号由拼接器统一加，原因里不能再套一层");
+        Assert(RosterEditFeedback.TipWithReason(null, true, true, false)
+            == "演示模式下不能修改学生，请按 Esc 退出演示", "原本没有提示时也不能留空");
+
+        bool[] bits = [false, true];
+        foreach (bool hasClass in bits)
+        {
+            foreach (bool presentation in bits)
+            {
+                foreach (bool arranging in bits)
+                {
+                    string reason = RosterEditFeedback.GuardReason(hasClass, presentation, arranging);
+                    Assert(reason.Length == 0
+                            == InteractionPolicy.CanEditDocument(hasClass, arranging, presentation),
+                        "拦截原因与只读策略必须同真同假：" + hasClass + "/" + presentation + "/" + arranging);
+                    Assert(reason == ShortcutConsistency.ReadOnlyNote(hasClass, arranging, presentation,
+                            false, RosterEditFeedback.EditSubject),
+                        "状态栏守卫与按钮置灰共用同一处措辞：" + hasClass + "/" + presentation + "/" + arranging);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 批量写操作的反馈只报“真的被改动”的人数，并交代选中但已不在名单、原本已是目标值的差额，
+    /// 避免“已批量修改 N 名”与实际改动不符（含一个都没改的情况）。
+    /// </summary>
+    private static void RosterCountedStatusesReportOnlyRealChanges()
+    {
+        Assert(RosterEditFeedback.BulkEditStatus(5, 4, 2)
+            == "已批量修改 2 名学生（选中 5 人，1 人已不在名单；2 人原本已是该值）",
+            "批量修改只报真正改动的人数：" + RosterEditFeedback.BulkEditStatus(5, 4, 2));
+        Assert(RosterEditFeedback.BulkEditStatus(3, 3, 3) == "已批量修改 3 名学生", "全部改动时不追加多余说明");
+        Assert(RosterEditFeedback.BulkEditStatus(5, 4, 4) == "已批量修改 4 名学生（选中 5 人，1 人已不在名单）",
+            "在册的都改了时只补充“已不在名单”");
+        Assert(RosterEditFeedback.BulkEditStatus(2, 2, 0) == "已批量修改 0 名学生（2 人原本已是该值）",
+            "一个都没改也要如实报 0，而不是含糊过去");
+        Assert(RosterEditFeedback.LeaderStatus(true, 3, 1) == "已设为班干部 1 人（2 人原本就是班干部）",
+            "设班干部要说清多少人本来就是");
+        Assert(RosterEditFeedback.LeaderStatus(false, 2, 0) == "已取消班干部 0 人（2 人原本就不是班干部）",
+            "取消班干部同理报实际改动数");
+        Assert(RosterEditFeedback.GroupStatus("一组", 4, 3) == "已移动 3 名学生到小组：一组（1 人原本就在该小组）",
+            "移组按目标组名回述");
+        Assert(RosterEditFeedback.GroupStatus(null, 2, 2) == "已清除 2 名学生的小组归属", "清除归属用另一套说法");
+        Assert(RosterEditFeedback.GroupStatus("", 3, 1) == "已清除 1 名学生的小组归属（2 人原本就没有小组）",
+            "空组名视为清除归属");
+        Assert(RosterEditFeedback.CountedStatus("已处理", "人", -3, -1, -2, "人无需处理") == "已处理 0 人",
+            "负数按 0 处理，不写出“已处理 -2 人”");
+        Assert(RosterEditFeedback.CountedStatus("已处理", "人", 6, 2, 1, "人无需处理")
+            == "已处理 1 人（选中 6 人，4 人已不在名单；1 人无需处理）", "两类差额同时存在时要分开交代");
+    }
+
+    /// <summary>
+    /// 多选时 Enter/F2/右键只编辑当前行，反馈必须说明只改了其中一名并指向批量入口，
+    /// 否则用户会以为整批都被改过。
+    /// </summary>
+    private static void RosterSingleEditStatusExplainsSelectionScope()
+    {
+        Assert(RosterEditFeedback.EditedSingleStatus("张三", 1) == "已更新学生：张三", "单选时不追加说明");
+        Assert(RosterEditFeedback.EditedSingleStatus("张三", 0) == "已更新学生：张三", "选中数缺失时按单人处理");
+        string multi = RosterEditFeedback.EditedSingleStatus("张三", 4);
+        Assert(multi == "已更新学生：张三（当前选中 4 人，本次只编辑这一名；批量改字段请用“批量修改选中学生”）",
+            "多选要说清只编辑当前行并指向批量入口：" + multi);
+        Assert(RosterEditFeedback.EditedSingleStatus(null, 1) == "已更新学生：", "空姓名不应抛异常");
+    }
+
+    /// <summary>
+    /// 复制姓名/详细信息/跨班复制粘贴的顺序应与屏幕上看到的名单顺序一致，
+    /// 而不是鼠标点选的先后顺序；显示顺序里找不到的项必须补在末尾，一条都不能丢。
+    /// </summary>
+    private static void RosterCopyFollowsDisplayOrderNotClickOrder()
+    {
+        Student a = Student("s-a", "安");
+        Student b = Student("s-b", "白");
+        Student c = Student("s-c", "陈");
+        Student d = Student("s-d", "董");
+        List<Student> display = [c, a, d, b];
+        List<Student> ordered = RosterEditFeedback.InDisplayOrder([b, d, a, c], display);
+        Assert(ordered.Count == 4 && ordered[0] == c && ordered[1] == a && ordered[2] == d && ordered[3] == b,
+            "复制顺序按名单显示顺序：" + string.Join(",", ordered.ConvertAll(s => s.Name)));
+        List<Student> partial = RosterEditFeedback.InDisplayOrder([b, c], display);
+        Assert(partial.Count == 2 && partial[0] == c && partial[1] == b, "部分选中时同样按显示顺序排");
+        Student ghost = Student("s-ghost", "幽灵");
+        List<Student> withGhost = RosterEditFeedback.InDisplayOrder([ghost, b], display);
+        Assert(withGhost.Count == 2 && withGhost[0] == b && withGhost[1] == ghost,
+            "列表里还没刷新的项按点选顺序补在末尾，不能整条丢掉");
+        Student sameId = Student("s-a", "同名不同对象");
+        List<Student> dedup = RosterEditFeedback.InDisplayOrder([sameId, a], display);
+        Assert(dedup.Count == 1 && dedup[0].Id == "s-a", "同一学生重复入选只出一条");
+        Student noId = new("无学号生");
+        List<Student> blankId = RosterEditFeedback.InDisplayOrder([noId, b], display);
+        Assert(blankId.Count == 2 && blankId[1] == noId, "空 Id 的新对象按点选顺序补在末尾：" + blankId.Count);
+        Assert(RosterEditFeedback.InDisplayOrder(null, display).Count == 0, "未选中时返回空列表");
+        List<Student> noDisplay = RosterEditFeedback.InDisplayOrder([c, null, a], null);
+        Assert(noDisplay.Count == 2 && noDisplay[0] == c && noDisplay[1] == a, "没有显示顺序时保持点选顺序并跳过空项");
+    }
+
+    /// <summary>
+    /// 删除学生的牵连统计必须覆盖座位、规则点名与历史快照，且“整条删除”的口径与真实删除流程一致：
+    /// 只有非组合的“指定学生”规则被删空才会整条移除。
+    /// </summary>
+    private static void RosterDeleteImpactCountsSeatsRulesAndSnapshots()
+    {
+        Classroom room = new(3, 4);
+        Student gone1 = Student("g1", "删一");
+        Student gone2 = Student("g2", "删二");
+        Student keep = Student("k1", "留下");
+        room.Seats[0, 0].Student = gone1;
+        room.Seats[2, 1].Student = gone2;
+        room.Seats[1, 1].Student = keep;
+        SeatingRule onlyGone = new(RuleType.FixedPosition, "只点名删一")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [gone1.Id]
+        };
+        SeatingRule mixed = new(RuleType.MustBeFrontRow, "点名两人")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [gone1.Id, keep.Id]
+        };
+        SeatingRule composite = new(RuleType.MustBeFrontRow, "组合规则")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [gone2.Id],
+            IsComposite = true
+        };
+        SeatingRule byGroup = new(RuleType.GroupMix, "按小组")
+        {
+            StudentSelector = StudentSelectorType.ByGroup,
+            StudentIds = [gone2.Id]
+        };
+        SeatingRule untouched = new(RuleType.MustBeFrontRow, "没点名")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = [keep.Id]
+        };
+        SeatingRule emptyNames = new(RuleType.MustBeFrontRow, "空名单")
+        {
+            StudentSelector = StudentSelectorType.Individual,
+            StudentIds = null
+        };
+        ClassGroup cls = new()
+        {
+            Name = "删人班",
+            Classroom = room,
+            Students = [gone1, gone2, keep],
+            Rules = [onlyGone, mixed, composite, byGroup, untouched, emptyNames]
+        };
+        cls.Snapshots.Add(new SeatingSnapshot { Name = "全部", Assignments = [Pair(gone1.Id, 0, 0), Pair(gone2.Id, 2, 1), Pair(keep.Id, 1, 1)] });
+        cls.Snapshots.Add(new SeatingSnapshot { Name = "只有删一", Assignments = [Pair(gone1.Id, 0, 0)] });
+        cls.Snapshots.Add(new SeatingSnapshot { Name = "无关", Assignments = [Pair(keep.Id, 1, 1)] });
+
+        RosterDeleteImpact both = RosterEditFeedback.AnalyzeDelete(cls, [gone1.Id, gone2.Id]);
+        Assert(both.Seated == 2, "两人各占一座：" + both.Seated);
+        Assert(both.ReferencedRules == 4, "四条规则点名引用了被删学生：" + both.ReferencedRules);
+        Assert(both.RemovedRules == 1, "只有非组合且被删空的“指定学生”规则整条移除：" + both.RemovedRules);
+        Assert(both.AffectedSnapshots == 2, "同一条快照里两个被删学生只计一次：" + both.AffectedSnapshots);
+
+        RosterDeleteImpact single = RosterEditFeedback.AnalyzeDelete(cls, [gone1.Id]);
+        Assert(single.Seated == 1 && single.ReferencedRules == 2 && single.RemovedRules == 1
+            && single.AffectedSnapshots == 2, "只删一人时影响面按该人统计");
+
+        Assert(RosterEditFeedback.AnalyzeDelete(null, [gone1.Id]).Seated == 0, "没有班级时兜底为 0");
+        Assert(RosterEditFeedback.AnalyzeDelete(cls, null).ReferencedRules == 0, "没有学生 id 时不做统计");
+        Assert(RosterEditFeedback.AnalyzeDelete(cls, []).AffectedSnapshots == 0, "空 id 集合不产生牵连");
+        RosterDeleteImpact homeless = RosterEditFeedback.AnalyzeDelete(
+            new ClassGroup { Name = "无教室班", Rules = [emptyNames] }, [gone1.Id]);
+        Assert(homeless.Seated == 0 && homeless.ReferencedRules == 0, "没有教室与空点名列表都不抛异常");
+    }
+
+    /// <summary>
+    /// 删除确认与删除后的反馈要逐项说明牵连（座位空出、规则修剪/整条删除、快照清理），
+    /// 没有任何牵连时也写明白，并给出与全局一致的“可撤销”口径。
+    /// </summary>
+    private static void RosterDeleteWordingSpellsOutConsequences()
+    {
+        ClassGroup blank = new() { Name = "空班", Classroom = new Classroom(2, 2) };
+        Student zhang = Student("z", "张三");
+        Assert(RosterEditFeedback.Describe(null, false) == "", "没有影响数据时返回空串而不是 null");
+        Assert(RosterEditFeedback.DeleteImpactNote(blank, [zhang.Id], false)
+            == "该学生目前未入座，也没有被规则点名引用或出现在历史快照里。", "无牵连时也要说明白");
+        Assert(RosterEditFeedback.DeleteImpactNote(blank, [zhang.Id, Student("l", "李四").Id], true)
+            == "这些学生目前都未入座，也没有被规则点名引用或出现在历史快照里。", "复数口径要说“这些学生”");
+        string confirm = RosterEditFeedback.DeleteConfirm(blank, [zhang]);
+        Assert(confirm == "要删除学生“张三”。该学生目前未入座，也没有被规则点名引用或出现在历史快照里。"
+            + ConfirmDialogText.UndoableTail + "确定删除吗？", "单人确认框句式：" + confirm);
+        Assert(RosterEditFeedback.DeleteConfirm(blank, [zhang, Student("l", "李四")])
+            .StartsWith("要删除选中的 2 名学生。"), "多人确认框按人数指认范围");
+        Assert(RosterEditFeedback.DeleteConfirm(blank, null) == ""
+            && RosterEditFeedback.DeleteConfirm(blank, []) == "", "没有选中学生时不生成半截文案");
+
+        Classroom room = new(2, 3);
+        Student one = Student("a", "甲");
+        Student two = Student("b", "乙");
+        room.Seats[0, 0].Student = one;
+        room.Seats[0, 1].Student = two;
+        ClassGroup cls = new()
+        {
+            Name = "有牵连班",
+            Classroom = room,
+            Students = [one, two],
+            Rules = [new SeatingRule(RuleType.FixedPosition, "指定甲")
+            {
+                StudentSelector = StudentSelectorType.Individual,
+                StudentIds = [one.Id]
+            }]
+        };
+        cls.Snapshots.Add(new SeatingSnapshot { Name = "旧结果", Assignments = [Pair(one.Id, 0, 0), Pair(two.Id, 0, 1)] });
+        string note = RosterEditFeedback.DeleteImpactNote(cls, [one.Id, two.Id], true);
+        Assert(note.Contains("这些学生中有 2 人已入座，删除后这些座位会空出"), "座位影响要说结果：" + note);
+        Assert(note.Contains("1 条规则点名引用了这些学生，引用会一并修剪"), "规则影响要说修剪：" + note);
+        Assert(note.Contains("其中 1 条“指定学生”规则会随之删除"), "整条删除的条数要单独说明");
+        Assert(note.Contains("按小组、成绩等条件生效的规则不用改"), "顺带说明条件规则无需改动");
+        Assert(note.Contains("1 条历史快照里的座位记录会同步清除"), "快照影响要说清理：" + note);
+        Assert(note.EndsWith("。"), "影响说明以句号收尾");
+        Assert(RosterEditFeedback.DeleteConfirm(cls, [one]).StartsWith("要删除学生“甲”。")
+            && RosterEditFeedback.DeleteConfirm(cls, [one]).Contains("该学生已入座，删除后这个座位会空出"),
+            "单人确认框按单人说法回述，不写“该学生中有 1 人”");
+        Assert(RosterEditFeedback.Describe(RosterEditFeedback.AnalyzeDelete(cls, [one.Id]), false)
+            .Contains("恢复该快照不会再出现该学生"), "只牵连一条快照时用单数指代");
+
+        string status = RosterEditFeedback.DeletedStatus("甲", 1, RosterEditFeedback.AnalyzeDelete(cls, [one.Id]));
+        Assert(status == "已删除学生：甲（清空 1 个座位、修剪 1 条规则的点名、删除其中 1 条、清理 1 条快照里的座位记录，"
+            + "可用 " + ShortcutConsistency.UndoShortcut + " 撤销）", "删除后的反馈逐项回述：" + status);
+        Assert(RosterEditFeedback.DeletedStatus("甲", 1, null)
+            == "已删除学生：甲（可用 " + ShortcutConsistency.UndoShortcut + " 撤销）", "没有牵连时只给可撤销口径");
+        Assert(RosterEditFeedback.DeletedStatus(null, 3, new RosterDeleteImpact())
+            .StartsWith("已删除 3 名学生"), "批量删除按人数回述而不是按姓名");
+        Assert(confirm.Contains(ShortcutConsistency.UndoShortcut) && status.Contains(ShortcutConsistency.UndoShortcut),
+            "可撤销说法与全局快捷键口径一致");
+    }
+
+    /// <summary>
+    /// 班级信息（名称/年级/备注）只改文档信息：保存后的状态要说清座位、规则与最近排座结果不受影响，
+    /// 名称被清空时还要交代标签页改用文件名显示。
+    /// </summary>
+    private static void ClassInfoEditFeedbackStatesScopeAndUndo()
+    {
+        Assert(RosterEditFeedback.ClassInfoSavedStatus(true, false)
+            == "已更新班级信息（座位、规则与最近排座结果都不受影响）",
+            "有最近排座结果时要保证它仍然有效");
+        Assert(RosterEditFeedback.ClassInfoSavedStatus(false, false)
+            == "已更新班级信息（座位与规则不受影响）", "没有排座结果时不凭空提到它");
+        Assert(RosterEditFeedback.ClassInfoSavedStatus(true, true)
+            == "已更新班级信息（座位、规则与最近排座结果都不受影响）；班级名称已清空，标签页改用文件名显示",
+            "名称清空后的显示口径要一起说明");
+        string scope = RosterEditFeedback.ClassInfoScopeNote();
+        Assert(scope.Contains("班级名称") && scope.Contains("年级") && scope.Contains("备注"),
+            "范围说明要先点明这里改什么：" + scope);
+        Assert(scope.Contains("座位安排") && scope.Contains("规则") && scope.Contains("历史快照")
+            && scope.Contains("都不会被改动"), "范围说明要列出不会动的对象");
+        Assert(!scope.Contains("会清空") && !scope.Contains("需要重新排座"),
+            "班级信息不能承诺与实现相反的后果：" + scope);
+    }
+
+    /// <summary>
+    /// 应用教室布局后的说明：改行列或讲台方向会让重叠区外的学生变成未入座、最近排座结果失效，
+    /// 历史快照仍按当时布局记录（恢复时自动重建布局）。没有牵连时不追加任何废话。
+    /// </summary>
+    private static void AppliedLayoutNoteCoversMovedOutAndSnapshots()
+    {
+        Assert(RosterEditFeedback.LayoutImpactNote(false, false, 0) == "", "没有影响时不追加说明");
+        Assert(RosterEditFeedback.LayoutImpactNote(false, false, -1) == "", "负数快照不产生说明");
+        Assert(RosterEditFeedback.LayoutImpactNote(true, false, 0) == "；重叠区外的学生已变为未入座",
+            "只移出学生时只说这一条");
+        Assert(RosterEditFeedback.LayoutImpactNote(false, true, 0) == "；最近一次排座结果已清空，需重新排座",
+            "只清空结果时不谎报有学生被移出");
+        Assert(RosterEditFeedback.LayoutImpactNote(true, true, 7)
+            == "；重叠区外的学生已变为未入座；最近一次排座结果已清空，需重新排座；"
+            + "7 条历史快照仍按当时的布局记录，恢复时会自动按快照重建布局", "三条影响按顺序并列");
+        Assert(RosterEditFeedback.LayoutImpactNote(true, true, 1).Contains("1 条历史快照"),
+            "快照条数按实际数字回述");
+    }
+
+    /// <summary>
+    /// 输入框用 MaxLength 截断，超限内容粘贴进去会直接消失，因此上限提示与截断值必须同源一个常量。
+    /// </summary>
+    private static void RosterFieldLimitCaptionSharesOneValue()
+    {
+        Assert(RosterEditFeedback.TextFieldLimit == 20,
+            "名单文本框上限沿用既有取值：" + RosterEditFeedback.TextFieldLimit);
+        Assert(RosterEditFeedback.FieldLimitNote() == "最多 " + RosterEditFeedback.TextFieldLimit + " 字",
+            "默认提示与截断值同源：" + RosterEditFeedback.FieldLimitNote());
+        Assert(RosterEditFeedback.FieldLimitNote(50) == "最多 50 字", "显式上限同样按同一句式");
+        Assert(RosterEditFeedback.FieldLimitNote(0) == "" && RosterEditFeedback.FieldLimitNote(-5) == "",
+            "没有上限时不生成多余提示");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

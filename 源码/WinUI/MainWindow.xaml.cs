@@ -1314,6 +1314,12 @@ namespace ClassSeating.WinUI
                 _state.RaiseStatus("正在自动排座，请稍候再修改班级信息");
                 return;
             }
+            // 与名单/座位编辑同一入口守卫：演示模式下不收集输入，避免用户填完一整张表才被拦下。
+            if (_state.IsPresentationMode)
+            {
+                _state.RaiseStatus("演示模式下不能修改班级信息，请按 Esc 退出演示");
+                return;
+            }
             ClassGroup cls = _state.Class;
 
             TextBox name = new() { Header = "班级名称", Text = cls.Name ?? "" };
@@ -1336,9 +1342,10 @@ namespace ClassSeating.WinUI
             TextBlock info = new()
             {
                 Text = string.Format(
-                    "学生 {0} 人 · 已入座 {1} 人 · 座位 {2} 排 × {3} 列 · 规则 {4} 条 · 快照 {5} 条\n创建时间：{6:yyyy-MM-dd HH:mm}",
+                    "学生 {0} 人 · 已入座 {1} 人 · 座位 {2} 排 × {3} 列 · 规则 {4} 条 · 快照 {5} 条\n创建时间：{6:yyyy-MM-dd HH:mm}\n{7}",
                     cls.Students.Count, seated, room.Rows, room.Columns,
-                    cls.Rules.Count, cls.Snapshots.Count, cls.CreateTime),
+                    cls.Rules.Count, cls.Snapshots.Count, cls.CreateTime,
+                    RosterEditFeedback.ClassInfoScopeNote()),
                 Style = Application.Current.Resources["CaptionTextStyle"] as Style,
                 TextWrapping = TextWrapping.Wrap
             };
@@ -1384,10 +1391,13 @@ namespace ClassSeating.WinUI
                 _state.RaiseStatus(ConfirmDialogText.UnchangedStatus("班级信息"));
                 return;
             }
+            // 名称从有到空要单独说明，否则标签页突然改用文件名显示像是出了错。
+            bool nameCleared = nextName.Length == 0 && (cls.Name ?? "").Trim().Length > 0;
+            bool hadResult = _state.LastArrangeResult != null;
             if (!_state.PushUndo("编辑班级信息")) return;
             _state.ApplyClassInfo(nextName, nextGrade, nextNotes);
             _state.RaiseClassChanged();
-            _state.RaiseStatus("已更新班级信息");
+            _state.RaiseStatus(RosterEditFeedback.ClassInfoSavedStatus(hadResult, nameCleared));
         }
 
         private async void BtnPrint_Click(object sender, RoutedEventArgs e)

@@ -90,12 +90,15 @@
                         <Button.Flyout>
                             <MenuFlyout Opening="MoreMenu_Opening">
                                 <MenuFlyoutItem x:Name="MenuEditSelected" Text="编辑选中学生" Click="BtnEdit_Click" />
+                                <MenuFlyoutItem x:Name="MenuBulkEdit" Text="批量修改选中学生…" Click="MenuBulkEdit_Click" />
                                 <MenuFlyoutItem x:Name="MenuSetLeader" Text="设为班干部" Click="MenuSetLeader_Click" />
                                 <MenuFlyoutItem x:Name="MenuUnsetLeader" Text="取消班干部" Click="MenuUnsetLeader_Click" />
                                 <MenuFlyoutSubItem x:Name="MenuMoveGroup" Text="移动到小组" />
                                 <MenuFlyoutSubItem x:Name="MenuCopy" Text="复制">
                                     <MenuFlyoutItem Text="复制姓名" Click="MenuCopyNames_Click" />
                                     <MenuFlyoutItem Text="复制详细信息" Click="MenuCopyDetails_Click" />
+                                    <MenuFlyoutItem x:Name="MenuCopyTransfer" Text="复制到剪贴板（跨班）"
+                                                   Click="MenuCopyTransfer_Click" />
                                 </MenuFlyoutSubItem>
                                 <MenuFlyoutSeparator />
                                 <MenuFlyoutItem x:Name="MenuSelectAll" Text="全选当前列表" Click="MenuSelectAll_Click">
@@ -105,6 +108,7 @@
                                 <MenuFlyoutItem x:Name="MenuClearSelection" Text="清除选择" Click="MenuClearSelection_Click" />
                                 <MenuFlyoutSeparator />
                                 <MenuFlyoutItem x:Name="MenuImport" Text="导入名单…" Click="BtnImport_Click" />
+                                <MenuFlyoutItem x:Name="MenuPaste" Text="粘贴导入学生" Click="MenuPaste_Click" />
                                 <MenuFlyoutItem Text="导出名单…" Click="BtnExport_Click" />
                             </MenuFlyout>
                         </Button.Flyout>

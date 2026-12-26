@@ -56,7 +56,7 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <ComboBox x:Name="CboDirection" Header="讲台方向" HorizontalAlignment="Stretch"
-                                      ToolTipService.ToolTip="选择讲台相对座位的方向；预览与座位表会按该方向旋转" />
+                                      ToolTipService.ToolTip="选择讲台相对座位的方向；预览与座位表会按该方向旋转。应用后会清空最近排座结果，历史快照仍按当时的方向记录，恢复快照时会自动按快照重建布局" />
                             <NumberBox x:Name="NumPodium" Grid.Column="1" Header="讲台宽度" Minimum="0" Maximum="60"
                                        ValidationMode="Disabled"
                                        ToolTipService.ToolTip="讲台沿讲台方向占用的格数（不能超过列数，超出会在“应用布局”时提示）；0 = 自动（约 60%）"

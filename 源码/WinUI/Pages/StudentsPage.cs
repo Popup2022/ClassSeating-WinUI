@@ -58,6 +58,8 @@ namespace ClassSeating.WinUI.Pages
         private bool _syncingScroll;
         private ScrollViewer _subscribedListScroll;
         private readonly Dictionary<string, bool> _columnOverrides = [];
+        private readonly Dictionary<DependencyObject, string> _rosterBaseTips = [];
+
         private double _minHeight = double.NaN;
         private double _maxHeight = double.NaN;
         private double _minGrade = double.NaN;
@@ -710,6 +712,9 @@ namespace ClassSeating.WinUI.Pages
                 MenuUnsetLeader.IsEnabled = false;
                 MenuMoveGroup.IsEnabled = false;
                 MenuCopy.IsEnabled = false;
+                MenuCopyTransfer.IsEnabled = false;
+                MenuBulkEdit.IsEnabled = false;
+                MenuPaste.IsEnabled = false;
                 MenuSelectAll.IsEnabled = false;
                 MenuInvertSelection.IsEnabled = false;
                 MenuClearSelection.IsEnabled = false;
@@ -717,6 +722,7 @@ namespace ClassSeating.WinUI.Pages
                 BtnEmptyAdd.IsEnabled = false;
                 BtnEmptyImport.IsEnabled = false;
                 BtnEmptyClearFilters.IsEnabled = false;
+                RefreshRosterTips();
                 return;
             }
             int selected = ListStudents.SelectedItems.Count;
@@ -734,12 +740,16 @@ namespace ClassSeating.WinUI.Pages
             BtnAdd.IsEnabled = canEdit;
             BtnDeleteStudent.IsEnabled = canEdit && selected > 0;
             BtnDeleteStudent.Content = selected > 1 ? "删除选中（" + selected + "）" : "删除选中";
-            MenuEditSelected.IsEnabled = canEdit && selected == 1;
+            // 与 Enter/F2、双击一样编辑“当前行”：多选时不再灰掉，改由提示与结果状态说明只编辑其中一名。
+            MenuEditSelected.IsEnabled = canEdit && selected > 0;
             // “设为/取消班干部”只在真的会改变至少一名学生时可用，避免菜单项看似可点却无效果。
             MenuSetLeader.IsEnabled = canEdit && selected > 0 && !allLeaders;
             MenuUnsetLeader.IsEnabled = canEdit && selected > 0 && anyLeader;
             MenuMoveGroup.IsEnabled = canEdit && selected > 0;
             MenuCopy.IsEnabled = selected > 0;
+            MenuCopyTransfer.IsEnabled = canEdit && selected > 0;
+            MenuBulkEdit.IsEnabled = canEdit && selected > 0;
+            MenuPaste.IsEnabled = canEdit;
             MenuSelectAll.IsEnabled = hasRows && !allSelected;
             MenuInvertSelection.IsEnabled = hasRows;
             MenuClearSelection.IsEnabled = selected > 0;
@@ -747,9 +757,31 @@ namespace ClassSeating.WinUI.Pages
             BtnEmptyAdd.IsEnabled = canEdit;
             BtnEmptyImport.IsEnabled = canEdit;
             BtnEmptyClearFilters.IsEnabled = true;
+            RefreshRosterTips();
             LblCount.Text = string.Format("共 {0} 名学生 · 显示 {1} 名{2}",
                 _state.Class.Students.Count, _filtered.Count,
                 selected > 0 ? " · 已选 " + selected + " 名" : "");
+        }
+
+        /// <summary>
+        /// 名单写操作入口的统一置灰原因：不可用（无班级/演示模式/排座中）时把原因追加到
+        /// 每个入口的悬浮与读屏说明里，可编辑时恢复原说明。
+        /// </summary>
+        private void RefreshRosterTips()
+        {
+            RosterTip(BtnAdd, null);
+            RosterTip(BtnDeleteStudent, null);
+            RosterTip(MenuEditSelected, "编辑当前行的学生信息（多选时只编辑其中一名）");
+            RosterTip(MenuSetLeader, "把选中的学生设为班干部");
+            RosterTip(MenuUnsetLeader, "取消选中学生的班干部身份");
+            RosterTip(MenuMoveGroup, "把选中的学生移动到指定小组");
+            RosterTip(MenuCopy, "把选中的学生复制为文本或跨班粘贴");
+            RosterTip(MenuCopyTransfer, "复制为跨班内容，可在其它班级“粘贴导入学生”");
+            RosterTip(MenuBulkEdit, "一次修改多名学生的性别、身高、视力、成绩、小组或班干部");
+            RosterTip(MenuPaste, "从剪贴板导入学生（Excel 名单或另一班级复制的内容）");
+            RosterTip(MenuImport, null);
+            RosterTip(BtnEmptyAdd, null);
+            RosterTip(BtnEmptyImport, null);
         }
 
         private static Student StudentOf(object item)
@@ -865,22 +897,27 @@ namespace ClassSeating.WinUI.Pages
 
         private bool EnsureCanModifyStudents()
         {
-            if (_state.Class == null)
+            // 拦截原因与按钮置灰提示同源（RosterEditFeedback.GuardReason），避免“灰着但不知道为什么”。
+            string reason = RosterEditFeedback.GuardReason(_state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
+            if (reason.Length == 0) return true;
+            _state.RaiseStatus(reason);
+            return false;
+        }
+
+        /// <summary>
+        /// 学生页操作按钮与菜单项的悬浮/读屏说明：原说明在前，不可用的原因追加在后面；
+        /// 可编辑时保持原文案不动。基准说明第一次读取后缓存，避免反复刷新叠加。
+        /// </summary>
+        private void RosterTip(DependencyObject target, string baseTip)
+        {
+            if (target == null) return;
+            if (!_rosterBaseTips.TryGetValue(target, out string stored))
             {
-                _state.RaiseStatus("请先新建或打开一个班级");
-                return false;
+                stored = baseTip ?? ToolTipService.GetToolTip(target) as string ?? "";
+                _rosterBaseTips[target] = stored;
             }
-            if (_state.IsPresentationMode)
-            {
-                _state.RaiseStatus("演示模式下不能修改学生，请按 Esc 退出演示");
-                return false;
-            }
-            if (_state.IsArranging)
-            {
-                _state.RaiseStatus("正在自动排座，请稍候再修改学生");
-                return false;
-            }
-            return true;
+            MenuTip(target as FrameworkElement, stored);
         }
 
         /// <summary>编辑/删除对话框关闭并刷新列表后，把焦点还给选中行或学生列表，便于继续键盘操作。</summary>
@@ -904,6 +941,8 @@ namespace ClassSeating.WinUI.Pages
             if (!EnsureCanModifyStudents()) return;
             ClassGroup group = _state.Class;
             Student student = GetSelected();
+            // 多选时 Enter/F2/双击编辑的仍是“当前行”那一名，先把选中数量记下来用于结果说明。
+            int selectedCount = ListStudents.SelectedItems.Count;
             if (student == null || group == null)
             {
                 _state.RaiseStatus("请先选择一名学生");
@@ -936,7 +975,7 @@ namespace ClassSeating.WinUI.Pages
             RefreshGroupFilter();
             RefreshList();
             FocusListSelection();
-            _state.RaiseStatus("已更新学生：" + liveStudent.Name);
+            _state.RaiseStatus(RosterEditFeedback.EditedSingleStatus(liveStudent.Name, selectedCount));
         }
 
         private async void BtnDeleteStudent_Click(object sender, RoutedEventArgs e)
@@ -955,9 +994,9 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("请先选择学生");
                 return;
             }
-            string message = selected.Count == 1
-                ? "确定删除学生“" + selected[0].Name + "”吗？该学生会同时从座位、规则和快照中移除，此操作可撤销。"
-                : "确定删除选中的 " + selected.Count + " 名学生吗？他们会同时从座位、规则和快照中移除，此操作可撤销。";
+            // 确认框要点明这次删除会牵连什么：占着几个座位、被几条规则点名、出现在几条快照里，
+            // 只说“会从座位、规则和快照中移除”等于没说什么。
+            string message = RosterEditFeedback.DeleteConfirm(group, selected);
             ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, "删除学生",
                 message, "删除", true);
             if (!string.IsNullOrEmpty(confirm.Error))
@@ -997,6 +1036,8 @@ namespace ClassSeating.WinUI.Pages
 
             HashSet<string> ids = [];
             foreach (Student student in selected) ids.Add(student.Id);
+            // 先按改动前的名单统计影响面，删除完成后照这份数据回述结果，避免事后无从对照。
+            RosterDeleteImpact impact = RosterEditFeedback.AnalyzeDelete(group, ids);
 
             if (!_state.PushUndo("删除学生")) return;
             Classroom room = group.Classroom;
@@ -1060,9 +1101,8 @@ namespace ClassSeating.WinUI.Pages
             RefreshGroupFilter();
             RefreshList();
             FocusListSelection();
-            _state.RaiseStatus(selected.Count == 1
-                ? "已删除学生：" + selected[0].Name
-                : "已删除 " + selected.Count + " 名学生");
+            _state.RaiseStatus(RosterEditFeedback.DeletedStatus(selected.Count == 1 ? selected[0].Name : "",
+                selected.Count, impact));
         }
 
         private async void BtnExport_Click(object sender, RoutedEventArgs e)
@@ -1299,12 +1339,15 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             if (!_state.PushUndo("批量修改学生")) return;
-            foreach (Student student in live) values.Apply(student);
+            int changed = 0;
+            foreach (Student student in live)
+                if (values.Apply(student)) changed++;
             _state.MarkDirty();
             _state.RaiseClassChanged();
             RefreshGroupFilter();
             RefreshList();
-            _state.RaiseStatus("已批量修改 " + live.Count + " 名学生");
+            // 只报真正被改动的人数，并说明“已不存在”和“原本就是这个值”的部分。
+            _state.RaiseStatus(RosterEditFeedback.BulkEditStatus(selected.Count, live.Count, changed));
         }
 
         #endregion
@@ -1833,9 +1876,13 @@ namespace ClassSeating.WinUI.Pages
             MenuFlyoutItem edit = new()
             {
                 Text = "编辑…",
-                IsEnabled = canEdit && single,
+                // 与 Enter/F2、双击同口径：始终编辑当前行，多选不再灰掉入口。
+                IsEnabled = canEdit,
                 KeyboardAcceleratorTextOverride = "F2"
             };
+            // 置灰原因与工具栏、状态栏同一口径，避免“灰着但不知道为什么”。
+            MenuTip(edit, single ? "编辑这名学生的信息"
+                : "只编辑当前行的那一名学生；批量改字段请用“批量修改选中学生…”");
             edit.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
@@ -1847,14 +1894,25 @@ namespace ClassSeating.WinUI.Pages
                 Text = allLeaders ? "取消班干部" : "设为班干部",
                 IsEnabled = canEdit
             };
+            MenuTip(leaders, allLeaders ? "取消选中学生的班干部身份" : "把选中的学生设为班干部");
             leaders.Click += (_, _) => { ApplyLeader(!allLeaders); };
             flyout.Items.Add(leaders);
 
-            MenuFlyoutSubItem move = new() { Text = single ? "移动到小组" : "批量移动到小组", IsEnabled = canEdit };
+            MenuFlyoutSubItem move = new()
+            {
+                Text = single ? "移动到小组" : "批量移动到小组",
+                IsEnabled = canEdit
+            };
+            MenuTip(move, "把选中的学生移动到指定小组，或清除小组归属");
             FillGroupMenu(move, MoveSelectedToGroup);
             flyout.Items.Add(move);
 
-            MenuFlyoutItem bulkEdit = new() { Text = "批量修改选中学生…", IsEnabled = canEdit };
+            MenuFlyoutItem bulkEdit = new()
+            {
+                Text = "批量修改选中学生…",
+                IsEnabled = canEdit
+            };
+            MenuTip(bulkEdit, "一次修改 " + selected.Count + " 名学生的性别、身高、视力、成绩、小组或班干部");
             bulkEdit.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "批量修改学生", BulkEditSelectedAsync);
@@ -1866,10 +1924,11 @@ namespace ClassSeating.WinUI.Pages
             copyNames.Click += (_, _) => { CopySelectedNames(); };
             MenuFlyoutItem copyDetails = new() { Text = "复制详细信息" };
             copyDetails.Click += (_, _) => { CopySelectedDetails(); };
-            copy.Items.Add(copyNames);
-            copy.Items.Add(copyDetails);
+            // 跨班复制与“更多”菜单同一处入口，不再单独放在复制之外，避免两处菜单结构不一致。
             MenuFlyoutItem copyTransfer = new() { Text = "复制到剪贴板（跨班）" };
             copyTransfer.Click += (_, _) => { CopySelectedForTransfer(); };
+            copy.Items.Add(copyNames);
+            copy.Items.Add(copyDetails);
             copy.Items.Add(copyTransfer);
             flyout.Items.Add(copy);
 
@@ -1880,6 +1939,7 @@ namespace ClassSeating.WinUI.Pages
                 IsEnabled = canEdit,
                 KeyboardAcceleratorTextOverride = "Delete"
             };
+            MenuTip(delete, "删除前会先说明涉及的座位、规则与快照，可撤销");
             delete.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
@@ -1887,6 +1947,19 @@ namespace ClassSeating.WinUI.Pages
             flyout.Items.Add(delete);
 
             flyout.ShowAt(item, position);
+        }
+
+        /// <summary>
+        /// 右键菜单项的说明：可编辑时只显示用途，被拦截时把原因（无班级/演示模式/排座中）
+        /// 追加在后面，与工具栏按钮和状态栏提示同一口径。
+        /// </summary>
+        private void MenuTip(FrameworkElement item, string baseTip)
+        {
+            if (item == null) return;
+            string tip = RosterEditFeedback.TipWithReason(baseTip ?? "", _state.Class != null,
+                _state.IsPresentationMode, _state.IsArranging);
+            ToolTipService.SetToolTip(item, tip);
+            AutomationProperties.SetHelpText(item, tip);
         }
 
         private void ShowEmptyAreaMenu(Windows.Foundation.Point position)
@@ -1898,15 +1971,18 @@ namespace ClassSeating.WinUI.Pages
             bool allSelected = hasRows && selected >= _filtered.Count;
             MenuFlyout flyout = new();
             MenuFlyoutItem add = new() { Text = "添加学生…", IsEnabled = canEdit };
+            MenuTip(add, "新增一名学生（学号重复会被拒绝，同名需再次确认）");
             add.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "添加学生", AddStudentAsync);
             };
             flyout.Items.Add(add);
             MenuFlyoutItem import = new() { Text = "导入名单…", IsEnabled = canEdit };
+            MenuTip(import, "从 TXT / CSV / TSV 文件批量导入学生");
             import.Click += (_, _) => { BtnImport_Click(null, null); };
             flyout.Items.Add(import);
             MenuFlyoutItem paste = new() { Text = "粘贴导入学生", IsEnabled = canEdit };
+            MenuTip(paste, "从剪贴板导入学生（Excel 名单或另一班级复制的内容）");
             paste.Click += async (_, _) =>
             {
                 await DialogHelper.RunGuardedAsync(this.XamlRoot, "粘贴导入学生", PasteStudentsAsync);
@@ -2001,27 +2077,42 @@ namespace ClassSeating.WinUI.Pages
 
         private void ApplyLeader(bool leader)
         {
+            // 与添加/编辑/删除一样先复核可编辑状态：菜单打开后才进入排座或演示模式时不能静默改动。
+            if (!EnsureCanModifyStudents()) return;
             List<Student> selected = GetSelectedStudents();
-            if (selected.Count == 0) return;
+            if (selected.Count == 0)
+            {
+                _state.RaiseStatus("请先选择学生");
+                return;
+            }
             if (!UndoChangeGuard.AnyLeaderStateChange(selected, leader))
             {
                 _state.RaiseStatus(leader ? "所选学生已经都是班干部" : "所选学生都不是班干部");
                 return;
             }
             if (!_state.PushUndo(leader ? "设为班干部" : "取消班干部")) return;
-            foreach (Student s in selected) s.IsLeader = leader;
+            int changed = 0;
+            foreach (Student s in selected)
+            {
+                if (s.IsLeader == leader) continue;
+                s.IsLeader = leader;
+                changed++;
+            }
             _state.MarkDirty();
             _state.RaiseClassChanged();
             RefreshList();
-            _state.RaiseStatus(leader
-                ? "已设为班干部：" + selected.Count + " 人"
-                : "已取消班干部：" + selected.Count + " 人");
+            _state.RaiseStatus(RosterEditFeedback.LeaderStatus(leader, selected.Count, changed));
         }
 
         private void MoveSelectedToGroup(string group)
         {
+            if (!EnsureCanModifyStudents()) return;
             List<Student> selected = GetSelectedStudents();
-            if (selected.Count == 0) return;
+            if (selected.Count == 0)
+            {
+                _state.RaiseStatus("请先选择学生");
+                return;
+            }
             string targetGroup = group ?? "";
             if (!UndoChangeGuard.AnyGroupChange(selected, targetGroup))
             {
@@ -2031,14 +2122,18 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             if (!_state.PushUndo("移动到小组")) return;
-            foreach (Student s in selected) s.Group = targetGroup;
+            int changed = 0;
+            foreach (Student s in selected)
+            {
+                if (string.Equals(s.Group ?? "", targetGroup, StringComparison.Ordinal)) continue;
+                s.Group = targetGroup;
+                changed++;
+            }
             _state.MarkDirty();
             _state.RaiseClassChanged();
             RefreshGroupFilter();
             RefreshList();
-            _state.RaiseStatus(group.Length == 0
-                ? "已清除 " + selected.Count + " 名学生的小组归属"
-                : "已移动 " + selected.Count + " 名学生到小组：" + group);
+            _state.RaiseStatus(RosterEditFeedback.GroupStatus(targetGroup, selected.Count, changed));
         }
 
         private void MenuSetLeader_Click(object sender, RoutedEventArgs e)
@@ -2078,10 +2173,46 @@ namespace ClassSeating.WinUI.Pages
             CopySelectedDetails();
         }
 
-        private void CopySelectedNames()
+        /// <summary>“更多 → 复制 → 复制到剪贴板（跨班）”与右键菜单同一入口。</summary>
+        private void MenuCopyTransfer_Click(object sender, RoutedEventArgs e)
+        {
+            CopySelectedForTransfer();
+        }
+
+        /// <summary>“更多 → 批量修改选中学生…”与右键菜单同一入口。</summary>
+        private async void MenuBulkEdit_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "批量修改学生", BulkEditSelectedAsync);
+        }
+
+        /// <summary>“更多 → 粘贴导入学生”与列表空白处右键菜单同一入口。</summary>
+        private async void MenuPaste_Click(object sender, RoutedEventArgs e)
+        {
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, "粘贴导入学生", PasteStudentsAsync);
+        }
+
+        /// <summary>
+        /// 取选中学生并按列表当前显示顺序排列：复制出去的文本/跨班内容的行序要与屏幕上看到的一致，
+        /// 不按鼠标点选的先后顺序。
+        /// </summary>
+        private List<Student> GetSelectedStudentsInDisplayOrder()
         {
             List<Student> selected = GetSelectedStudents();
-            if (selected.Count == 0) return;
+            if (selected.Count == 0) return selected;
+            List<Student> display = [];
+            foreach (StudentRowData row in _rows)
+                if (row?.Student != null) display.Add(row.Student);
+            return RosterEditFeedback.InDisplayOrder(selected, display);
+        }
+
+        private void CopySelectedNames()
+        {
+            List<Student> selected = GetSelectedStudentsInDisplayOrder();
+            if (selected.Count == 0)
+            {
+                _state.RaiseStatus("请先选择要复制的学生");
+                return;
+            }
             StringBuilder sb = new();
             for (int i = 0; i < selected.Count; i++)
             {
@@ -2093,8 +2224,12 @@ namespace ClassSeating.WinUI.Pages
 
         private void CopySelectedDetails()
         {
-            List<Student> selected = GetSelectedStudents();
-            if (selected.Count == 0) return;
+            List<Student> selected = GetSelectedStudentsInDisplayOrder();
+            if (selected.Count == 0)
+            {
+                _state.RaiseStatus("请先选择要复制的学生");
+                return;
+            }
             StudentSeatMap seats = StudentSeatMap.FromClassroom(_state.Class.Classroom);
 
             StringBuilder sb = new();
@@ -2142,7 +2277,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void CopySelectedForTransfer()
         {
-            List<Student> selected = GetSelectedStudents();
+            List<Student> selected = GetSelectedStudentsInDisplayOrder();
             if (selected.Count == 0 || _state.Class == null)
             {
                 _state.RaiseStatus("请先选择要复制的学生");

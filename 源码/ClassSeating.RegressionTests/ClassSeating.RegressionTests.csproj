@@ -91,5 +91,6 @@
     <Compile Include="..\WinUI\Helpers\ShortcutConsistency.cs" Link="Helpers\ShortcutConsistency.cs" />
     <Compile Include="..\WinUI\Helpers\ExternalLinkOpener.cs" Link="Helpers\ExternalLinkOpener.cs" />
     <Compile Include="..\WinUI\Helpers\SeatEditFeedback.cs" Link="Helpers\SeatEditFeedback.cs" />
+    <Compile Include="..\WinUI\Helpers\RosterEditFeedback.cs" Link="Helpers\RosterEditFeedback.cs" />
   </ItemGroup>
 </Project>

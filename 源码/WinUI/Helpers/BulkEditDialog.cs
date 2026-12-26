@@ -70,7 +70,14 @@ namespace ClassSeating.WinUI.Helpers
             gradeCheck.Unchecked += (_, _) => { grade.IsEnabled = false; };
 
             CheckBox groupCheck = new() { Content = "小组", IsChecked = false, MinWidth = 96 };
-            TextBox group = new() { IsEnabled = false, MinWidth = 150, MaxLength = 20 };
+            // 与学生编辑框同口径：MaxLength 会截断超长输入，把上限写在占位提示里而不是让它静默消失。
+            TextBox group = new()
+            {
+                IsEnabled = false,
+                MinWidth = 150,
+                MaxLength = RosterEditFeedback.TextFieldLimit,
+                PlaceholderText = "如 一组；" + RosterEditFeedback.FieldLimitNote()
+            };
             AutomationProperties.SetName(group, "小组");
             groupCheck.Checked += (_, _) => { group.IsEnabled = true; };
             groupCheck.Unchecked += (_, _) => { group.IsEnabled = false; };

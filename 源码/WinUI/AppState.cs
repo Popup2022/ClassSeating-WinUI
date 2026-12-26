@@ -142,10 +142,14 @@ namespace ClassSeating.WinUI
         /// <summary>演示模式：只读展示座位图，修改座位的操作一律拒绝。</summary>
         public bool IsPresentationMode { get; set; }
 
-        private bool RejectInPresentation()
+        /// <summary>
+        /// 演示模式下的写操作守卫：默认按“修改座位”说明，名单/班级信息等入口传入自己的主语，
+        /// 避免改班级名称也被提示成“不能修改座位”。
+        /// </summary>
+        private bool RejectInPresentation(string subject = "座位")
         {
             if (!IsPresentationMode) return false;
-            RaiseStatus("演示模式下不能修改座位，请按 Esc 退出演示");
+            RaiseStatus("演示模式下不能" + subject + "，请按 Esc 退出演示");
             return true;
         }
 
@@ -720,7 +724,7 @@ namespace ClassSeating.WinUI
         public bool RenameClass(string name)
         {
             if (Class == null) return false;
-            if (RejectInPresentation()) return false;
+            if (RejectInPresentation("修改班级名称")) return false;
             if (IsArranging)
             {
                 RaiseStatus("正在自动排座，请稍候再修改班级名称");
