@@ -478,7 +478,13 @@ internal static class Program
             Test("自动快照编号与上限挤掉说明不再重复", AutoSnapshotNamesStopRepeatingAtTheCap),
             Test("预览按快照身份判断而非序号", SnapshotPreviewIdentitySurvivesListReshuffle),
             Test("快照菜单与排序筛选说明讲清后果", SnapshotMenuAndSortTooltipsStateWhatTheyDo),
-            Test("演示模式快照帮助不说在排座", SnapshotListHelpSeparatesPresentationFromArranging)
+            Test("演示模式快照帮助不说在排座", SnapshotListHelpSeparatesPresentationFromArranging),
+            Test("文档与标签页拦截语点名动作和解除方式", DocumentGuardsNameTheActionAndTheEscapeHatch),
+            Test("失效文件在班级库与状态栏同一说法", MissingFileReadsTheSameEverywhere),
+            Test("配置写入失败统一说明回滚结果", ConfigWriteFailuresTellOneStory),
+            Test("标签页悬停只承诺真会发生的恢复", TabTooltipPromisesOnlyWhatSwitchingDoes),
+            Test("标签页右键置灰项给出各自原因", TabMenuDisabledItemsCarryTheirReason),
+            Test("班级库悬停与结果状态同源", LibraryEntriesAndResultsShareOneWording)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -8059,9 +8065,9 @@ internal static class Program
         Assert(items.IndexOf(items.Find(i => i.Path == live)) < items.IndexOf(goneRecent),
             "同为未收藏时失效条目应排在有效文件之后，实际顺序："
                 + string.Join(",", items.Select(i => i.FileName)));
-        Assert(goneFavorite.Subtitle.Contains("文件不存在")
+        Assert(goneFavorite.Subtitle.Contains(ClassDocumentFeedback.MissingFileNote)
             && !goneFavorite.Subtitle.Contains("快照 0"),
-            "失效条目副标题应说明文件不存在而不是快照 0：" + goneFavorite.Subtitle);
+            "失效条目副标题应说明文件已不存在而不是快照 0：" + goneFavorite.Subtitle);
         Assert(ClassLibraryService.BuildItems([missingFavorite], null, null, "别的关键词").Count == 0,
             "搜索词应继续过滤失效条目");
         List<LibraryItem> focusedMissing = ClassLibraryService.BuildItems([missingFavorite], null, null,
@@ -23517,6 +23523,179 @@ internal static class Program
             "演示模式要说真实原因：" + WorkflowText.SnapshotItemHelpText(false, true));
         Assert(WorkflowText.SnapshotItemHelpText(false, true).Contains("Esc"),
             "要说怎么退出只读态，和拦截提示同一口径");
+    }
+
+    /// <summary>
+    /// 第 59 轮：排座中/演示模式拦截语在工具栏、最近打开、标签页右键、班级切换之间要说同一句话，
+    /// 并且必须点名「怎么解除」——过去标签页只说“请等待完成”，快捷键却说“可按 Esc 取消排座”。
+    /// </summary>
+    private static void DocumentGuardsNameTheActionAndTheEscapeHatch()
+    {
+        string closing = ClassDocumentFeedback.ArrangingBlocked("关闭标签页");
+        Assert(closing == "正在自动排座，请稍候再关闭标签页（可按 Esc 取消排座）",
+            "拦截语要点名用户本来做的动作，并给出解除方式：" + closing);
+        Assert(!closing.Contains("再再"), "动作名不能和公共句式的“再”重复：" + closing);
+        Assert(ClassDocumentFeedback.ArrangingBlocked("").Contains("操作"),
+            "动作缺失时也要说得出话：" + ClassDocumentFeedback.ArrangingBlocked(""));
+        Assert(ClassDocumentFeedback.ArrangingBlocked("切换班级").Contains("切换班级"),
+            "班级切换与标签页切换共用同一构造，只差动作名");
+        string demo = ClassDocumentFeedback.PresentationBlocked("修改班级信息");
+        Assert(demo == "演示模式下不能修改班级信息，请按 Esc 退出演示",
+            "演示模式拦截与快捷键说明同一句式：" + demo);
+        Assert(!demo.Contains("自动排座"), "演示模式的原因不能写成排座中");
+        Assert(ClassDocumentFeedback.ConfigWriteFallback == "无法写入配置文件"
+            && ClassDocumentFeedback.MissingFileNote == "文件已不存在",
+            "兜底原因与失效标签是单源常量，改一处即全线同步");
+    }
+
+    /// <summary>
+    /// 第 59 轮：同一个失效文件在班级库副标题、最近打开、状态栏、菜单项里只能是同一句话。
+    /// 过去班级库写“文件不存在”，其余入口写“文件已不存在”，培训文档与读屏难以对齐。
+    /// </summary>
+    private static void MissingFileReadsTheSameEverywhere()
+    {
+        LibraryItem gone = new() { Path = @"D:\nowhere\三年二班.seat", FileName = "三年二班.seat",
+            ClassName = "三年二班", Exists = false, SnapshotCount = 0 };
+        string sub = gone.Subtitle;
+        Assert(sub.Contains(ClassDocumentFeedback.MissingFileNote),
+            "班级库副标题要用统一失效标签：" + sub);
+        Assert(!sub.Contains("文件不存在"), "旧写法“文件不存在”不应再出现：" + sub);
+        Assert(!sub.Contains("快照 0"), "失效文件没有可信快照数，不能显示成 0 条：" + sub);
+        LibraryItem unreadable = new() { Path = @"D:\x\占用.seat", FileName = "占用.seat",
+            Exists = true, ReadNote = "文件被占用，未读取内容" };
+        Assert(unreadable.Subtitle.Contains("文件被占用") && !unreadable.Subtitle.Contains("文件已不存在"),
+            "读不到内容的原因要照实说，不能一律推定成文件没了：" + unreadable.Subtitle);
+        string status = ClassDocumentFeedback.MissingFileStatus(@"D:\nowhere\三年二班.seat");
+        Assert(status == "文件已不存在：D:\\nowhere\\三年二班.seat",
+            "状态栏点名路径：" + status);
+        Assert(ClassDocumentFeedback.MissingFileStatus(null) == "文件已不存在：",
+            "路径缺失也不能留空话");
+        Assert(ClassDocumentFeedback.OpenMenuLabel(true) == "在新标签页打开"
+            && ClassDocumentFeedback.OpenMenuLabel(false).Contains(ClassDocumentFeedback.MissingFileNote),
+            "菜单项把失效原因写进标签，而不是只让菜单项变灰");
+        Assert(ClassDocumentFeedback.LocateUnavailableReason(true) == ""
+            && ClassDocumentFeedback.LocateUnavailableReason(false).Contains("定位不到"),
+            "“在班级库中定位”置灰要给出原因");
+    }
+
+    /// <summary>
+    /// 第 59 轮：配置写不进去的四处入口（收藏/添加目录/移除目录/清除最近打开）过去各写一套，
+    /// 有人只说“未保存”，有人漏了「改动已回滚」这个关键事实。
+    /// </summary>
+    private static void ConfigWriteFailuresTellOneStory()
+    {
+        string added = ClassDocumentFeedback.ConfigWriteFailed("添加目录", "磁盘已满");
+        Assert(added == "添加目录失败：无法保存配置（磁盘已满），本次改动已回滚",
+            "统一句式：事没做成 + 原因 + 回滚结果：" + added);
+        Assert(ClassDocumentFeedback.ConfigWriteFailed("收藏", null)
+            .Contains(ClassDocumentFeedback.ConfigWriteFallback),
+            "原因缺失时退回公共兜底，不能留空括号");
+        Assert(ClassDocumentFeedback.ConfigWriteFailed("", "   ")
+            .StartsWith("本次修改失败：无法保存配置（无法写入配置文件）"),
+            "动作与原因都缺失时也要成句：" + ClassDocumentFeedback.ConfigWriteFailed("", "   "));
+        Assert(!added.Contains("重试") && !added.Contains("权限"),
+            "没有核实的处置建议不写进文案：" + added);
+        Assert(ClassDocumentFeedback.ConfigWriteFailed("移除目录", "拒绝访问\n")
+            .Contains("（拒绝访问）"), "原因两端空格要清掉，不破坏句式");
+    }
+
+    /// <summary>
+    /// 第 59 轮：标签页悬停过去对所有恢复副本都承诺“会优先载入这份副本”，
+    /// 但只有「没有班级文件」或「有未保存修改」时切换才真会读它；已保存且干净的标签只剩一句空承诺。
+    /// </summary>
+    private static void TabTooltipPromisesOnlyWhatSwitchingDoes()
+    {
+        string draft = ClassDocumentFeedback.TabTooltip(false, false, null, "新建班级", true, true, "座位编排");
+        Assert(draft.Contains("尚未保存到班级文件") && draft.Contains("Ctrl+S"),
+            "未保存的标签要说下一步是保存：" + draft);
+        Assert(draft.Contains("切换到该标签页时会优先载入这份副本"),
+            "草稿标签切换确实会读副本：" + draft);
+        Assert(draft.EndsWith("上次停留：座位编排"), "尾部保留页面定位信息");
+
+        string saved = ClassDocumentFeedback.TabTooltip(true, false, @"D:\c\班.seat", "班", false, true, "统计");
+        Assert(!saved.Contains("优先载入"), "干净且已保存的标签不能承诺载入旧副本：" + saved);
+        Assert(saved.Contains("旧的恢复副本") && saved.Contains("会自动清除"),
+            "要说清这份副本的实际结局：" + saved);
+        Assert(saved.StartsWith(@"D:\c\班.seat"), "已保存标签以路径开头");
+
+        string dirty = ClassDocumentFeedback.TabTooltip(true, false, @"D:\c\班.seat", "班", true, false, "规则管理");
+        Assert(dirty.Contains("有未保存修改") && dirty.Contains("*"),
+            "脏标签要点名标题带 * 号：" + dirty);
+        Assert(!dirty.Contains("恢复副本"), "没有副本时不要提副本");
+
+        string gone = ClassDocumentFeedback.TabTooltip(true, true, @"D:\c\没了.seat", "班", false, false, "班级库");
+        Assert(gone.Contains(ClassDocumentFeedback.MissingFileNote)
+            && gone.Contains("切换到该标签页会失败"),
+            "路径已失效要说切不过去，而不是只标个警告符号：" + gone);
+        Assert(ClassDocumentFeedback.TabTooltip(true, false, null, null, false, false, null).Length > 0,
+            "参数为空也不能抛或留白");
+    }
+
+    /// <summary>第 59 轮：标签页右键每个置灰项都要说得出「为什么现在不能点」。</summary>
+    private static void TabMenuDisabledItemsCarryTheirReason()
+    {
+        Assert(ClassDocumentFeedback.CopyPathUnavailableReason(true) == ""
+            && ClassDocumentFeedback.CopyPathUnavailableReason(false).Contains("还没有班级文件"),
+            "新建未保存的标签没有路径可复制，要说清");
+        Assert(ClassDocumentFeedback.CloseOthersUnavailableReason(3) == ""
+            && ClassDocumentFeedback.CloseOthersUnavailableReason(1).Contains("只剩这一个"),
+            "只有一个标签时“关闭其他”要给原因");
+        Assert(ClassDocumentFeedback.CloseRightUnavailableReason(true) == ""
+            && ClassDocumentFeedback.CloseRightUnavailableReason(false).Contains("右边已经没有"),
+            "已在最右标签时要说得没有右侧");
+        Assert(ClassDocumentFeedback.ResetNameUnavailableReason(false).Contains("默认名称")
+            && ClassDocumentFeedback.ResetNameUnavailableReason(true) == "",
+            "没有自定义名称时恢复默认是空操作");
+        Assert(ClassDocumentFeedback.TabRevealReason(false, false, false).Contains("还没有班级文件"),
+            "草稿标签连所在文件夹也无从显示");
+        Assert(ClassDocumentFeedback.TabRevealReason(true, false, true).Contains("只能打开所在文件夹")
+            && ClassDocumentFeedback.TabRevealReason(true, false, false).Contains("无法显示"),
+            "文件没了但目录还在要说降级行为，两者都没了要说做不到");
+        Assert(ClassDocumentFeedback.TabRevealReason(true, true, false) == "",
+            "文件在位时不给多余解释");
+        Assert(ClassDocumentFeedback.TabLocateReason(false, false).Contains("还没有班级文件"),
+            "草稿标签在班级库里没有对应条目");
+        Assert(ClassDocumentFeedback.TabLocateReason(true, false).Contains(ClassDocumentFeedback.MissingFileNote),
+            "失效文件定位不到时沿用统一失效标签");
+        string renamed = ClassDocumentFeedback.TabRenamedStatus("我的标签", false);
+        Assert(renamed == "已重命名标签页：我的标签（只改标签显示，班级名称与文件名未变）",
+            "改名结果要限定影响范围：" + renamed);
+        Assert(ClassDocumentFeedback.TabRenamedStatus("", true).Contains("已恢复标签页默认名称")
+            && ClassDocumentFeedback.TabRenamedStatus(null, true).Contains("该标签页"),
+            "恢复默认同样点名对象，名称缺失时退回泛指");
+    }
+
+    /// <summary>第 59 轮：班级库的按钮悬停、读屏说明与结果状态共用同一批说法。</summary>
+    private static void LibraryEntriesAndResultsShareOneWording()
+    {
+        string both = ClassDocumentFeedback.NoFolderOrFileSelected();
+        Assert(both.StartsWith(ClassDocumentFeedback.NoFolderSelected)
+            && both.Contains(ClassDocumentFeedback.NoFileSelected) && both.Contains("按它所在的目录移除"),
+            "移除目录的两个对象都要列出：" + both);
+        Assert(ClassDocumentFeedback.NoFolderSelected.Contains("目录列表")
+            && ClassDocumentFeedback.NoFileSelected.Contains("选中"),
+            "无选中提示用同一个动词");
+        string openHelp = ClassDocumentFeedback.LibraryRowHelpText(true, false);
+        Assert(openHelp.Contains("Enter") && openHelp.Contains("Shift+F10") && openHelp.Contains("菜单键"),
+            "有效条目的读屏说明列全入口：" + openHelp);
+        Assert(!openHelp.Contains(ClassDocumentFeedback.MissingFileNote), "有效条目不提失效");
+        string goneHelp = ClassDocumentFeedback.LibraryRowHelpText(false, true);
+        Assert(goneHelp.Contains(ClassDocumentFeedback.MissingFileNote)
+            && goneHelp.Contains("取消收藏") && goneHelp.Contains("所在文件夹"),
+            "失效条目要说明双击只会告诉你它没了，并给出可用的下一步：" + goneHelp);
+        Assert(ClassDocumentFeedback.LibraryRowHelpText(false, false).Contains("取消收藏")
+            && !ClassDocumentFeedback.LibraryRowHelpText(false, false).Contains("所在文件夹"),
+            "所在文件夹也没了时不要再指那条路");
+        Assert(ClassDocumentFeedback.FavoriteTipWithState(true).Contains("不会删除文件")
+            && ClassDocumentFeedback.FavoriteTipWithState(false).Contains("不会移动文件"),
+            "收藏悬停要说清点下去不会动文件");
+        Assert(ClassDocumentFeedback.FavoriteStatus(true, "★ 三年二班") == "已收藏：★ 三年二班"
+            && ClassDocumentFeedback.FavoriteStatus(false, "").Contains("该班级文件"),
+            "收藏结果点名对象，名称缺失时退回泛指");
+        Assert(ClassDocumentFeedback.FolderAlreadyAdded(@"D:\班") == "该目录已在班级库中：D:\\班",
+            "重复添加目录要点名是哪个目录");
+        Assert(ClassDocumentFeedback.CopyPathStatus(@"D:\a.seat") == "已复制路径：D:\\a.seat",
+            "复制路径的成功反馈与班级库同句式同信息量");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

@@ -49,7 +49,7 @@ namespace ClassSeating.WinUI.Services
                 if (!string.IsNullOrEmpty(Grade)) sb.Append(Grade + " · ");
                 if (Rows > 0) sb.Append(Rows + " 排 × " + Columns + " 列 · ");
                 // 失效、被占用或超大的文件没有可信的快照数，继续显示“快照 0”会被误读成真实内容。
-                if (!Exists) sb.Append("文件不存在 · ");
+                if (!Exists) sb.Append(ClassDocumentFeedback.MissingFileNote + " · ");
                 else if (!string.IsNullOrEmpty(ReadNote)) sb.Append(ReadNote + " · ");
                 else sb.Append("快照 " + SnapshotCount + " · ");
                 if (Modified != DateTime.MinValue)

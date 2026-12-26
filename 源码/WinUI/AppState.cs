@@ -532,7 +532,7 @@ namespace ClassSeating.WinUI
         {
             if (IsArranging)
             {
-                RaiseStatus("正在自动排座，请稍候再切换班级");
+                RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("切换班级"));
                 return false;
             }
             // 切换前把尚未落盘的改动备份一份，避免自动保存文件被新班级覆盖。
@@ -727,7 +727,7 @@ namespace ClassSeating.WinUI
             if (RejectInPresentation("修改班级名称")) return false;
             if (IsArranging)
             {
-                RaiseStatus("正在自动排座，请稍候再修改班级名称");
+                RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("修改班级名称"));
                 return false;
             }
             name ??= "";

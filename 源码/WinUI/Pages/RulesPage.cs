@@ -246,7 +246,7 @@ namespace ClassSeating.WinUI.Pages
         /// 切换标签页或班级前调用：有未应用草稿时让用户选择“保存并应用 / 放弃修改 / 取消”，
         /// 返回 true 表示可以继续切换；任何取消或保存失败都保留草稿并中止切换。
         /// </summary>
-        public async Task<bool> ResolveDraftBeforeLeaveAsync(XamlRoot dialogRoot = null)
+        public async Task<bool> ResolveDraftBeforeLeaveAsync(XamlRoot dialogRoot = null, string action = null)
         {
             if (!_editorDirty) return true;
             _dialogRootOverride = dialogRoot;
@@ -261,13 +261,15 @@ namespace ClassSeating.WinUI.Pages
                 string target = _editing == null
                     ? "正在新增的规则"
                     : "规则“" + RuleTree.DisplayName(_editing) + "”";
+                // 拦截语要点名用户本来要做的事：从“关闭标签页”进来却被告知“已取消切换”，等于没回答。
+                string act = string.IsNullOrWhiteSpace(action) ? "切换" : action.Trim();
                 ContentDialog dialog = new()
                 {
                     XamlRoot = DialogRoot,
                     Title = "未应用的规则修改",
                     Content = new TextBlock
                     {
-                        Text = target + "还有未点击“应用”的修改。切换标签页、班级或退出后这些修改会丢失，是否先保存并应用？",
+                        Text = target + "还有未点击“应用”的修改。" + act + "后这些修改会丢失，是否先保存并应用？",
                         TextWrapping = TextWrapping.Wrap,
                         MaxWidth = 520
                     },
@@ -281,15 +283,15 @@ namespace ClassSeating.WinUI.Pages
                     (string message) => { error = message; });
                 if (!ReferenceEquals(_state.Class, group))
                 {
-                    _state.RaiseStatus("班级已切换，规则草稿操作已取消");
+                    _state.RaiseStatus("班级已切换，已取消" + act + "，规则草稿仍保留");
                     return false;
                 }
                 if (result == ContentDialogResult.None)
                 {
                     if (!string.IsNullOrEmpty(error))
-                        _state.RaiseStatus("无法显示规则草稿确认：" + error + "，已取消切换");
+                        _state.RaiseStatus("无法显示规则草稿确认：" + error + "，已取消" + act);
                     else
-                        _state.RaiseStatus("已取消切换，规则草稿仍保留");
+                        _state.RaiseStatus("已取消" + act + "，规则草稿仍保留");
                     return false;
                 }
                 if (result == ContentDialogResult.Secondary)
@@ -302,7 +304,7 @@ namespace ClassSeating.WinUI.Pages
                 if (!ReferenceEquals(_state.Class, group)) return false;
                 if (_editorDirty)
                 {
-                    _state.RaiseStatus("规则草稿尚未保存，已取消切换");
+                    _state.RaiseStatus("规则草稿尚未保存，已取消" + act);
                     return false;
                 }
                 return true;
@@ -341,7 +343,7 @@ namespace ClassSeating.WinUI.Pages
                     "放弃修改并" + action, true);
                 if (!ReferenceEquals(_state.Class, group))
                 {
-                    _state.RaiseStatus("班级已切换，规则草稿操作已取消");
+                    _state.RaiseStatus("班级已切换，已取消" + action + "，规则草稿仍保留");
                     return false;
                 }
                 if (!result.Ok)

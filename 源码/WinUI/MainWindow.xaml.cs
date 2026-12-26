@@ -1095,7 +1095,7 @@ namespace ClassSeating.WinUI
         private async void BtnNew_Click(object sender, RoutedEventArgs e)
         {
             await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "新建班级",
-                async () => { await NewTabAsync(); });
+                async () => { await NewTabAsync("新建班级"); });
         }
 
         private async void BtnOpen_Click(object sender, RoutedEventArgs e)
@@ -1124,7 +1124,7 @@ namespace ClassSeating.WinUI
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus("另一个标签页操作正在进行，请稍候再打开文件");
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("打开文件"));
                 return false;
             }
             try { return await OpenFileCoreAsync(path); }
@@ -1135,7 +1135,7 @@ namespace ClassSeating.WinUI
         {
             if (_state != null && _state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请等待完成后再打开其他班级");
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("打开其他班级"));
                 return false;
             }
             try
@@ -1166,7 +1166,7 @@ namespace ClassSeating.WinUI
                     verifiedLength = -1;
                 }
 
-                if (!await ConfirmRuleDraftBeforeLeaveAsync()) return false;
+                if (!await ConfirmRuleDraftBeforeLeaveAsync("打开班级")) return false;
                 if (!PersistActiveTab()) return false;
                 DocumentTab previous = _activeTab;
                 DocumentTab tab = CreateTab(fullPath, null);
@@ -1229,7 +1229,7 @@ namespace ClassSeating.WinUI
                     };
                     ToolTipService.SetToolTip(item, path);
 
-                    MenuFlyoutItem open = new() { Text = "打开", IsEnabled = exists };
+                    MenuFlyoutItem open = new() { Text = ClassDocumentFeedback.OpenMenuLabel(exists), IsEnabled = exists };
                     open.Click += async (_, _) =>
                     {
                         await Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
@@ -1237,7 +1237,7 @@ namespace ClassSeating.WinUI
                         {
                             if (!File.Exists(path))
                             {
-                                ShowStartupInfo("文件已不存在：" + path);
+                                ShowStartupInfo(ClassDocumentFeedback.MissingFileStatus(path));
                                 return;
                             }
                             await OpenFileAsync(path);
@@ -1246,7 +1246,9 @@ namespace ClassSeating.WinUI
                     item.Items.Add(open);
                     MenuFlyoutItem reveal = new()
                     {
-                        Text = "在文件夹中显示",
+                        Text = ShortcutConsistency.ButtonTooltip("在文件夹中显示",
+                            ClassDocumentFeedback.RevealReason(exists,
+                                Directory.Exists(Path.GetDirectoryName(path)))),
                         IsEnabled = exists
                     };
                     reveal.Click += (_, _) => { RevealInExplorer(path); };
@@ -1270,7 +1272,7 @@ namespace ClassSeating.WinUI
                     if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
                     {
                         _state.Settings.RecentFiles = previous;
-                        ShowStartupInfo("清除最近打开记录失败：" + (error ?? "无法写入配置文件"));
+                        ShowStartupInfo(ClassDocumentFeedback.ConfigWriteFailed("清除最近打开记录", error));
                         return;
                     }
                     _state.RaiseStatus("已清除最近打开记录");
@@ -1290,7 +1292,7 @@ namespace ClassSeating.WinUI
             if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string error))
             {
                 _state.Settings.RecentFiles = previous;
-                ShowStartupInfo("从最近打开移除失败：" + (error ?? "无法写入配置文件"));
+                ShowStartupInfo(ClassDocumentFeedback.ConfigWriteFailed("从最近打开移除", error));
                 return;
             }
             _state.RaiseStatus("已从最近打开中移除：" + Path.GetFileName(path));
@@ -1313,13 +1315,13 @@ namespace ClassSeating.WinUI
             }
             if (_state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请稍候再修改班级信息");
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("修改班级信息"));
                 return;
             }
             // 与名单/座位编辑同一入口守卫：演示模式下不收集输入，避免用户填完一整张表才被拦下。
             if (_state.IsPresentationMode)
             {
-                _state.RaiseStatus("演示模式下不能修改班级信息，请按 Esc 退出演示");
+                _state.RaiseStatus(ClassDocumentFeedback.PresentationBlocked("修改班级信息"));
                 return;
             }
             ClassGroup cls = _state.Class;
@@ -2664,34 +2666,38 @@ namespace ClassSeating.WinUI
             }
         }
 
-        /// <summary>切换标签页/班级前保护规则页尚未点击“应用”的草稿。</summary>
-        private async Task<bool> ConfirmRuleDraftBeforeLeaveAsync()
+        /// <summary>
+        /// 切换标签页/班级前保护规则页尚未点击“应用”的草稿。
+        /// <paramref name="action"/> 说明用户本来要做的事，草稿被拦下时状态栏才不至于回答“已取消切换”
+        /// 而用户点的明明是“关闭标签页”或“复制标签页”。</summary>
+        private async Task<bool> ConfirmRuleDraftBeforeLeaveAsync(string action = null)
         {
             if (_pages.TryGetValue("rules", out FrameworkElement page)
                 && page is RulesPage rules && rules.HasUnsavedDraft)
-                return await rules.ResolveDraftBeforeLeaveAsync(this.Content?.XamlRoot);
+                return await rules.ResolveDraftBeforeLeaveAsync(this.Content?.XamlRoot, action);
             return true;
         }
 
-        private async Task<bool> NewTabAsync()
+        /// <summary>新建标签页（内含新建班级）。被挡下时按入口点名：工具栏与 Ctrl+N 是“新建班级”，标签页“+”与 Ctrl+T 是“新建标签页”。</summary>
+        private async Task<bool> NewTabAsync(string what = "新建标签页")
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus("另一个标签页操作正在进行，请稍候再新建标签页");
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote(what));
                 return false;
             }
-            try { return await NewTabCoreAsync(); }
+            try { return await NewTabCoreAsync(what); }
             finally { lease?.Dispose(); }
         }
 
-        private async Task<bool> NewTabCoreAsync()
+        private async Task<bool> NewTabCoreAsync(string what)
         {
             if (_state != null && _state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请等待完成后再新建标签页");
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(what));
                 return false;
             }
-            if (!await ConfirmRuleDraftBeforeLeaveAsync()) return false;
+            if (!await ConfirmRuleDraftBeforeLeaveAsync(what)) return false;
             if (!PersistActiveTab()) return false;
             // 新标签页会通过 CreateNewClass 清空撤销栈，先把原标签的撤销历史挂回原标签。
             if (_activeTab != null) _activeTab.UndoHistory = _state.CaptureUndoHistory();
@@ -2781,6 +2787,7 @@ namespace ClassSeating.WinUI
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
                 // 另一个标签页流程未结束时拒绝并发切换，并把控件选中项恢复到当前活动文档。
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("切换标签页"));
                 RestoreTabSelection(_activeTab);
                 return false;
             }
@@ -2795,11 +2802,11 @@ namespace ClassSeating.WinUI
             DocumentTab previous = _activeTab;
             if (_state?.IsArranging == true)
             {
-                _state.RaiseStatus("正在自动排座，请先取消或等待完成后再切换标签页");
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("切换标签页"));
                 RestoreTabSelection(previous);
                 return false;
             }
-            if (!await ConfirmRuleDraftBeforeLeaveAsync())
+            if (!await ConfirmRuleDraftBeforeLeaveAsync("切换标签页"))
             {
                 RestoreTabSelection(previous);
                 return false;
@@ -3044,7 +3051,7 @@ namespace ClassSeating.WinUI
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus("另一个标签页操作正在进行，请稍候再关闭标签页");
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("关闭标签页"));
                 return false;
             }
             try { return await CloseTabCoreAsync(tab); }
@@ -3056,16 +3063,17 @@ namespace ClassSeating.WinUI
             if (tab == null || !_tabs.Contains(tab)) return false;
             if (_state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请等待完成后再关闭标签页");
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("关闭标签页"));
                 return false;
             }
             if (_tabs.Count == 1 && _state.Settings.CloseLastTabAction == CloseLastTabAction.None)
             {
-                _state.RaiseStatus("已设置为禁止关闭最后一个标签页（可在设置中修改）");
+                _state.RaiseStatus("已设置为禁止关闭最后一个标签页：该行为没有设置界面，需修改数据目录下的 settings.ini"
+                    + "（CloseLastTabAction=NewTab 关闭后新建，或 CloseWindow 关闭后退出程序）");
                 return false;
             }
 
-            if (ReferenceEquals(tab, _activeTab) && !await ConfirmRuleDraftBeforeLeaveAsync())
+            if (ReferenceEquals(tab, _activeTab) && !await ConfirmRuleDraftBeforeLeaveAsync("关闭标签页"))
                 return false;
             bool dirty = ReferenceEquals(tab, _activeTab) ? _state.IsDirty : tab.IsDirty;
             // 非活动标签也必须先成功激活，保存的才一定是这份文档。
@@ -3309,10 +3317,12 @@ namespace ClassSeating.WinUI
                     glyph = PageGlyph(NormalizePageTag(tab.PageTag));
                 if (!(tab.Item.IconSource is FontIconSource icon) || icon.Glyph != glyph)
                     tab.Item.IconSource = new FontIconSource { Glyph = glyph };
-                ToolTipService.SetToolTip(tab.Item,
-                    (string.IsNullOrEmpty(tab.FilePath) ? "⚠ 尚未保存到班级文件，按 Ctrl+S 保存 · " + tab.DisplayName : tab.FilePath)
-                        + (recoveryReady ? "\n⚠ 有恢复文件，可恢复" : "")
-                        + "\n上次停留：" + PageTitle(NormalizePageTag(tab.PageTag)));
+                bool tabHasFile = !string.IsNullOrEmpty(tab.FilePath);
+                bool tabDirty = ReferenceEquals(tab, _activeTab) && _state != null
+                    ? _state.IsDirty : tab.IsDirty;
+                ToolTipService.SetToolTip(tab.Item, ClassDocumentFeedback.TabTooltip(tabHasFile,
+                    tabHasFile && !File.Exists(tab.FilePath), tab.FilePath, tab.DisplayName,
+                    tabDirty, recoveryReady, PageTitle(NormalizePageTag(tab.PageTag))));
                 AutomationProperties.SetName(tab.Item, "标签页 " + tab.DisplayName);
             }
         }
@@ -3442,21 +3452,27 @@ namespace ClassSeating.WinUI
 
             MenuFlyoutItem copyPath = new()
             {
-                Text = "复制文件路径",
+                Text = ShortcutConsistency.ButtonTooltip("复制文件路径",
+                    ClassDocumentFeedback.CopyPathUnavailableReason(!string.IsNullOrEmpty(tab.FilePath))),
                 IsEnabled = !string.IsNullOrEmpty(tab.FilePath)
             };
             copyPath.Click += (_, _) => { CopyText(tab.FilePath); };
             flyout.Items.Add(copyPath);
             MenuFlyoutItem reveal = new()
             {
-                Text = "在文件夹中显示",
+                Text = ShortcutConsistency.ButtonTooltip("在文件夹中显示",
+                    ClassDocumentFeedback.TabRevealReason(!string.IsNullOrEmpty(tab.FilePath),
+                        !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath),
+                        !string.IsNullOrEmpty(tab.FilePath) && Directory.Exists(Path.GetDirectoryName(tab.FilePath)))),
                 IsEnabled = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath)
             };
             reveal.Click += (_, _) => { RevealInExplorer(tab.FilePath); };
             flyout.Items.Add(reveal);
             MenuFlyoutItem locate = new()
             {
-                Text = "在班级库中定位",
+                Text = ShortcutConsistency.ButtonTooltip("在班级库中定位",
+                    ClassDocumentFeedback.TabLocateReason(!string.IsNullOrEmpty(tab.FilePath),
+                        !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath))),
                 IsEnabled = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath)
             };
             locate.Click += (_, _) =>
@@ -3485,7 +3501,8 @@ namespace ClassSeating.WinUI
             flyout.Items.Add(rename);
             MenuFlyoutItem resetName = new()
             {
-                Text = "恢复默认标签名称",
+                Text = ShortcutConsistency.ButtonTooltip("恢复默认标签名称",
+                    ClassDocumentFeedback.ResetNameUnavailableReason(!string.IsNullOrEmpty(tab.DisplayNameOverride))),
                 IsEnabled = !string.IsNullOrEmpty(tab.DisplayNameOverride)
             };
             resetName.Click += (_, _) =>
@@ -3503,7 +3520,8 @@ namespace ClassSeating.WinUI
             flyout.Items.Add(close);
             MenuFlyoutItem closeOthers = new()
             {
-                Text = "关闭其他标签页",
+                Text = ShortcutConsistency.ButtonTooltip("关闭其他标签页",
+                    ClassDocumentFeedback.CloseOthersUnavailableReason(DocTabs.TabItems.Count)),
                 IsEnabled = DocTabs.TabItems.Count > 1
             };
             closeOthers.Click += async (_, _) =>
@@ -3545,15 +3563,22 @@ namespace ClassSeating.WinUI
                     }
                 });
             };
-            closeRight.IsEnabled = DocTabs.TabItems.IndexOf(tab.Item) >= 0
-                && DocTabs.TabItems.IndexOf(tab.Item) < DocTabs.TabItems.Count - 1;
+            int rightIndex = DocTabs.TabItems.IndexOf(tab.Item);
+            bool hasTabOnRight = rightIndex >= 0 && rightIndex < DocTabs.TabItems.Count - 1;
+            closeRight.Text = ShortcutConsistency.ButtonTooltip("关闭右侧标签页",
+                ClassDocumentFeedback.CloseRightUnavailableReason(hasTabOnRight));
+            closeRight.IsEnabled = hasTabOnRight;
             flyout.Items.Add(closeRight);
             flyout.ShowAt(item, e.GetPosition(item));
         }
 
         private async Task RenameTabAsync(DocumentTab tab)
         {
-            if (!_tabOperationGate.TryEnter(out IDisposable lease)) return;
+            if (!_tabOperationGate.TryEnter(out IDisposable lease))
+            {
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("重命名标签页"));
+                return;
+            }
             try { await RenameTabCoreAsync(tab); }
             finally { lease?.Dispose(); }
         }
@@ -3576,16 +3601,14 @@ namespace ClassSeating.WinUI
             tab.DisplayNameOverride = next;
             UpdateTabHeaders();
             SaveSessionState();
-            _state?.RaiseStatus(next == null
-                ? "已恢复标签页默认名称：" + tab.DisplayName
-                : "已重命名标签页：" + tab.DisplayName);
+            _state?.RaiseStatus(ClassDocumentFeedback.TabRenamedStatus(tab.DisplayName, next == null));
         }
 
         private async Task DuplicateTabAsync(DocumentTab tab)
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus("另一个标签页操作正在进行，请稍候再复制标签页");
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("复制标签页"));
                 return;
             }
             try { await DuplicateTabCoreAsync(tab); }
@@ -3594,15 +3617,20 @@ namespace ClassSeating.WinUI
 
         private async Task DuplicateTabCoreAsync(DocumentTab tab)
         {
-            if (tab == null || _state.IsArranging) return;
-            if (!await ConfirmRuleDraftBeforeLeaveAsync()) return;
+            if (tab == null) return;
+            if (_state.IsArranging)
+            {
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("复制标签页"));
+                return;
+            }
+            if (!await ConfirmRuleDraftBeforeLeaveAsync("复制标签页")) return;
             if (ReferenceEquals(tab, _activeTab) && !PersistActiveTab()) return;
             string source = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath)
                 ? tab.FilePath
                 : (tab.HasRecovery && File.Exists(tab.RecoveryPath) ? tab.RecoveryPath : null);
             if (string.IsNullOrEmpty(source))
             {
-                _state.RaiseStatus("该标签页内容尚未暂存，无法复制");
+                _state.RaiseStatus("该标签页还没有可复制的内容（既没有班级文件，也没有暂存副本），请先按 Ctrl+S 保存");
                 return;
             }
             try
@@ -3665,7 +3693,7 @@ namespace ClassSeating.WinUI
         {
             if (string.IsNullOrEmpty(text)) return;
             if (Helpers.ClipboardHelper.SetText(text))
-                _state.RaiseStatus("已复制到剪贴板");
+                _state.RaiseStatus(ClassDocumentFeedback.CopyPathStatus(text));
             else
                 _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
@@ -4098,7 +4126,7 @@ namespace ClassSeating.WinUI
                     bool canClose = false;
                     try
                     {
-                        canClose = await ConfirmRuleDraftBeforeLeaveAsync();
+                        canClose = await ConfirmRuleDraftBeforeLeaveAsync("退出");
                         if (canClose && HasUnsavedRuleDraft())
                         {
                             _state.RaiseStatus("规则草稿尚未保存，已取消退出");

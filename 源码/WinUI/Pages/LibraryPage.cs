@@ -41,6 +41,10 @@ namespace ClassSeating.WinUI.Pages
         private Button _btnOpen;
         private Button _btnFavorite;
         private Button _btnReveal;
+        // 悬停基础说明与置灰原因分开持有：置灰时在原说明后追加原因，可用时文案不动。
+        private const string OpenTip = "在新标签页打开选中的班级文件";
+        private const string FavoriteTip = "收藏或取消收藏选中的班级文件";
+        private const string RevealTip = "在资源管理器中显示选中的班级文件";
         private ListView _listFiles;
         private StackPanel _filesEmptyState;
         private TextBlock _filesEmptyTitle;
@@ -252,7 +256,7 @@ namespace ClassSeating.WinUI.Pages
                 Style = Application.Current.Resources["AccentButtonStyle"] as Style,
                 IsEnabled = false
             };
-            ToolTipService.SetToolTip(_btnOpen, "在新标签页打开选中的班级文件");
+            ToolTipService.SetToolTip(_btnOpen, OpenTip);
             actions.Children.Add(_btnOpen);
             _btnFavorite = new Button
             {
@@ -260,7 +264,7 @@ namespace ClassSeating.WinUI.Pages
                 Style = StyleOf("QuietButtonStyle"),
                 IsEnabled = false
             };
-            ToolTipService.SetToolTip(_btnFavorite, "收藏或取消收藏选中的班级文件");
+            ToolTipService.SetToolTip(_btnFavorite, FavoriteTip);
             actions.Children.Add(_btnFavorite);
             _btnReveal = new Button
             {
@@ -268,7 +272,7 @@ namespace ClassSeating.WinUI.Pages
                 Style = StyleOf("QuietButtonStyle"),
                 IsEnabled = false
             };
-            ToolTipService.SetToolTip(_btnReveal, "在资源管理器中显示选中的班级文件");
+            ToolTipService.SetToolTip(_btnReveal, RevealTip);
             _btnReveal.Click += BtnReveal_Click;
             actions.Children.Add(_btnReveal);
             body.Children.Add(actions);
@@ -634,7 +638,7 @@ namespace ClassSeating.WinUI.Pages
                 string rowName = string.IsNullOrWhiteSpace(item.Subtitle)
                     ? item.Title : item.Title + "，" + item.Subtitle;
                 AutomationProperties.SetName(row, rowName);
-                AutomationProperties.SetHelpText(row, "双击或按 Enter 打开，右键、Shift+F10 或菜单键打开更多操作");
+                AutomationProperties.SetHelpText(row, ClassDocumentFeedback.LibraryRowHelpText(item.Exists, CanRevealItem(item)));
             }
             return rows;
         }
@@ -657,10 +661,36 @@ namespace ClassSeating.WinUI.Pages
         {
             LibraryItem item = SelectedItem;
             _btnFavorite.Content = item != null && item.Favorite ? "取消收藏" : "收藏";
-            _btnOpen.IsEnabled = item != null;
+            // 置灰口径与悬停原因都按磁盘实况判定，和 BtnOpen_Click / CanRevealItem 同一条件，
+            // 避免「按钮能点但只会说不成功」或「列表快照过期导致的误判」。
+            // 文件已不存在的条目仍可“显示”，但那只是打开所在文件夹，不能说成定位到文件。
+            bool live = item != null && File.Exists(item.Path);
+            _btnOpen.IsEnabled = live;
             _btnFavorite.IsEnabled = item != null;
             _btnReveal.IsEnabled = CanRevealItem(item);
+            ToolTipService.SetToolTip(_btnOpen, ShortcutConsistency.ButtonTooltip(OpenTip,
+                item == null ? ClassDocumentFeedback.NoFileSelected
+                    : (live ? "" : ClassDocumentFeedback.MissingFileNote + "，无法打开")));
+            ToolTipService.SetToolTip(_btnFavorite, ShortcutConsistency.ButtonTooltip(FavoriteTip,
+                item == null ? ClassDocumentFeedback.NoFileSelected : ""));
+            ToolTipService.SetToolTip(_btnReveal, ShortcutConsistency.ButtonTooltip(RevealTip,
+                item == null ? ClassDocumentFeedback.NoFileSelected
+                    : ClassDocumentFeedback.RevealReason(live, ParentDirExists(item.Path))));
             UpdateFolderButtons();
+        }
+
+        /// <summary>文件所在目录是否还在；路径异常时一律按“不在”处理。</summary>
+        private static bool ParentDirExists(string path)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(path);
+                return !string.IsNullOrEmpty(dir) && Directory.Exists(dir);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private void UpdateFolderButtons()
@@ -732,12 +762,12 @@ namespace ClassSeating.WinUI.Pages
             LibraryItem item = SelectedItem;
             if (item == null)
             {
-                _state.RaiseStatus("先选择一个班级文件");
+                _state.RaiseStatus(ClassDocumentFeedback.NoFileSelected);
                 return;
             }
             if (!File.Exists(item.Path))
             {
-                _state.RaiseStatus("文件已不存在：" + item.Path);
+                _state.RaiseStatus(ClassDocumentFeedback.MissingFileStatus(item.Path));
                 return;
             }
             _openPath?.Invoke(item.Path);
@@ -748,21 +778,21 @@ namespace ClassSeating.WinUI.Pages
             LibraryItem item = SelectedItem;
             if (item == null)
             {
-                _state.RaiseStatus("先选择一个班级文件");
+                _state.RaiseStatus(ClassDocumentFeedback.NoFileSelected);
                 return;
             }
             _state.Settings.ToggleFavorite(item.Path);
             if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string saveError))
             {
                 _state.Settings.ToggleFavorite(item.Path);
-                _state.RaiseStatus("收藏状态未保存：" + (saveError ?? "无法写入配置文件"));
+                _state.RaiseStatus(ClassDocumentFeedback.ConfigWriteFailed("收藏", saveError));
                 return;
             }
             item.Favorite = _state.Settings.IsFavorite(item.Path);
             // 列表按“收藏优先”排序，就地重排后再刷新，否则新收藏仍留在原位置、与排序说明不符。
             ClassLibraryService.SortItems(_items);
             ApplyFilter(item.Path);
-            _state.RaiseStatus(item.Favorite ? "已收藏" : "已取消收藏");
+            _state.RaiseStatus(ClassDocumentFeedback.FavoriteStatus(item.Favorite, item.Title));
         }
 
         private void BtnReveal_Click(object sender, RoutedEventArgs e)
@@ -822,7 +852,7 @@ namespace ClassSeating.WinUI.Pages
                 {
                     if (PathIdentity.DirectoryEquals(existing, folder))
                     {
-                        _state.RaiseStatus("该目录已在班级库中");
+                        _state.RaiseStatus(ClassDocumentFeedback.FolderAlreadyAdded(folder));
                         return;
                     }
                 }
@@ -832,7 +862,7 @@ namespace ClassSeating.WinUI.Pages
                 {
                     folders.RemoveAt(folders.Count - 1);
                     _state.Settings.SetLibraryFolders(folders);
-                    _state.RaiseStatus("添加目录失败：无法保存配置（" + (saveError ?? "无法写入配置文件") + "）");
+                    _state.RaiseStatus(ClassDocumentFeedback.ConfigWriteFailed("添加目录", saveError));
                     return;
                 }
                 RefreshFolderList();
@@ -852,7 +882,7 @@ namespace ClassSeating.WinUI.Pages
                 LibraryItem item = SelectedItem;
                 if (item == null)
                 {
-                    _state.RaiseStatus("先在目录列表中选择一项，或选择一个该目录下的班级文件");
+                    _state.RaiseStatus(ClassDocumentFeedback.NoFolderOrFileSelected());
                     return;
                 }
                 try { dir = Path.GetDirectoryName(item.Path); }
@@ -872,7 +902,7 @@ namespace ClassSeating.WinUI.Pages
             if (!AppSettings.SaveWithError(_state.Settings, AppSettings.GetDefaultConfigPath(), out string saveError))
             {
                 _state.Settings.SetLibraryFolders(previousFolders);
-                _state.RaiseStatus("移除目录失败：无法保存配置（" + (saveError ?? "无法写入配置文件") + "）");
+                _state.RaiseStatus(ClassDocumentFeedback.ConfigWriteFailed("移除目录", saveError));
                 return;
             }
             RefreshFolderList();
@@ -885,7 +915,7 @@ namespace ClassSeating.WinUI.Pages
             string dir = _listFolders.SelectedItem as string;
             if (string.IsNullOrEmpty(dir))
             {
-                _state.RaiseStatus("先在目录列表中选择一项");
+                _state.RaiseStatus(ClassDocumentFeedback.NoFolderSelected);
                 return;
             }
             try
@@ -953,7 +983,7 @@ namespace ClassSeating.WinUI.Pages
             MenuFlyoutItem open = new()
             {
                 // 失效收藏/最近打开也会出现在列表里，菜单项要说明为什么不能打开（与“最近打开”菜单同口径）。
-                Text = exists ? "在新标签页打开" : "在新标签页打开（文件已不存在）",
+                Text = ClassDocumentFeedback.OpenMenuLabel(exists),
                 IsEnabled = exists
             };
             open.Click += (_, _) => { OpenSelected(); };
@@ -963,10 +993,16 @@ namespace ClassSeating.WinUI.Pages
             {
                 Text = item.Favorite ? "取消收藏" : "收藏"
             };
+            ToolTipService.SetToolTip(favorite, ClassDocumentFeedback.FavoriteTipWithState(item.Favorite));
             favorite.Click += (_, _) => { BtnFavorite_Click(null, null); };
             flyout.Items.Add(favorite);
 
-            MenuFlyoutItem reveal = new() { Text = "在文件夹中显示", IsEnabled = CanRevealItem(item) };
+            MenuFlyoutItem reveal = new()
+            {
+                Text = ShortcutConsistency.ButtonTooltip("在文件夹中显示",
+                    ClassDocumentFeedback.RevealReason(exists, ParentDirExists(item.Path))),
+                IsEnabled = CanRevealItem(item)
+            };
             reveal.Click += (_, _) => { RevealItem(item); };
             flyout.Items.Add(reveal);
 
@@ -975,7 +1011,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 if (ClipboardHelper.SetText(item.Path))
                 {
-                    _state.RaiseStatus("已复制路径：" + item.Path);
+                    _state.RaiseStatus(ClassDocumentFeedback.CopyPathStatus(item.Path));
                 }
                 else
                 {
