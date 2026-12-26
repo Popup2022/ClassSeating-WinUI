@@ -37,20 +37,51 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>
+        /// 只读拦截原因的根（第 60 轮）：无班级 / 演示模式 / 排座中 / 正在预览快照按同一顺序判定，
+        /// 可以执行时返回空串。判定顺序与措辞沿用 <see cref="ShortcutConsistency.ReadOnlyNote"/>，
+        /// 后者已改为转调本函数，因此按钮置灰、悬停与页面状态栏不可能再各说一套。
+        /// <paramref name="forStatus"/> 为真时，排座中一档额外写明「可按 Esc 取消排座」：
+        /// 状态栏要说清下一步怎么做，悬停则由 <see cref="ShortcutConsistency.ButtonTooltip"/>
+        /// 统一加一层括号，沿用不带解除说明的短句式。
+        /// </summary>
+        public static string ReadOnlyReason(bool hasClass, bool isArranging, bool isPresentationMode,
+            bool blockedByPreview, string action, bool forStatus = false)
+        {
+            string act = string.IsNullOrEmpty(action) ? "操作" : action;
+            if (!hasClass) return WorkflowText.NoClassStatus;
+            if (isPresentationMode) return "演示模式下不能" + act + "，请按 Esc 退出演示";
+            if (isArranging)
+            {
+                return "正在自动排座，请稍候再" + act
+                    + (forStatus ? "（可按 Esc 取消排座）" : "");
+            }
+            if (blockedByPreview) return ShortcutConsistency.SnapshotPreviewNote;
+            return "";
+        }
+
+        /// <summary>
+        /// 状态栏拦截语的统一入口（页内编辑动作与工具栏/标签页同一句式）：点名当次动作，
+        /// 并说明怎么解除。<paramref name="action"/> 缺失时仍说得出话。
+        /// </summary>
+        public static string StatusReason(bool hasClass, bool isArranging, bool isPresentationMode,
+            string action)
+        {
+            return ReadOnlyReason(hasClass, isArranging, isPresentationMode, false, action, true);
+        }
+
+        /// <summary>
         /// 排座中拦截：沿用只读原因的公共句式，再补一句“怎么解除”，
         /// 避免同一个拦截在快捷键上说“可按 Esc 取消排座”、在标签页上只说“请等待完成”。
         /// </summary>
         public static string ArrangingBlocked(string action)
         {
-            string act = string.IsNullOrEmpty(action) ? "操作" : action;
-            return ShortcutConsistency.ReadOnlyNote(true, true, false, false, act)
-                + "（可按 Esc 取消排座）";
+            return ReadOnlyReason(true, true, false, false, action, true);
         }
 
         /// <summary>演示模式拦截：与快捷键、按钮悬停同一句式。</summary>
         public static string PresentationBlocked(string subject)
         {
-            return ShortcutConsistency.ReadOnlyNote(true, false, true, false, subject);
+            return ReadOnlyReason(true, false, true, false, subject, true);
         }
 
         /// <summary>
@@ -193,10 +224,20 @@ namespace ClassSeating.WinUI.Helpers
                 + (canReveal ? "可在右键菜单里取消收藏，或在所在文件夹中查看" : "可在右键菜单里取消收藏");
         }
 
-        /// <summary>复制路径成功的状态（与班级库同一句式和同一信息量）。</summary>
+        /// <summary>
+        /// 复制成功反馈的根（第 60 轮）：一律「已复制&lt;复制了什么&gt;：&lt;对象或数量&gt;」，
+        /// 与复制路径同一句式。过去名单页只说“已复制学生姓名”、快照页说“已复制到剪贴板”、
+        /// 统计页说“已复制统计结果到剪贴板”，既不统一也说不清复制了多少内容。
+        /// </summary>
+        public static string CopyStatus(string what, string detail)
+        {
+            return "已复制" + (what ?? "") + "：" + (detail ?? "");
+        }
+
+        /// <summary>复制路径成功的状态（与内容复制同一句式：说清复制的是哪条路径）。</summary>
         public static string CopyPathStatus(string path)
         {
-            return "已复制路径：" + (path ?? "");
+            return CopyStatus("路径", path);
         }
     }
 }

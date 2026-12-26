@@ -218,12 +218,12 @@ namespace ClassSeating.WinUI.Pages
             }
             if (_state.IsPresentationMode)
             {
-                _state.RaiseStatus("演示模式下不能修改快照，请按 Esc 退出演示");
+                _state.RaiseStatus(ClassDocumentFeedback.PresentationBlocked("修改快照"));
                 return false;
             }
             if (_state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请稍候再修改快照");
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("修改快照"));
                 return false;
             }
             return true;
@@ -769,8 +769,8 @@ namespace ClassSeating.WinUI.Pages
                 TxtClassName.Text = _state.Class.Name ?? "";
                 _suppressNameChange = false;
                 _state.RaiseStatus(_state.IsPresentationMode
-                    ? "演示模式下不能修改班级名称，请按 Esc 退出演示"
-                    : "正在自动排座，请稍候再修改班级名称");
+                    ? ClassDocumentFeedback.PresentationBlocked("修改班级名称")
+                    : ClassDocumentFeedback.ArrangingBlocked("修改班级名称"));
                 return;
             }
             _state.RenameClass(text);
@@ -1047,7 +1047,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (_state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请稍候再修改座位");
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("打开座位菜单"));
                 return;
             }
             MenuFlyout flyout = new();
@@ -1868,13 +1868,13 @@ namespace ClassSeating.WinUI.Pages
                     snap.HardSatisfied, snap.HardTotal, snap.SoftSatisfied, snap.SoftTotal, snap.TotalScore));
             if (!string.IsNullOrEmpty(snap.Description))
                 sb.AppendLine("说明：" + snap.Description);
-            CopyToClipboard(sb.ToString().TrimEnd());
+            CopyToClipboard(sb.ToString().TrimEnd(), SnapshotLifecycleFeedback.DisplayName(snap));
         }
 
-        private void CopyToClipboard(string text)
+        private void CopyToClipboard(string text, string snapshotName)
         {
             if (ClipboardHelper.SetText(text))
-                _state.RaiseStatus("已复制到剪贴板");
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus("快照信息", snapshotName));
             else
                 _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }

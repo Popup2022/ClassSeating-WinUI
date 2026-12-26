@@ -379,7 +379,8 @@ namespace ClassSeating.WinUI.Pages
         /// </summary>
         private bool BlockedByReadOnly()
         {
-            string reason = RuleShelfFeedback.GuardReason(_state.Class != null,
+            // 点击拦截与按钮置灰同一处根，排座中一档额外写明可按 Esc 取消（悬停仍用短句式的 GuardReason）。
+            string reason = RuleShelfFeedback.StatusReason(_state.Class != null,
                 _state.IsPresentationMode, _state.IsArranging);
             if (reason.Length == 0) return false;
             _state.RaiseStatus(reason);
@@ -4167,9 +4168,11 @@ namespace ClassSeating.WinUI.Pages
                 SelectRuleInList(copy);
                 LoadRuleToEditor(copy);
                 QueueFocusRuleList();
+                // 列表内的深拷贝不是复制到剪贴板，点名“副本”与新名字，避免与跨班“复制规则”混成一件事。
                 _state.RaiseStatus(clones.Count > 1
-                    ? "已复制规则组（含 " + (clones.Count - 1) + " 条子规则）"
-                    : "已复制规则");
+                    ? ClassDocumentFeedback.CopyStatus("规则组副本", copy.Name
+                        + "（含 " + (clones.Count - 1) + " 条子规则）")
+                    : ClassDocumentFeedback.CopyStatus("规则副本", copy.Name));
             });
         }
 
@@ -4230,7 +4233,8 @@ namespace ClassSeating.WinUI.Pages
             CollectSubtree(rule, collect);
             string json = CrossClassClipboard.BuildJson(collect, null);
             if (ClipboardHelper.SetText(json))
-                _state.RaiseStatus("已复制 " + collect.Count + " 条规则，可在其他班级的规则页“粘贴规则”");
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus("跨班粘贴用规则",
+                    collect.Count + " 条，可在其他班级的规则页“粘贴规则”"));
             else
                 _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }

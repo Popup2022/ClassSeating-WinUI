@@ -14,7 +14,6 @@ namespace ClassSeating.WinUI.Helpers
         public const string SeatingPreviewHint = "正在预览快照：座位图仅供查看，点击“恢复此快照”后才会应用到当前座位。";
         public const string SeatingArrangingHint = "正在自动排座：座位图暂时只读，请稍候完成后再交换或修改座位。";
         public const string SeatingPresentationHint = "演示模式只读：按 Esc 退出演示后再修改座位。";
-        public const string SeatStatusArranging = "正在自动排座，请稍候再修改座位";
         public const string SeatStatusPreview = "正在预览快照，请先退出预览再修改座位";
         public const string SeatDropOutsideStatus = "拖拽未落在座位上，座位未改动";
         public const string SeatDropInactiveStatus = "目标座位已停用，不能交换";
@@ -25,8 +24,14 @@ namespace ClassSeating.WinUI.Helpers
         public const string SeatDropSelfStatus = "拖回了原来的座位，座位未改动";
         public const string SnapshotHint = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键更多，Ctrl+Z 撤销。";
         public const string SnapshotItemHelp = "单击预览，双击或按 Enter 恢复；F2 重命名，Delete 删除，右键、Shift+F10 或菜单键打开更多操作";
-        public const string SnapshotItemHelpArranging = "正在自动排座，请稍候再操作快照";
-        public const string SnapshotItemHelpPresentation = "演示模式下快照只读，按 Esc 退出演示后可操作";
+        /// <summary>
+        /// 快照列表项在只读态的读屏说明（第 60 轮）：两种原因都改成从拦截语单源取句，
+        /// 与状态栏拦截、按钮悬停同一句式，也都会说明怎么解除只读态。
+        /// </summary>
+        public static string SnapshotItemHelpArranging => ClassDocumentFeedback.ArrangingBlocked("操作快照");
+
+        public static string SnapshotItemHelpPresentation
+            => ClassDocumentFeedback.PresentationBlocked("操作快照");
         public const string StudentItemHelp = "双击或按 Enter/F2 编辑，右键、Shift+F10 或菜单键打开更多操作";
         public const string RuleItemHelp = "双击、Enter 或 F2 编辑，右键、Shift+F10 或菜单键打开启用、复制、移动、删除等操作";
         public const string FolderItemHelp = "双击或按 Enter 展开或收起，右键、Shift+F10 或菜单键打开规则架操作";

@@ -28,6 +28,16 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>
+        /// 状态栏拦截语（第 60 轮）：与 <see cref="GuardReason"/> 同判定同顺序，仅排座中一档补上
+        /// 「可按 Esc 取消排座」，与页面其余入口（工具栏、标签页、座位图）的拦截语同一句式。
+        /// </summary>
+        public static string StatusReason(bool hasClass, bool isPresentationMode, bool isArranging)
+        {
+            return ClassDocumentFeedback.StatusReason(hasClass, isArranging, isPresentationMode,
+                EditSubject);
+        }
+
+        /// <summary>
         /// 把入口原本的悬浮说明与只读拦截原因合成一条；可编辑时原文一字不改。
         /// 括号由 <see cref="ShortcutConsistency.ButtonTooltip"/> 统一加，这里不再套第二层。
         /// </summary>

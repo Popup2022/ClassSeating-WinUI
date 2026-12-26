@@ -33,6 +33,17 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>
+        /// 状态栏拦截语（第 60 轮）：判定顺序与 <see cref="GuardReason"/> 完全一致，只在排座中一档
+        /// 额外说明「可按 Esc 取消排座」，让名单页点下去被拦时与工具栏、标签页说同一句话。
+        /// 悬停与置灰仍用 <see cref="GuardReason"/>，避免拼接器再套一层括号。
+        /// </summary>
+        public static string StatusReason(bool hasClass, bool isPresentationMode, bool isArranging)
+        {
+            return ClassDocumentFeedback.StatusReason(hasClass, isArranging, isPresentationMode,
+                EditSubject);
+        }
+
+        /// <summary>
         /// 把按钮原本的悬浮提示与置灰原因合成一条，可编辑时保持原文不变。
         /// 括号由 <see cref="ShortcutConsistency.ButtonTooltip"/> 统一加，这里不能再包一层。
         /// </summary>

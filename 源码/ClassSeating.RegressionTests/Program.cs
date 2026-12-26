@@ -484,7 +484,10 @@ internal static class Program
             Test("配置写入失败统一说明回滚结果", ConfigWriteFailuresTellOneStory),
             Test("标签页悬停只承诺真会发生的恢复", TabTooltipPromisesOnlyWhatSwitchingDoes),
             Test("标签页右键置灰项给出各自原因", TabMenuDisabledItemsCarryTheirReason),
-            Test("班级库悬停与结果状态同源", LibraryEntriesAndResultsShareOneWording)
+            Test("班级库悬停与结果状态同源", LibraryEntriesAndResultsShareOneWording),
+            Test("页内编辑拦截语与置灰同一根且点名解除方式", InPageGuardsShareTheReadOnlyRoot),
+            Test("快照读屏说明与拦截语同一根", SnapshotReadAloudGuardsUseTheOneRoot),
+            Test("复制反馈点名复制对象与范围", CopyStatusesNameTheCopiedContent)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -23696,6 +23699,126 @@ internal static class Program
             "重复添加目录要点名是哪个目录");
         Assert(ClassDocumentFeedback.CopyPathStatus(@"D:\a.seat") == "已复制路径：D:\\a.seat",
             "复制路径的成功反馈与班级库同句式同信息量");
+    }
+
+    /// <summary>
+    /// 第 60 轮：座位页、教室布局页、名单页、规则页、快照区与撤销/重做的排座中/演示模式拦截语
+    /// 全部来自同一处判定根。状态栏说法=悬停短句式再加一层“怎么解除”，悬停本身不得被套两层括号。
+    /// </summary>
+    private static void InPageGuardsShareTheReadOnlyRoot()
+    {
+        string seat = ClassDocumentFeedback.StatusReason(true, true, false, "修改座位");
+        Assert(seat == "正在自动排座，请稍候再修改座位（可按 Esc 取消排座）",
+            "页内排座中拦截要点名本次动作并写出解除方式：" + seat);
+        Assert(seat == ClassDocumentFeedback.ArrangingBlocked("修改座位"),
+            "工具栏/标签页与页内编辑共用同一构造，只差动作名：" + seat);
+        Assert(seat == ShortcutConsistency.ReadOnlyNote(true, true, false, false, "修改座位")
+                + "（可按 Esc 取消排座）",
+            "状态栏仍是按钮置灰那句短句式加一层解除说明：" + seat);
+        Assert(!seat.Contains("（（") && !seat.Contains("再再"),
+            "拼接不得出现叠括号或叠字：" + seat);
+        string toggle = ClassDocumentFeedback.ArrangingBlocked("启用第 3 排座位");
+        Assert(toggle.Contains("启用第 3 排座位") && toggle.EndsWith("（可按 Esc 取消排座）"),
+            "整排整列动作要点名到排/列，而不是笼统说修改布局：" + toggle);
+        string demo = ClassDocumentFeedback.StatusReason(true, false, true, "启用座位");
+        Assert(demo == "演示模式下不能启用座位，请按 Esc 退出演示",
+            "演示模式拦截点名动作并写出退出方式：" + demo);
+        Assert(!demo.Contains("自动排座"), "演示模式的原因不能写成排座中：" + demo);
+        Assert(ClassDocumentFeedback.StatusReason(false, true, true, "修改座位")
+                == WorkflowText.NoClassStatus,
+            "无班级仍沿用全局状态栏说法，且优先级最高");
+        Assert(ClassDocumentFeedback.ReadOnlyReason(true, true, false, true, "改快照", false)
+                == "正在自动排座，请稍候再改快照",
+            "判定顺序沿用只读策略：排座中先于正在预览快照");
+        Assert(ClassDocumentFeedback.ReadOnlyReason(true, false, false, true, "改快照", false)
+                == ShortcutConsistency.SnapshotPreviewNote,
+            "只有预览一项命中时才说预览");
+
+        Assert(RosterEditFeedback.StatusReason(true, false, true)
+                == RosterEditFeedback.GuardReason(true, false, true) + "（可按 Esc 取消排座）",
+            "名单页点击拦截与按钮置灰同一根，只多一句解除方式");
+        Assert(RosterEditFeedback.StatusReason(true, true, false)
+                == RosterEditFeedback.GuardReason(true, true, false),
+            "演示模式本就写了退出方式，不再叠加第二句");
+        Assert(RosterEditFeedback.StatusReason(false, false, false)
+                == WorkflowText.NoClassStatus, "名单页无班级沿用全局说法");
+        Assert(RuleShelfFeedback.StatusReason(true, false, true)
+                == RuleShelfFeedback.GuardReason(true, false, true) + "（可按 Esc 取消排座）",
+            "规则页点击拦截与置灰提示同一根");
+        Assert(RuleShelfFeedback.StatusReason(true, true, false)
+                == RuleShelfFeedback.GuardReason(true, true, false),
+            "规则页演示模式说明保持一句");
+        Assert(ShortcutConsistency.HistoryBlockedNote(false, true, true, false, false, true)
+                == ClassDocumentFeedback.ArrangingBlocked("撤销"),
+            "撤销的快捷键说明与状态栏拦截同一句");
+        Assert(ShortcutConsistency.HistoryBlockedNote(true, true, true, false, false, true)
+                == ClassDocumentFeedback.ArrangingBlocked("重做"),
+            "重做的快捷键说明与状态栏拦截同一句");
+        Assert(ShortcutConsistency.HistoryBlockedNote(false, true, false, false, true, true)
+                == ClassDocumentFeedback.PresentationBlocked("撤销"),
+            "演示模式下撤销的说明与拦截同一句");
+
+        bool[] bits = [false, true];
+        foreach (bool hasClass in bits)
+        {
+            foreach (bool arranging in bits)
+            {
+                foreach (bool presentation in bits)
+                {
+                    string status = ClassDocumentFeedback.StatusReason(hasClass, arranging,
+                        presentation, "修改座位");
+                    Assert(status.Length == 0
+                            == InteractionPolicy.CanEditDocument(hasClass, arranging, presentation),
+                        "状态栏拦截语与只读策略必须同真同假：" + hasClass + "/" + arranging + "/" + presentation);
+                    Assert(!status.Contains("（（"), "任何分支都不得出现两层括号：" + status);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 第 60 轮：快照列表读屏说明与状态栏拦截同出一根，两种只读态都要说清怎么解除。
+    /// </summary>
+    private static void SnapshotReadAloudGuardsUseTheOneRoot()
+    {
+        string arranging = WorkflowText.SnapshotItemHelpText(false);
+        Assert(arranging == ClassDocumentFeedback.ArrangingBlocked("操作快照"),
+            "排座中的读屏说明沿用拦截语单源：" + arranging);
+        Assert(arranging.Contains("Esc") && !arranging.Contains("演示"),
+            "排座中的说明也要给出解除方式且不混淆原因：" + arranging);
+        string demo = WorkflowText.SnapshotItemHelpText(false, true);
+        Assert(demo == ClassDocumentFeedback.PresentationBlocked("操作快照"),
+            "演示模式的读屏说明同样出自单源：" + demo);
+        Assert(demo.Contains("Esc") && !demo.Contains("排座"),
+            "演示模式不能指向并不存在的排座过程：" + demo);
+        Assert(WorkflowText.SnapshotItemHelpText(true) == WorkflowText.SnapshotItemHelp,
+            "可编辑时的说明不受影响");
+    }
+
+    /// <summary>
+    /// 第 60 轮：复制类反馈统一为“已复制&lt;复制了什么&gt;：&lt;对象或数量&gt;”，
+    /// 内容复制点名内容与范围、路径复制点名路径，不再出现“已复制到剪贴板”这类没说复制了什么的说法。
+    /// </summary>
+    private static void CopyStatusesNameTheCopiedContent()
+    {
+        Assert(ClassDocumentFeedback.CopyStatus("快照信息", "手动快照 3") == "已复制快照信息：手动快照 3",
+            "内容复制要写明复制了哪一份");
+        Assert(ClassDocumentFeedback.CopyStatus("学生姓名", "35 人") == "已复制学生姓名：35 人",
+            "名单复制要点名内容与人数量级");
+        Assert(ClassDocumentFeedback.CopyPathStatus(@"D:\a.seat") == @"已复制路径：D:\a.seat",
+            "路径复制的既有说法不变");
+        Assert(ClassDocumentFeedback.CopyPathStatus(@"D:\a.seat")
+                == ClassDocumentFeedback.CopyStatus("路径", @"D:\a.seat"),
+            "路径与内容共用同一条句式根");
+        Assert(!ClassDocumentFeedback.CopyPathStatus(@"D:\a.seat").Contains("剪贴板")
+                && !ClassDocumentFeedback.CopyStatus("排座报告", "三年二班").Contains("剪贴板"),
+            "成功反馈不再复述“到剪贴板”这件事，把位置留给对象名");
+        Assert(ClassDocumentFeedback.CopyStatus("规则组副本", "同桌组（含 2 条子规则）")
+            .Contains("副本"), "列表内的深拷贝用“副本”与剪贴板复制区分");
+        Assert(ClassDocumentFeedback.CopyStatus(null, null) == "已复制：",
+            "缺对象时也只退化掉宾语，不编造内容");
+        Assert(WorkflowText.CopyFailedStatus == "复制失败：无法访问剪贴板",
+            "失败句式仍是同一处常量");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

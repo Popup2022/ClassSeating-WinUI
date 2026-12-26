@@ -897,8 +897,8 @@ namespace ClassSeating.WinUI.Pages
 
         private bool EnsureCanModifyStudents()
         {
-            // 拦截原因与按钮置灰提示同源（RosterEditFeedback.GuardReason），避免“灰着但不知道为什么”。
-            string reason = RosterEditFeedback.GuardReason(_state.Class != null,
+            // 拦截原因与按钮置灰提示同源（RosterEditFeedback），排座中一档额外说明可按 Esc 取消。
+            string reason = RosterEditFeedback.StatusReason(_state.Class != null,
                 _state.IsPresentationMode, _state.IsArranging);
             if (reason.Length == 0) return true;
             _state.RaiseStatus(reason);
@@ -2219,7 +2219,7 @@ namespace ClassSeating.WinUI.Pages
                 if (i > 0) sb.AppendLine();
                 sb.Append(ClipboardText.SingleLine(selected[i].Name));
             }
-            CopyToClipboard(sb.ToString(), "学生姓名");
+            CopyToClipboard(sb.ToString(), "学生姓名", selected.Count + " 人");
         }
 
         private void CopySelectedDetails()
@@ -2264,13 +2264,14 @@ namespace ClassSeating.WinUI.Pages
                 }
                 sb.AppendLine();
             }
-            CopyToClipboard(sb.ToString(), "学生详细信息");
+            CopyToClipboard(sb.ToString(), "学生详细信息", selected.Count + " 人（制表符分隔，含座位列）");
         }
 
-        private void CopyToClipboard(string text, string what)
+        private void CopyToClipboard(string text, string what, string detail)
         {
+            // 与班级库“已复制路径：X”同一句式：点名复制了什么内容、覆盖多少人。
             if (ClipboardHelper.SetText(text))
-                _state.RaiseStatus("已复制" + what);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus(what, detail));
             else
                 _state.RaiseStatus(WorkflowText.CopyFailedStatus);
         }
@@ -2284,7 +2285,8 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             string json = CrossClassClipboard.BuildJson(null, selected);
-            CopyToClipboard(json, " " + selected.Count + " 名学生（可在其他班级“粘贴导入学生”）");
+            CopyToClipboard(json, "转班用学生名单",
+                selected.Count + " 人（可在其他班级“粘贴导入学生”）");
         }
 
         private async Task PasteStudentsAsync()

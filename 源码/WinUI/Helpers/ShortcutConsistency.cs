@@ -93,11 +93,10 @@ namespace ClassSeating.WinUI.Helpers
         public static string ReadOnlyNote(bool hasClass, bool isArranging, bool isPresentationMode,
             bool blockedByPreview, string subject)
         {
-            if (!hasClass) return WorkflowText.NoClassStatus;
-            if (isPresentationMode) return "演示模式下不能" + subject + "，请按 Esc 退出演示";
-            if (isArranging) return "正在自动排座，请稍候再" + subject;
-            if (blockedByPreview) return SnapshotPreviewNote;
-            return "";
+            // 第 60 轮：判定与措辞移到 ClassDocumentFeedback.ReadOnlyReason 这一处根上，
+            // 页面状态栏拦截语只是它的 forStatus 分支，悬停与置灰仍取这里的短句式。
+            return ClassDocumentFeedback.ReadOnlyReason(hasClass, isArranging, isPresentationMode,
+                blockedByPreview, subject, false);
         }
 
         /// <summary>

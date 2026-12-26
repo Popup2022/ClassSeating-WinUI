@@ -402,7 +402,9 @@ namespace ClassSeating.WinUI.Pages
         {
             if (_state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请稍候再修改布局");
+                // 动作名按本次点击真会做的事点名（与下方分流的同一对开关判定）。
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(
+                    TglEditDeskmate.IsOn && TglDeskmates.IsOn ? "调整同桌关系" : "启用或停用座位"));
                 return;
             }
             await DialogHelper.RunGuardedAsync(this.XamlRoot, "座位操作", async () =>
@@ -514,7 +516,7 @@ namespace ClassSeating.WinUI.Pages
             Seat tagged = button.Tag as Seat;
             if (_state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请稍候再修改布局");
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("打开座位菜单"));
                 return;
             }
             ClassGroup group = _state.Class;
@@ -661,7 +663,9 @@ namespace ClassSeating.WinUI.Pages
             }
             if (_state.IsArranging)
             {
-                _state.RaiseStatus("正在自动排座，请稍候再修改布局");
+                // label 形如“第 3 排”，与 active 合成用户此刻点的菜单项名称。
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(
+                    (active ? "启用" : "停用") + label + "座位"));
                 return;
             }
             // 捕获目标坐标而不是座位对象：等待确认框期间若发生撤销/重做，
