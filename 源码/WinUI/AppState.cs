@@ -144,10 +144,11 @@ namespace ClassSeating.WinUI
 
         /// <summary>
         /// 演示模式下的写操作守卫：句式取自拦截语单源 <see cref="ClassDocumentFeedback.PresentationBlocked"/>，
-        /// 主语必须由调用方给出本次动作名（与 PushUndo 记进撤销栈的名字同一份），
-        /// 否则只能落到默认的“修改座位”，改班级名称也会被提示成不能动座位。
+        /// 主语必须是 <see cref="ClassActions"/> 动作表里的一个成员（与 PushUndo 记进撤销栈的名字同一份）。
+        /// 第 61 轮起取消“修改座位”默认值：漏写主语的入口直接编译失败，
+        /// 不会再静默地把改班级名称提示成不能动座位。
         /// </summary>
-        private bool RejectInPresentation(string subject = "修改座位")
+        private bool RejectInPresentation(ClassAction subject)
         {
             if (!IsPresentationMode) return false;
             RaiseStatus(ClassDocumentFeedback.PresentationBlocked(subject));
@@ -533,7 +534,7 @@ namespace ClassSeating.WinUI
         {
             if (IsArranging)
             {
-                RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("切换班级"));
+                RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.SwitchClass));
                 return false;
             }
             // 切换前把尚未落盘的改动备份一份，避免自动保存文件被新班级覆盖。
@@ -725,10 +726,10 @@ namespace ClassSeating.WinUI
         public bool RenameClass(string name)
         {
             if (Class == null) return false;
-            if (RejectInPresentation("修改班级名称")) return false;
+            if (RejectInPresentation(ClassAction.RenameClass)) return false;
             if (IsArranging)
             {
-                RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("修改班级名称"));
+                RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.RenameClass));
                 return false;
             }
             name ??= "";
@@ -796,7 +797,7 @@ namespace ClassSeating.WinUI
             if (action == InlineRenameFinishAction.Commit)
             {
                 if (before == null) return false;
-                PushUndoState(before, "修改班级名称");
+                PushUndoState(before, ClassActions.Name(ClassAction.RenameClass));
                 return true;
             }
             if (action == InlineRenameFinishAction.Drop && !originalDirty
@@ -1122,21 +1123,23 @@ namespace ClassSeating.WinUI
 
         /// <summary>
         /// 记录一次可撤销的改动（规则页、学生页等外部修改前调用）。
+        /// 第 61 轮起参数是 <see cref="ClassAction"/> 成员：撤销栈里的名字、被拦时的主语、
+        /// 工具栏“撤销：X”悬停用的是同一处取值，新增操作只能往动作表里加成员。
         /// </summary>
-        public bool PushUndo(string actionName)
+        public bool PushUndo(ClassAction actionName)
         {
             if (Class == null) return false;
             // 拦截语点名本次动作：撤销成功后状态栏写“已撤销：X”，被拦下时说的也是同一个 X。
-            string act = string.IsNullOrEmpty(actionName) ? "修改文档" : actionName;
-            if (RejectInPresentation(act)) return false;
+            string act = ClassActions.Name(actionName);
+            if (RejectInPresentation(actionName)) return false;
             if (IsArranging)
             {
-                RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(act));
+                RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(actionName));
                 return false;
             }
             // 若内联改名尚未结束，先作为更早的一步提交，再压入当前操作的撤销点，保证撤销顺序正确。
             CommitInlineRenameEdit();
-            PushUndoState(CaptureState(), actionName);
+            PushUndoState(CaptureState(), act);
             return true;
         }
 
@@ -1185,8 +1188,8 @@ namespace ClassSeating.WinUI
 
         public void Undo()
         {
-            if (RejectInPresentation("撤销")) return;
-            if (IsArranging) { RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("撤销")); return; }
+            if (RejectInPresentation(ClassAction.Undo)) return;
+            if (IsArranging) { RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.Undo)); return; }
             CommitInlineRenameEdit();
             if (_undo.Count == 0) return;
             UiState current = CaptureState();
@@ -1201,8 +1204,8 @@ namespace ClassSeating.WinUI
 
         public void Redo()
         {
-            if (RejectInPresentation("重做")) return;
-            if (IsArranging) { RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("重做")); return; }
+            if (RejectInPresentation(ClassAction.Redo)) return;
+            if (IsArranging) { RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.Redo)); return; }
             // 未提交的新输入会清空重做栈，因此先提交再判断是否还有可重做步骤。
             CommitInlineRenameEdit();
             if (_redo.Count == 0) return;
@@ -1289,9 +1292,9 @@ namespace ClassSeating.WinUI
             a = LiveReferenceResolver.ResolveSeat(current, a);
             b = LiveReferenceResolver.ResolveSeat(current, b);
             if (a == null || b == null || ReferenceEquals(a, b)) return;
-            if (RejectInPresentation("交换座位")) return;
+            if (RejectInPresentation(ClassAction.SwapSeat)) return;
             if (UndoChangeGuard.SwapSeatsUnchanged(a, b)) return;
-            if (!PushUndo("交换座位")) return;
+            if (!PushUndo(ClassAction.SwapSeat)) return;
             (b.Student, a.Student) = (a.Student, b.Student);
             Class.CurrentSnapshotIndex = -1;
             // 座位表已变化，旧排座结果的违规标注/统计不再对应当前状态。
@@ -1315,7 +1318,7 @@ namespace ClassSeating.WinUI
         public bool AssignStudent(Seat seat, Student student)
         {
             if (Class == null || Class.Classroom == null) return false;
-            if (RejectInPresentation("安排学生")) return false;
+            if (RejectInPresentation(ClassAction.AssignStudent)) return false;
             Seat liveSeat = ResolveLiveSeat(seat);
             if (liveSeat == null)
             {
@@ -1333,7 +1336,7 @@ namespace ClassSeating.WinUI
                 }
             }
             if (UndoChangeGuard.AssignStudentUnchanged(Class.Classroom, liveSeat, liveStudent)) return false;
-            if (!PushUndo("安排学生")) return false;
+            if (!PushUndo(ClassAction.AssignStudent)) return false;
             // 先把该学生从其它座位移走
             if (liveStudent != null)
             {
@@ -1354,7 +1357,7 @@ namespace ClassSeating.WinUI
         public bool ClearSeat(Seat seat)
         {
             if (Class == null || Class.Classroom == null) return false;
-            if (RejectInPresentation("清空座位")) return false;
+            if (RejectInPresentation(ClassAction.ClearSeat)) return false;
             Seat liveSeat = ResolveLiveSeat(seat);
             if (liveSeat == null)
             {
@@ -1362,7 +1365,7 @@ namespace ClassSeating.WinUI
                 return false;
             }
             if (liveSeat.Student == null) return false;
-            if (!PushUndo("清空座位")) return false;
+            if (!PushUndo(ClassAction.ClearSeat)) return false;
             liveSeat.Student = null;
             Class.CurrentSnapshotIndex = -1;
             LastArrangeResult = null;
@@ -1374,9 +1377,9 @@ namespace ClassSeating.WinUI
         public bool ClearAllSeats()
         {
             if (Class == null || Class.Classroom == null) return false;
-            if (RejectInPresentation("清空所有座位")) return false;
+            if (RejectInPresentation(ClassAction.ClearAllSeats)) return false;
             if (!UndoChangeGuard.HasAnySeatedStudent(Class.Classroom)) return false;
-            if (!PushUndo("清空所有座位")) return false;
+            if (!PushUndo(ClassAction.ClearAllSeats)) return false;
             Class.Classroom.ClearAllAssignments();
             Class.CurrentSnapshotIndex = -1;
             LastArrangeResult = null;
@@ -1392,8 +1395,8 @@ namespace ClassSeating.WinUI
             int podiumWidth, bool hasDeskmates, int studentsPerDesk)
         {
             if (Class == null || Class.Classroom == null) return false;
-            if (RejectInPresentation("应用教室布局")) return false;
-            if (IsArranging) { RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("应用教室布局")); return false; }
+            if (RejectInPresentation(ClassAction.ApplyLayout)) return false;
+            if (IsArranging) { RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.ApplyLayout)); return false; }
             Classroom old = Class.Classroom;
             if (UndoChangeGuard.ClassroomLayoutUnchanged(old, rows, columns, direction,
                 podiumWidth, hasDeskmates, studentsPerDesk))
@@ -1401,7 +1404,7 @@ namespace ClassSeating.WinUI
             int overlapRows = Math.Min(old.Rows, rows);
             int overlapCols = Math.Min(old.Columns, columns);
 
-            if (!PushUndo("应用教室布局")) return false;
+            if (!PushUndo(ClassAction.ApplyLayout)) return false;
 
             Classroom room = new(rows, columns)
             {
@@ -1450,9 +1453,9 @@ namespace ClassSeating.WinUI
         public void ToggleDeskmateAdjacent(int col)
         {
             if (Class == null || Class.Classroom == null) return;
-            if (RejectInPresentation("调整同桌分组")) return;
+            if (RejectInPresentation(ClassAction.AdjustDeskmate)) return;
             if (UndoChangeGuard.DeskmateToggleUnchanged(Class.Classroom, col)) return;
-            if (!PushUndo("调整同桌分组")) return;
+            if (!PushUndo(ClassAction.AdjustDeskmate)) return;
             Class.Classroom.ToggleDeskmateAdjacent(col);
             Class.CurrentSnapshotIndex = -1;
             LastArrangeResult = null;
@@ -1466,9 +1469,9 @@ namespace ClassSeating.WinUI
         public bool ResetDeskmateGroupsToDefault(int? studentsPerDesk = null)
         {
             if (Class == null || Class.Classroom == null) return false;
-            if (RejectInPresentation("恢复默认同桌")) return false;
+            if (RejectInPresentation(ClassAction.ResetDeskmateDefault)) return false;
             if (UndoChangeGuard.DeskmateResetUnchanged(Class.Classroom, studentsPerDesk)) return false;
-            if (!PushUndo("恢复默认同桌")) return false;
+            if (!PushUndo(ClassAction.ResetDeskmateDefault)) return false;
             Class.Classroom.ResetDeskmateGroupsToDefault(studentsPerDesk);
             Class.CurrentSnapshotIndex = -1;
             LastArrangeResult = null;
@@ -1480,9 +1483,9 @@ namespace ClassSeating.WinUI
         public bool SetAllSeatsActive(bool active)
         {
             if (Class == null || Class.Classroom == null) return false;
-            if (RejectInPresentation(active ? "启用全部座位" : "停用全部座位")) return false;
+            if (RejectInPresentation(active ? ClassAction.EnableAllSeats : ClassAction.DisableAllSeats)) return false;
             if (UndoChangeGuard.AllSeatsAtActiveState(Class.Classroom, active)) return false;
-            if (!PushUndo(active ? "启用全部座位" : "停用全部座位")) return false;
+            if (!PushUndo(active ? ClassAction.EnableAllSeats : ClassAction.DisableAllSeats)) return false;
             Classroom room = Class.Classroom;
             for (int r = 0; r < room.Rows; r++)
             {
@@ -1525,8 +1528,8 @@ namespace ClassSeating.WinUI
                 seat = live;
             }
             if (UndoChangeGuard.SeatToggleUnchanged(seat, active)) return false;
-            if (RejectInPresentation(active ? "启用座位" : "停用座位")) return false;
-            if (!PushUndo(active ? "启用座位" : "停用座位")) return false;
+            if (RejectInPresentation(active ? ClassAction.EnableSeat : ClassAction.DisableSeat)) return false;
+            if (!PushUndo(active ? ClassAction.EnableSeat : ClassAction.DisableSeat)) return false;
             seat.IsActive = active;
             if (!active) seat.Student = null;
             Class.CurrentSnapshotIndex = -1;
@@ -1554,8 +1557,8 @@ namespace ClassSeating.WinUI
                     && !targets.Contains(seat)) targets.Add(seat);
             }
             if (targets.Count == 0) return 0;
-            if (RejectInPresentation("调整座位启停")) return -1;
-            if (!PushUndo("调整座位启停")) return -1;
+            if (RejectInPresentation(ClassAction.AdjustSeatActivity)) return -1;
+            if (!PushUndo(ClassAction.AdjustSeatActivity)) return -1;
             foreach (Seat seat in targets)
             {
                 seat.IsActive = active;
@@ -1593,7 +1596,7 @@ namespace ClassSeating.WinUI
         public async Task<SeatingResult> ArrangeAsync()
         {
             // 主语必须是“自动排座”：沿用默认的“修改座位”会让发起排座被说成不能动座位。
-            if (RejectInPresentation(ArrangeFlowPolicy.PresentationSubject)) return null;
+            if (RejectInPresentation(ClassAction.Arrange)) return null;
             if (IsArranging)
             {
                 // 新一次排座取消前一次未完成的求解，避免长计算持续占用 CPU；旧结果会因取消被丢弃。
@@ -1760,7 +1763,7 @@ namespace ClassSeating.WinUI
             }
 
             // 把结果写回真实教室
-            PushUndoState(before, "自动排座");
+            PushUndoState(before, ClassActions.Name(ClassAction.Arrange));
             Classroom room = Class.Classroom;
             // 先标记未保存，再清空座位；即使后续写回失败也不会静默丢失旧座位表。
             SetDirty(true);
@@ -1937,8 +1940,8 @@ namespace ClassSeating.WinUI
         public bool SaveSnapshot(string name, SnapshotType type)
         {
             if (Class == null || Class.Classroom == null) return false;
-            if (RejectInPresentation("保存快照")) return false;
-            if (!PushUndo("保存快照")) return false;
+            if (RejectInPresentation(ClassAction.SaveSnapshot)) return false;
+            if (!PushUndo(ClassAction.SaveSnapshot)) return false;
             SeatingSnapshot snap = SeatingSnapshot.FromClassroom(Class.Classroom,
                 string.IsNullOrEmpty(name) ? "快照 " + (Class.Snapshots.Count + 1) : name, type);
             Class.AddSnapshot(snap, Math.Max(1, EffectiveMaxSnapshots));
@@ -1953,14 +1956,14 @@ namespace ClassSeating.WinUI
             if (Class == null || Class.Classroom == null) return false;
             SeatingSnapshot snap = Class.GetSnapshot(index);
             if (snap == null) return false;
-            if (RejectInPresentation("恢复快照")) return false;
+            if (RejectInPresentation(ClassAction.RestoreSnapshot)) return false;
             if (SeatingSnapshotQuery.SnapshotRestoreUnchanged(snap, Class.Classroom,
                 Class.CurrentSnapshotIndex, index))
             {
                 RaiseStatus("当前座位已经是该快照的内容");
                 return false;
             }
-            if (!PushUndo("恢复快照")) return false;
+            if (!PushUndo(ClassAction.RestoreSnapshot)) return false;
             Classroom room = Class.Classroom;
             string layoutNote = "";
             bool layoutChanged = false;
@@ -2105,8 +2108,8 @@ namespace ClassSeating.WinUI
         {
             if (Class == null || Class.Snapshots == null) return false;
             if (index < 0 || index >= Class.Snapshots.Count) return false;
-            if (RejectInPresentation("删除快照")) return false;
-            if (!PushUndo("删除快照")) return false;
+            if (RejectInPresentation(ClassAction.DeleteSnapshot)) return false;
+            if (!PushUndo(ClassAction.DeleteSnapshot)) return false;
             Class.RemoveSnapshot(index);
             SetDirty(true);
             RaiseSeatingChanged();
@@ -2118,8 +2121,8 @@ namespace ClassSeating.WinUI
         {
             SeatingSnapshot src = Class == null ? null : Class.GetSnapshot(index);
             if (src == null) return false;
-            if (RejectInPresentation("复制快照")) return false;
-            if (!PushUndo("复制快照")) return false;
+            if (RejectInPresentation(ClassAction.DuplicateSnapshot)) return false;
+            if (!PushUndo(ClassAction.DuplicateSnapshot)) return false;
             SeatingSnapshot copy = CloneSnapshot(src);
             copy.Id = Guid.NewGuid().ToString("N");
             copy.Name = SnapshotLifecycleFeedback.CopyName(src.Name);
@@ -2143,9 +2146,9 @@ namespace ClassSeating.WinUI
         {
             SeatingSnapshot snap = Class == null ? null : Class.GetSnapshot(index);
             if (snap == null) return false;
-            if (RejectInPresentation("重命名快照")) return false;
+            if (RejectInPresentation(ClassAction.RenameSnapshot)) return false;
             if (UndoChangeGuard.SnapshotRenameUnchanged(snap, name)) return false;
-            if (!PushUndo("重命名快照")) return false;
+            if (!PushUndo(ClassAction.RenameSnapshot)) return false;
             // 写时复制：撤销栈里可能共享该快照，不能原地改旧历史。
             SeatingSnapshot copy = CloneSnapshot(snap);
             copy.Name = name;
@@ -2158,8 +2161,8 @@ namespace ClassSeating.WinUI
         public bool ClearSnapshots()
         {
             if (Class == null || Class.Snapshots == null || Class.Snapshots.Count == 0) return false;
-            if (RejectInPresentation("清空快照")) return false;
-            if (!PushUndo("清空快照")) return false;
+            if (RejectInPresentation(ClassAction.ClearSnapshots)) return false;
+            if (!PushUndo(ClassAction.ClearSnapshots)) return false;
             Class.Snapshots.Clear();
             Class.CurrentSnapshotIndex = -1;
             SetDirty(true);

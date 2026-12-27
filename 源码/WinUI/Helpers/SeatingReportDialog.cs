@@ -241,11 +241,11 @@ namespace ClassSeating.WinUI.Helpers
             {
                 if (ClipboardHelper.SetText(BuildPlainText(result, cls, diagnosis)))
                 {
-                    status?.Invoke(ClassDocumentFeedback.CopyStatus("排座报告",
+                    status?.Invoke(ClassDocumentFeedback.CopyStatus(CopyObject.SeatingReport,
                         string.IsNullOrEmpty(cls?.Name) ? "当前排座结果" : cls.Name));
                 }
                 // 复制失败文案与座位页/统计页/学生页共用同一句，避免同类失败在不同入口措辞不同。
-                else status?.Invoke(WorkflowText.CopyFailedStatus);
+                else status?.Invoke(ClassDocumentFeedback.CopyFailed(CopyObject.SeatingReport));
             }
         }
 

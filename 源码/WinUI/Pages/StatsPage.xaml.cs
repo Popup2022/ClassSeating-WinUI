@@ -95,9 +95,9 @@ namespace ClassSeating.WinUI.Pages
         {
             // 与其余复制反馈同一句式：点名复制的是哪一项统计。
             if (ClipboardHelper.SetText(text))
-                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus("统计项", text));
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus(CopyObject.StatItem, text));
             else
-                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(CopyObject.StatItem));
         }
 
         public void OnPageDeactivated()
@@ -214,10 +214,10 @@ namespace ClassSeating.WinUI.Pages
             // 立即刷新会取消挂起的自动刷新定时器，避免随后重复全量计算。
             RefreshStatsImmediately();
             if (ClipboardHelper.SetText(_report.ToString()))
-                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus("整页统计结果",
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus(CopyObject.StatPageResult,
                     string.IsNullOrEmpty(_state.Class.Name) ? "未命名班级" : _state.Class.Name));
             else
-                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(CopyObject.StatPageResult));
         }
 
         #region 统计主体
@@ -467,10 +467,10 @@ namespace ClassSeating.WinUI.Pages
                 sb.AppendLine(DescribeHistoryRow(entry));
             }
             if (ClipboardHelper.SetText(sb.ToString()))
-                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus("排座结果历史",
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus(CopyObject.ResultHistory,
                     _state.ResultHistory.Count + " 条"));
             else
-                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(CopyObject.ResultHistory));
         }
 
         #endregion
@@ -1265,10 +1265,10 @@ namespace ClassSeating.WinUI.Pages
                 MetricNeedsAnchor, anchorName, rows);
 
             if (ClipboardHelper.SetText(csv))
-                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus("跨快照指标数据",
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus(CopyObject.MetricRows,
                     rows.Count + " 个快照的" + CurrentMetricName));
             else
-                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(CopyObject.MetricRows));
         }
 
         #endregion

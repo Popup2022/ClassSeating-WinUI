@@ -404,7 +404,7 @@ namespace ClassSeating.WinUI.Pages
             {
                 // 动作名按本次点击真会做的事点名（与下方分流的同一对开关判定）。
                 _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(
-                    TglEditDeskmate.IsOn && TglDeskmates.IsOn ? "调整同桌关系" : "启用或停用座位"));
+                    TglEditDeskmate.IsOn && TglDeskmates.IsOn ? ClassAction.AdjustDeskmate : ClassAction.ToggleSeat));
                 return;
             }
             await DialogHelper.RunGuardedAsync(this.XamlRoot, "座位操作", async () =>
@@ -465,7 +465,7 @@ namespace ClassSeating.WinUI.Pages
                     SeatEditFeedback.FixedSeatDisableNote(group, seat)), group)) return;
                 if (!ReferenceEquals(_state.Class, group))
                 {
-                    _state.RaiseStatus("班级已切换，本次座位调整已取消");
+                    _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.DisableSeat));
                     return;
                 }
                 Classroom current = group.Classroom;
@@ -486,7 +486,7 @@ namespace ClassSeating.WinUI.Pages
             }
             if (!ReferenceEquals(_state.Class, group))
             {
-                _state.RaiseStatus("班级已切换，本次座位调整已取消");
+                _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.ToggleSeat));
                 return;
             }
             // 左键点击与右键菜单必须给同一句反馈：以前左键改完状态栏什么都不写，
@@ -516,7 +516,7 @@ namespace ClassSeating.WinUI.Pages
             Seat tagged = button.Tag as Seat;
             if (_state.IsArranging)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("打开座位菜单"));
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.OpenSeatMenu));
                 return;
             }
             ClassGroup group = _state.Class;
@@ -557,7 +557,7 @@ namespace ClassSeating.WinUI.Pages
                 {
                 if (!ReferenceEquals(_state.Class, group))
                 {
-                    _state.RaiseStatus("班级已切换，本次座位调整已取消");
+                    _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.ToggleSeat));
                     return;
                 }
                 Seat seat = CurrentSeat();
@@ -579,7 +579,7 @@ namespace ClassSeating.WinUI.Pages
                         SeatEditFeedback.FixedSeatDisableNote(group, seat)), group)) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {
-                        _state.RaiseStatus("班级已切换，本次座位调整已取消");
+                        _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.DisableSeat));
                         return;
                     }
                     seat = CurrentSeat();
@@ -654,18 +654,29 @@ namespace ClassSeating.WinUI.Pages
             return list;
         }
 
+        /// <summary>
+        /// 整排/整列启停的动作名由三段合成（「启用」+「第 3 排」+「座位」），三段词都取自
+        /// <see cref="ClassActions"/>；拦截语与「班级已切换」取消说明共用这一处合成，不再各写各的（第 61 轮）。
+        /// </summary>
+        private static string RangeSeatActionName(bool active, string label)
+        {
+            return (active ? ClassActions.EnableWord : ClassActions.DisableWord)
+                + (label ?? "") + ClassActions.SeatWord;
+        }
+
         private async Task SetSeatsActiveAsync(ClassGroup group, List<Seat> seats, bool active, string label)
         {
             if (!ReferenceEquals(_state.Class, group))
             {
-                _state.RaiseStatus("班级已切换，本次调整已取消");
+                _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(RangeSeatActionName(active, label)));
                 return;
             }
             if (_state.IsArranging)
             {
-                // label 形如“第 3 排”，与 active 合成用户此刻点的菜单项名称。
+                // label 形如「第 3 排」，与 active 合成用户此刻点的菜单项名称；三段词都取自同一张表。
                 _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(
-                    (active ? "启用" : "停用") + label + "座位"));
+                    (active ? ClassActions.EnableWord : ClassActions.DisableWord) + label
+                    + ClassActions.SeatWord));
                 return;
             }
             // 捕获目标坐标而不是座位对象：等待确认框期间若发生撤销/重做，
@@ -712,14 +723,14 @@ namespace ClassSeating.WinUI.Pages
                         group)) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {
-                        _state.RaiseStatus("班级已切换，本次调整已取消");
+                        _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(RangeSeatActionName(active, label)));
                         return;
                     }
                 }
             }
             if (!ReferenceEquals(_state.Class, group))
             {
-                _state.RaiseStatus("班级已切换，本次调整已取消");
+                _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(RangeSeatActionName(active, label)));
                 return;
             }
             List<Seat> liveTargets = ResolveTargets(out int liveValidCount);
@@ -757,7 +768,7 @@ namespace ClassSeating.WinUI.Pages
         /// 确认框本身没能显示时不能伪装成“用户取消”，要在状态栏写明原因，否则点了按钮像毫无反应。
         /// </summary>
         private async Task<bool> ConfirmSeatDisableAsync(string message, ClassGroup group,
-            string title = "停用座位")
+            ClassAction title = ClassAction.DisableSeat)
         {
             ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, title,
                 message, "停用", true);
@@ -979,7 +990,7 @@ namespace ClassSeating.WinUI.Pages
             }
             if (!ReferenceEquals(_state.Class, group))
             {
-                _state.RaiseStatus("班级已切换，本次布局修改已取消");
+                _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.ApplyLayout));
                 return;
             }
 
@@ -1093,14 +1104,14 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnNoneActive_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "停用全部座位", async () =>
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.DisableAllSeats, async () =>
             {
                 ClassGroup group = _state.Class;
                 if (group == null || group.Classroom == null) return;
-                if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableAll(), group, "停用全部座位")) return;
+                if (!await ConfirmSeatDisableAsync(ConfirmDialogText.SeatDisableAll(), group, ClassAction.DisableAllSeats)) return;
                 if (!ReferenceEquals(_state.Class, group))
                 {
-                    _state.RaiseStatus("班级已切换，本次停用已取消");
+                    _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.DisableAllSeats));
                     return;
                 }
                 if (_state.SetAllSeatsActive(false))

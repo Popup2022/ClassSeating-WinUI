@@ -953,7 +953,7 @@ namespace ClassSeating.WinUI.Controls
                 if (State != null && State.IsArranging)
                 {
                     EndDragState();
-                    State.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("拖动座位交换"));
+                    State.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.DragSwapSeat));
                     e.Handled = true;
                     return;
                 }
@@ -1744,7 +1744,7 @@ namespace ClassSeating.WinUI.Controls
                     }
                     else if (State != null && State.IsArranging)
                     {
-                        State.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("打开座位菜单"));
+                        State.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.OpenSeatMenu));
                     }
                     else if (!IsPresentationMode && SeatContextRequested != null)
                     {
@@ -1786,7 +1786,7 @@ namespace ClassSeating.WinUI.Controls
             if (IsPresentationMode) return;
             if (State != null && State.IsArranging)
             {
-                State.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("点选或交换座位"));
+                State.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.TapOrSwapSeat));
                 return;
             }
             // 停用座位不参与选中/交换：与拖到停用座位一样说明原因，别让用户以为点击丢了。
@@ -1887,7 +1887,7 @@ namespace ClassSeating.WinUI.Controls
             if (State != null && State.IsArranging)
             {
                 e.Handled = true;
-                State.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("打开座位菜单"));
+                State.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.OpenSeatMenu));
                 return;
             }
             e.Handled = true;

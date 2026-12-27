@@ -135,7 +135,7 @@ namespace ClassSeating.WinUI.Helpers
             ContentDialog dialog = new()
             {
                 XamlRoot = root,
-                Title = "批量修改学生",
+                Title = ClassActions.Name(ClassAction.BulkEditStudents),
                 Content = panel,
                 PrimaryButtonText = "应用",
                 CloseButtonText = "取消",

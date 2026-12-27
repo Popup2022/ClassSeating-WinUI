@@ -11,8 +11,8 @@ namespace ClassSeating.WinUI.Helpers
     /// </summary>
     public static class RosterEditFeedback
     {
-        /// <summary>名单写操作的拦截主语：与状态栏守卫、按钮置灰提示共用同一说法。</summary>
-        public const string EditSubject = "修改学生";
+        /// <summary>名单写操作的拦截主语：与状态栏守卫、按钮置灰提示共用同一说法（第 61 轮起取值来自 ClassActions 动作名表）。</summary>
+        public static string EditSubject => ClassActions.Name(ClassAction.EditRoster);
 
         /// <summary>
         /// 名单文本框（姓名/学号/小组）统一的字数上限：输入框的 MaxLength 与场标签上的提示

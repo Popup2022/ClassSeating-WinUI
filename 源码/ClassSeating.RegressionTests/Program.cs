@@ -487,7 +487,10 @@ internal static class Program
             Test("班级库悬停与结果状态同源", LibraryEntriesAndResultsShareOneWording),
             Test("页内编辑拦截语与置灰同一根且点名解除方式", InPageGuardsShareTheReadOnlyRoot),
             Test("快照读屏说明与拦截语同一根", SnapshotReadAloudGuardsUseTheOneRoot),
-            Test("复制反馈点名复制对象与范围", CopyStatusesNameTheCopiedContent)
+            Test("复制反馈点名复制对象与范围", CopyStatusesNameTheCopiedContent),
+            Test("页内动作名只出自同一张表", ActionNamesComeFromOneTable),
+            Test("复制失败句点名复制对象", CopyFailuresNameTheCopiedObject),
+            Test("班级切换取消说明点名本次动作", ClassSwitchedNoteNamesTheAction)
         };
 
         List<KeyValuePair<string, Action>> selectedTests = string.IsNullOrWhiteSpace(filter)
@@ -23819,6 +23822,123 @@ internal static class Program
             "缺对象时也只退化掉宾语，不编造内容");
         Assert(WorkflowText.CopyFailedStatus == "复制失败：无法访问剪贴板",
             "失败句式仍是同一处常量");
+    }
+
+    /// <summary>
+    /// 第 61 轮：页内动作名只能出自 ClassActions 这一张表。每个 ClassAction 都必须有显式说法、
+    /// 两两不重名，且表内不得再出现「修改座位／修改布局／修改文档／修改快照／本次操作」这类
+    /// 看不出用户点了什么的泛称——被拦文案、撤销栈、右键菜单、悬停与状态栏都读它。
+    /// </summary>
+    private static void ActionNamesComeFromOneTable()
+    {
+        var seen = new Dictionary<string, string>();
+        foreach (ClassAction action in Enum.GetValues(typeof(ClassAction)))
+        {
+            string text = ClassActions.Name(action);
+            Assert(!string.IsNullOrEmpty(text), "枚举成员必须有动作名：" + action);
+            Assert(text != ClassActions.GenericFallback,
+                "动作名不得落到兜底泛称（说明 Name 少写了一个成员）：" + action);
+            Assert(!text.Contains("修改座位") && !text.Contains("修改布局")
+                    && !text.Contains("修改文档") && !text.Contains("修改快照")
+                    && !text.Contains("该操作") && !text.Contains("本次操作"),
+                "页内动作名不得使用泛称：" + action + " → " + text);
+            Assert(!text.StartsWith("请") && !text.EndsWith("。") && !text.Contains("模式"),
+                "动作名是主语，不能写成整句或带上只读原因：" + text);
+            string owner;
+            Assert(!seen.TryGetValue(text, out owner),
+                "同一说法只能属于一个成员：" + text + "（" + owner + " 与 " + action + "）");
+            seen[text] = action.ToString();
+        }
+        Assert(seen.Count >= 70, "动作名表覆盖全部入口，成员数不应倒退：" + seen.Count);
+
+        // 本轮为统一说法而改动的三个成员，逐字钉住新句，防止下次又被写回旧变体。
+        Assert(ClassActions.Name(ClassAction.AdjustDeskmate) == "调整同桌关系",
+            "同桌动作以布局页开关标签「编辑同桌关系」为准，撤销与拦截同一说法");
+        Assert(ClassActions.Name(ClassAction.EditClassInfo) == "修改班级信息",
+            "班级信息动作沿用被拦文案的说法，不再是「编辑班级信息」");
+        Assert(ClassActions.Name(ClassAction.ApplyRulePreset) == "应用规则预设",
+            "预设入口沿用守卫标题的说法，菜单不再单写「应用预设」");
+        Assert(ClassActions.Name(ClassAction.OpenClass) == "打开班级"
+                && ClassActions.Name(ClassAction.OpenFile) == "打开文件",
+            "同一入口在守卫标题与拦截语里的既有两种说法各自留档，不再散写成第三条");
+
+        Assert(ClassDocumentFeedback.ArrangingBlocked(ClassAction.Undo)
+                == ClassDocumentFeedback.ArrangingBlocked("撤销"),
+            "枚举版与字符串版同句，撤销/重做不再各写一遍");
+        Assert(ClassDocumentFeedback.PresentationBlocked(ClassAction.OperateSnapshot)
+                == "演示模式下不能操作快照，请按 Esc 退出演示",
+            "快照列表读屏用统称「操作快照」，不该退化成「修改快照」");
+        Assert(ClassDocumentFeedback.ReadOnlyReason(true, true, false, false,
+                ClassAction.ToggleSeat, false)
+                == ShortcutConsistency.ReadOnlyNote(true, true, false, false, "启用或停用座位"),
+            "页内点击拦截与按钮置灰取同一个动作名");
+        Assert(ClassDocumentFeedback.StatusReason(true, false, true, ClassAction.DisableAllSeats)
+                == "演示模式下不能停用全部座位，请按 Esc 退出演示",
+            "整批停用点名到范围，不说成笼统的停用座位");
+        Assert(ShortcutConsistency.TabBusyNote(ClassAction.SwitchTab).Contains("切换标签页"),
+            "标签页占用说明同样取表内动作名：" + ShortcutConsistency.TabBusyNote(ClassAction.SwitchTab));
+    }
+
+    /// <summary>
+    /// 第 61 轮：复制失败句与成功句点名同一个对象，失败原因文字仍是「无法访问剪贴板」，
+    /// 不再让十处复制入口共用一句看不出复制了什么的「复制失败」。
+    /// </summary>
+    private static void CopyFailuresNameTheCopiedObject()
+    {
+        var seen = new Dictionary<string, string>();
+        foreach (CopyObject obj in Enum.GetValues(typeof(CopyObject)))
+        {
+            string what = ClassActions.Object(obj);
+            Assert(!string.IsNullOrEmpty(what) && what != "内容",
+                "复制对象必须有名字（说明 Object 少写了一个成员）：" + obj);
+            string owner;
+            Assert(!seen.TryGetValue(what, out owner),
+                "同一复制对象名只能属于一个成员：" + what + "（" + owner + " 与 " + obj + "）");
+            seen[what] = obj.ToString();
+            Assert(ClassDocumentFeedback.CopyFailed(obj)
+                    == "复制" + what + "失败：" + ClassActions.CopyFailureReason,
+                "失败句要点名复制的是什么：" + obj);
+            Assert(ClassDocumentFeedback.CopyStatus(obj, "样本") == "已复制" + what + "：样本",
+                "成功句与失败句共用同一个对象名：" + obj);
+        }
+
+        Assert(ClassDocumentFeedback.CopyFailed(CopyObject.Path) == "复制路径失败：无法访问剪贴板",
+            "路径复制失败同样点名");
+        Assert(ClassDocumentFeedback.CopyFailed(CopyObject.RosterNames)
+                == "复制学生姓名失败：无法访问剪贴板", "名单复制失败沿用名单页的说法");
+        Assert(ClassDocumentFeedback.CopyStatus(CopyObject.SeatingReport, "三年二班")
+                == "已复制排座报告：三年二班", "报告成功句保持第 60 轮口径");
+        Assert(ClassDocumentFeedback.CopyFailed() == WorkflowText.CopyFailedStatus
+                && ClassDocumentFeedback.CopyFailed() == "复制失败：无法访问剪贴板",
+            "取不到对象时仍退回历史那句，失败原因文字不变");
+    }
+
+    /// <summary>
+    /// 第 61 轮：确认框返回后发现班级已切换，取消说明必须点名本次真正的动作，
+    /// 不再出现「本次操作已取消」「本次座位调整已取消」「本次班级信息修改已取消」这类各写各的说法。
+    /// </summary>
+    private static void ClassSwitchedNoteNamesTheAction()
+    {
+        Assert(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.ApplyLayout)
+                == "班级已切换，本次应用教室布局已取消", "布局入口不再说「布局修改」");
+        Assert(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.DisableSeat)
+                == "班级已切换，本次停用座位已取消", "座位入口不再说「座位调整」");
+        Assert(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.DisableAllSeats)
+                == "班级已切换，本次停用全部座位已取消", "全部停用要说清范围");
+        Assert(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.ClearSnapshots)
+                == "班级已切换，本次清空快照已取消", "快照清空与单座清空不再是同一句「本次清空」");
+        Assert(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.RenameSnapshot)
+                == "班级已切换，本次重命名快照已取消", "重命名要说到对象");
+        Assert(ClassDocumentFeedback.ClassSwitchedNote("启用第 3 排座位")
+                == "班级已切换，本次启用第 3 排座位已取消", "运行时合成的名字沿用同一句式");
+        Assert(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.EditClassInfo)
+                == "班级已切换，本次修改班级信息已取消", "词序与动作名表一致");
+        Assert(!ClassDocumentFeedback.ClassSwitchedNote(ClassAction.Undo).Contains("本次操作已取消")
+                && !ClassDocumentFeedback.ClassSwitchedNote(null).Contains("本次已取消"),
+            "点名后不得退回泛称，空动作名走兜底而不是漏出宾语");
+        Assert(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.ToggleSeat)
+                == ClassDocumentFeedback.ClassSwitchedNote("启用或停用座位"),
+            "枚举版与字符串版同句");
     }
 
     private sealed class RecordingProgress : IProgress<SolveProgress>

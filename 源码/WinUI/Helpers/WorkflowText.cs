@@ -9,7 +9,8 @@ namespace ClassSeating.WinUI.Helpers
         public const string SeatingNoClassHint = "请使用顶部“新建”或“打开”开始一个班级。";
         public const string RulesNoClassHint = "请先新建或打开一个班级，再配置排座规则。";
         public const string NoClassStatus = "请先新建或打开一个班级";
-        public const string CopyFailedStatus = "复制失败：无法访问剪贴板";
+        /// <summary>没有对象名时的兜底失败句；页内复制一律走 ClassDocumentFeedback.CopyFailed(对象)，把复制的是什么写进失败句（第 61 轮）。</summary>
+        public const string CopyFailedStatus = "复制失败：" + ClassActions.CopyFailureReason;
         public const string SeatingChartHint = "提示：左键点选座位，再点另一个座位即可交换，也可直接拖动到目标座位；右键座位可安排学生、编辑或停用座位；方向键可在座位间移动。";
         public const string SeatingPreviewHint = "正在预览快照：座位图仅供查看，点击“恢复此快照”后才会应用到当前座位。";
         public const string SeatingArrangingHint = "正在自动排座：座位图暂时只读，请稍候完成后再交换或修改座位。";
@@ -28,10 +29,10 @@ namespace ClassSeating.WinUI.Helpers
         /// 快照列表项在只读态的读屏说明（第 60 轮）：两种原因都改成从拦截语单源取句，
         /// 与状态栏拦截、按钮悬停同一句式，也都会说明怎么解除只读态。
         /// </summary>
-        public static string SnapshotItemHelpArranging => ClassDocumentFeedback.ArrangingBlocked("操作快照");
+        public static string SnapshotItemHelpArranging => ClassDocumentFeedback.ArrangingBlocked(ClassAction.OperateSnapshot);
 
         public static string SnapshotItemHelpPresentation
-            => ClassDocumentFeedback.PresentationBlocked("操作快照");
+            => ClassDocumentFeedback.PresentationBlocked(ClassAction.OperateSnapshot);
         public const string StudentItemHelp = "双击或按 Enter/F2 编辑，右键、Shift+F10 或菜单键打开更多操作";
         public const string RuleItemHelp = "双击、Enter 或 F2 编辑，右键、Shift+F10 或菜单键打开启用、复制、移动、删除等操作";
         public const string FolderItemHelp = "双击或按 Enter 展开或收起，右键、Shift+F10 或菜单键打开规则架操作";

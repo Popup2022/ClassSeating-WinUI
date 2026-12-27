@@ -12,8 +12,8 @@ namespace ClassSeating.WinUI.Helpers
     /// </summary>
     public static class RuleShelfFeedback
     {
-        /// <summary>规则页写操作的拦截主语：与状态栏守卫、按钮置灰提示共用同一说法。</summary>
-        public const string EditSubject = "修改规则";
+        /// <summary>规则页写操作的拦截主语：与状态栏守卫、按钮置灰提示共用同一说法（第 61 轮起取值来自 ClassActions 动作名表）。</summary>
+        public static string EditSubject => ClassActions.Name(ClassAction.EditRule);
 
         /// <summary>
         /// 规则页写操作（启停/改序/移架/复制粘贴/删除/规则架增删改/应用预设）被拦截的原因：

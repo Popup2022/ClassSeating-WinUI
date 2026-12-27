@@ -51,7 +51,7 @@ namespace ClassSeating.WinUI.Helpers
         public static string HistoryBlockedNote(bool redo, bool hasClass, bool isArranging, bool isBusy,
             bool isPresentationMode, bool hasHistory)
         {
-            string act = redo ? "重做" : "撤销";
+            string act = ClassActions.Name(redo ? ClassAction.Redo : ClassAction.Undo);
             if (!hasClass) return "未打开班级，没有可" + act + "的内容";
             if (isArranging) return "正在自动排座，请稍候再" + act + "（可按 Esc 取消排座）";
             if (isBusy) return "当前操作尚未完成，请稍候再" + act;
@@ -67,7 +67,7 @@ namespace ClassSeating.WinUI.Helpers
         public static string HistoryTooltip(bool redo, bool hasClass, bool isArranging, bool isBusy,
             bool isPresentationMode, bool hasHistory, string nextName)
         {
-            string act = redo ? "重做" : "撤销";
+            string act = ClassActions.Name(redo ? ClassAction.Redo : ClassAction.Undo);
             string blocked = HistoryBlockedNote(redo, hasClass, isArranging, isBusy, isPresentationMode,
                 hasHistory);
             if (blocked.Length > 0) return blocked + " (" + HistoryShortcut(redo) + ")";
@@ -97,6 +97,17 @@ namespace ClassSeating.WinUI.Helpers
             // 页面状态栏拦截语只是它的 forStatus 分支，悬停与置灰仍取这里的短句式。
             return ClassDocumentFeedback.ReadOnlyReason(hasClass, isArranging, isPresentationMode,
                 blockedByPreview, subject, false);
+        }
+
+        /// <summary>
+        /// 只读原因的动作名枚举版（第 61 轮）：置灰与悬停的主语同样只能取自 ClassActions 动作表，
+        /// 字符串版只留给运行时合成的动作名。
+        /// </summary>
+        public static string ReadOnlyNote(bool hasClass, bool isArranging, bool isPresentationMode,
+            bool blockedByPreview, ClassAction action)
+        {
+            return ClassDocumentFeedback.ReadOnlyReason(hasClass, isArranging, isPresentationMode,
+                blockedByPreview, action, false);
         }
 
         /// <summary>
@@ -132,10 +143,16 @@ namespace ClassSeating.WinUI.Helpers
         }
 
         /// <summary>标签页操作被其他切换/关闭占住时的说明（与关闭/打开标签页同一措辞口径）。</summary>
+        /// <summary>标签页忙碌说明的动作名枚举版（第 61 轮）。</summary>
+        public static string TabBusyNote(ClassAction action)
+        {
+            return TabBusyNote(ClassActions.Name(action));
+        }
+
         public static string TabBusyNote(string action)
         {
             string act = (action ?? "").Trim();
-            if (act.Length == 0) act = "切换标签页";
+            if (act.Length == 0) act = ClassActions.Name(ClassAction.SwitchTab);
             return "另一个标签页操作正在进行，请稍候再" + act;
         }
 

@@ -155,7 +155,8 @@ namespace ClassSeating.WinUI.Helpers
             ContentDialog dialog = new()
             {
                 XamlRoot = root,
-                Title = string.IsNullOrEmpty(draft.Name) ? "添加学生" : "编辑学生",
+                Title = string.IsNullOrEmpty(draft.Name) ? ClassActions.Name(ClassAction.AddStudent)
+                    : ClassActions.Name(ClassAction.EditStudent),
                 Content = scroll,
                 PrimaryButtonText = "保存",
                 CloseButtonText = "取消",

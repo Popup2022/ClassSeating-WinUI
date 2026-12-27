@@ -47,7 +47,7 @@ namespace ClassSeating.WinUI.Helpers
         public static string ReadOnlyReason(bool hasClass, bool isArranging, bool isPresentationMode,
             bool blockedByPreview, string action, bool forStatus = false)
         {
-            string act = string.IsNullOrEmpty(action) ? "操作" : action;
+            string act = string.IsNullOrEmpty(action) ? ClassActions.GenericFallback : action;
             if (!hasClass) return WorkflowText.NoClassStatus;
             if (isPresentationMode) return "演示模式下不能" + act + "，请按 Esc 退出演示";
             if (isArranging)
@@ -82,6 +82,56 @@ namespace ClassSeating.WinUI.Helpers
         public static string PresentationBlocked(string subject)
         {
             return ReadOnlyReason(true, false, true, false, subject, true);
+        }
+
+        /// <summary>
+        /// 动作名枚举版只读原因（第 61 轮）：静态动作一律走这条，动作名只能取自
+        /// <see cref="ClassActions.Name"/>，新入口没法再就地写一个主语。
+        /// 字符串版 <see cref="ReadOnlyReason(bool, bool, bool, bool, string, bool)"/> 只留给
+        /// 「启用第 3 排座位」这类运行时合成的动作名。
+        /// </summary>
+        public static string ReadOnlyReason(bool hasClass, bool isArranging, bool isPresentationMode,
+            bool blockedByPreview, ClassAction action, bool forStatus = false)
+        {
+            return ReadOnlyReason(hasClass, isArranging, isPresentationMode, blockedByPreview,
+                ClassActions.Name(action), forStatus);
+        }
+
+        /// <summary>状态栏拦截语的动作名枚举版（第 61 轮）。</summary>
+        public static string StatusReason(bool hasClass, bool isArranging, bool isPresentationMode,
+            ClassAction action)
+        {
+            return ReadOnlyReason(hasClass, isArranging, isPresentationMode, false, action, true);
+        }
+
+        /// <summary>排座中拦截（动作名枚举版，第 61 轮）。</summary>
+        public static string ArrangingBlocked(ClassAction action)
+        {
+            return ReadOnlyReason(true, true, false, false, action, true);
+        }
+
+        /// <summary>演示模式拦截（动作名枚举版，第 61 轮）。</summary>
+        public static string PresentationBlocked(ClassAction action)
+        {
+            return ReadOnlyReason(true, false, true, false, action, true);
+        }
+
+        /// <summary>
+        /// 异步确认返回后发现班级已被切换的统一取消说明（第 61 轮）：过去各页按自己的说法写
+        /// 「本次座位调整已取消」「本次操作已取消」「本次班级信息修改已取消」，同一件事在页内
+        /// 有十来种说法，且「操作」「调整」这类泛称看不出用户本来点了什么。动作名一律取自
+        /// <see cref="ClassActions.Name"/>，运行时合成的名字（如「启用第 3 排座位」）走字符串重载。
+        /// </summary>
+        public static string ClassSwitchedNote(string action)
+        {
+            string act = string.IsNullOrEmpty(action) ? ClassActions.GenericFallback : action;
+            return "班级已切换，本次" + act + "已取消";
+        }
+
+        /// <summary>班级切换取消说明的动作名枚举版（第 61 轮）。</summary>
+        public static string ClassSwitchedNote(ClassAction action)
+        {
+            return ClassSwitchedNote(ClassActions.Name(action));
         }
 
         /// <summary>
@@ -237,7 +287,28 @@ namespace ClassSeating.WinUI.Helpers
         /// <summary>复制路径成功的状态（与内容复制同一句式：说清复制的是哪条路径）。</summary>
         public static string CopyPathStatus(string path)
         {
-            return CopyStatus("路径", path);
+            return CopyStatus(CopyObject.Path, path);
+        }
+
+        /// <summary>复制反馈的对象名枚举版成功句（第 61 轮）：对象名与失败句同出一处。</summary>
+        public static string CopyStatus(CopyObject what, string detail)
+        {
+            return CopyStatus(ClassActions.Object(what), detail);
+        }
+
+        /// <summary>
+        /// 复制失败句（第 61 轮）：沿用「无法访问剪贴板」这条原因，但像成功句一样点名复制的是什么。
+        /// 过去十处失败都只说「复制失败：无法访问剪贴板」，用户分不清是名单、报告还是路径没复制上。
+        /// </summary>
+        public static string CopyFailed(CopyObject what)
+        {
+            return "复制" + ClassActions.Object(what) + "失败：" + ClassActions.CopyFailureReason;
+        }
+
+        /// <summary>对象名缺失时的兜底失败句，保持与历史文案逐字一致。</summary>
+        public static string CopyFailed()
+        {
+            return "复制失败：" + ClassActions.CopyFailureReason;
         }
     }
 }

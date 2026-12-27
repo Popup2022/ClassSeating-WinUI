@@ -98,5 +98,6 @@
     <Compile Include="..\WinUI\Helpers\RuleShelfFeedback.cs" Link="Helpers\RuleShelfFeedback.cs" />
     <Compile Include="..\WinUI\Helpers\SnapshotLifecycleFeedback.cs" Link="Helpers\SnapshotLifecycleFeedback.cs" />
     <Compile Include="..\WinUI\Helpers\ClassDocumentFeedback.cs" Link="Helpers\ClassDocumentFeedback.cs" />
+    <Compile Include="..\WinUI\Helpers\ClassActions.cs" Link="Helpers\ClassActions.cs" />
   </ItemGroup>
 </Project>

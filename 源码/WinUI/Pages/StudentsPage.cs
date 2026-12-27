@@ -249,12 +249,12 @@ namespace ClassSeating.WinUI.Pages
         public Task EditSelectedForShortcut()
         {
             // 与按钮/右键菜单/列表 Enter 共用同一防重入与异常保护入口。
-            return DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
+            return DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.EditStudent, EditSelectedAsync);
         }
 
         public Task DeleteSelectedForShortcut()
         {
-            return DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
+            return DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.DeleteStudent, DeleteSelectedAsync);
         }
 
         private void BtnColumns_Click(object sender, RoutedEventArgs e)
@@ -839,7 +839,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnAdd_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "添加学生", AddStudentAsync);
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.AddStudent, AddStudentAsync);
         }
 
         private async Task AddStudentAsync()
@@ -855,7 +855,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("班级已切换，本次添加已取消");
                 return;
             }
-            if (!_state.PushUndo("添加学生")) return;
+            if (!_state.PushUndo(ClassAction.AddStudent)) return;
             group.Students.Add(student);
             _state.MarkDirty();
             _state.RaiseClassChanged();
@@ -866,12 +866,12 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnEdit_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.EditStudent, EditSelectedAsync);
         }
 
         private async void ListStudents_DoubleTapped(object sender, Microsoft.UI.Xaml.Input.DoubleTappedRoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", async () =>
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.EditStudent, async () =>
             {
                 // 双击列表空白处时 e.OriginalSource 不是行，不能沿用上一次选中的学生。
                 ListViewItem item = Visuals.FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
@@ -968,7 +968,7 @@ namespace ClassSeating.WinUI.Pages
                 FocusListSelection();
                 return;
             }
-            if (!_state.PushUndo("编辑学生")) return;
+            if (!_state.PushUndo(ClassAction.EditStudent)) return;
             StudentEditorDialog.CopyEditableFields(edited, liveStudent);
             _state.MarkDirty();
             _state.RaiseClassChanged();
@@ -980,7 +980,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnDeleteStudent_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.DeleteStudent, DeleteSelectedAsync);
         }
 
         private async Task DeleteSelectedAsync()
@@ -997,7 +997,7 @@ namespace ClassSeating.WinUI.Pages
             // 确认框要点明这次删除会牵连什么：占着几个座位、被几条规则点名、出现在几条快照里，
             // 只说“会从座位、规则和快照中移除”等于没说什么。
             string message = RosterEditFeedback.DeleteConfirm(group, selected);
-            ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, "删除学生",
+            ConfirmResult confirm = await DialogHelper.ConfirmWithErrorAsync(this.XamlRoot, ClassAction.DeleteStudent,
                 message, "删除", true);
             if (!string.IsNullOrEmpty(confirm.Error))
             {
@@ -1039,7 +1039,7 @@ namespace ClassSeating.WinUI.Pages
             // 先按改动前的名单统计影响面，删除完成后照这份数据回述结果，避免事后无从对照。
             RosterDeleteImpact impact = RosterEditFeedback.AnalyzeDelete(group, ids);
 
-            if (!_state.PushUndo("删除学生")) return;
+            if (!_state.PushUndo(ClassAction.DeleteStudent)) return;
             Classroom room = group.Classroom;
             for (int r = 0; r < room.Rows; r++)
                 for (int c = 0; c < room.Columns; c++)
@@ -1279,7 +1279,7 @@ namespace ClassSeating.WinUI.Pages
             int added = plan.AddedCount;
             int overwritten = plan.OverwrittenCount;
             int skipped = plan.SkippedCount;
-            if (!_state.PushUndo("导入学生")) return;
+            if (!_state.PushUndo(ClassAction.ImportStudents)) return;
             StudentImportPlanner.Apply(plan, group.Students);
             _state.MarkDirty();
             _state.RaiseClassChanged();
@@ -1338,7 +1338,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("所选学生的字段与要修改的值相同，无需修改");
                 return;
             }
-            if (!_state.PushUndo("批量修改学生")) return;
+            if (!_state.PushUndo(ClassAction.BulkEditStudents)) return;
             int changed = 0;
             foreach (Student student in live)
                 if (values.Apply(student)) changed++;
@@ -1816,12 +1816,12 @@ namespace ClassSeating.WinUI.Pages
             if (e.Key == VirtualKey.Delete)
             {
                 e.Handled = true;
-                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.DeleteStudent, DeleteSelectedAsync);
             }
             else if (e.Key == VirtualKey.Enter)
             {
                 e.Handled = true;
-                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.EditStudent, EditSelectedAsync);
             }
             else if (e.Key == VirtualKey.A && IsControlDown())
             {
@@ -1885,7 +1885,7 @@ namespace ClassSeating.WinUI.Pages
                 : "只编辑当前行的那一名学生；批量改字段请用“批量修改选中学生…”");
             edit.Click += async (_, _) =>
             {
-                await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", EditSelectedAsync);
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.EditStudent, EditSelectedAsync);
             };
             flyout.Items.Add(edit);
 
@@ -1915,7 +1915,7 @@ namespace ClassSeating.WinUI.Pages
             MenuTip(bulkEdit, "一次修改 " + selected.Count + " 名学生的性别、身高、视力、成绩、小组或班干部");
             bulkEdit.Click += async (_, _) =>
             {
-                await DialogHelper.RunGuardedAsync(this.XamlRoot, "批量修改学生", BulkEditSelectedAsync);
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.BulkEditStudents, BulkEditSelectedAsync);
             };
             flyout.Items.Add(bulkEdit);
 
@@ -1942,7 +1942,7 @@ namespace ClassSeating.WinUI.Pages
             MenuTip(delete, "删除前会先说明涉及的座位、规则与快照，可撤销");
             delete.Click += async (_, _) =>
             {
-                await DialogHelper.RunGuardedAsync(this.XamlRoot, "删除学生", DeleteSelectedAsync);
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.DeleteStudent, DeleteSelectedAsync);
             };
             flyout.Items.Add(delete);
 
@@ -1974,7 +1974,7 @@ namespace ClassSeating.WinUI.Pages
             MenuTip(add, "新增一名学生（学号重复会被拒绝，同名需再次确认）");
             add.Click += async (_, _) =>
             {
-                await DialogHelper.RunGuardedAsync(this.XamlRoot, "添加学生", AddStudentAsync);
+                await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.AddStudent, AddStudentAsync);
             };
             flyout.Items.Add(add);
             MenuFlyoutItem import = new() { Text = "导入名单…", IsEnabled = canEdit };
@@ -2090,7 +2090,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus(leader ? "所选学生已经都是班干部" : "所选学生都不是班干部");
                 return;
             }
-            if (!_state.PushUndo(leader ? "设为班干部" : "取消班干部")) return;
+            if (!_state.PushUndo(leader ? ClassAction.SetClassLeader : ClassAction.UnsetClassLeader)) return;
             int changed = 0;
             foreach (Student s in selected)
             {
@@ -2121,7 +2121,7 @@ namespace ClassSeating.WinUI.Pages
                     : "所选学生已经都在该小组");
                 return;
             }
-            if (!_state.PushUndo("移动到小组")) return;
+            if (!_state.PushUndo(ClassAction.MoveStudentToGroup)) return;
             int changed = 0;
             foreach (Student s in selected)
             {
@@ -2182,7 +2182,7 @@ namespace ClassSeating.WinUI.Pages
         /// <summary>“更多 → 批量修改选中学生…”与右键菜单同一入口。</summary>
         private async void MenuBulkEdit_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "批量修改学生", BulkEditSelectedAsync);
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.BulkEditStudents, BulkEditSelectedAsync);
         }
 
         /// <summary>“更多 → 粘贴导入学生”与列表空白处右键菜单同一入口。</summary>
@@ -2219,7 +2219,7 @@ namespace ClassSeating.WinUI.Pages
                 if (i > 0) sb.AppendLine();
                 sb.Append(ClipboardText.SingleLine(selected[i].Name));
             }
-            CopyToClipboard(sb.ToString(), "学生姓名", selected.Count + " 人");
+            CopyToClipboard(sb.ToString(), CopyObject.RosterNames, selected.Count + " 人");
         }
 
         private void CopySelectedDetails()
@@ -2264,16 +2264,16 @@ namespace ClassSeating.WinUI.Pages
                 }
                 sb.AppendLine();
             }
-            CopyToClipboard(sb.ToString(), "学生详细信息", selected.Count + " 人（制表符分隔，含座位列）");
+            CopyToClipboard(sb.ToString(), CopyObject.RosterDetails, selected.Count + " 人（制表符分隔，含座位列）");
         }
 
-        private void CopyToClipboard(string text, string what, string detail)
+        private void CopyToClipboard(string text, CopyObject what, string detail)
         {
             // 与班级库“已复制路径：X”同一句式：点名复制了什么内容、覆盖多少人。
             if (ClipboardHelper.SetText(text))
                 _state.RaiseStatus(ClassDocumentFeedback.CopyStatus(what, detail));
             else
-                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(what));
         }
 
         private void CopySelectedForTransfer()
@@ -2285,7 +2285,7 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             string json = CrossClassClipboard.BuildJson(null, selected);
-            CopyToClipboard(json, "转班用学生名单",
+            CopyToClipboard(json, CopyObject.TransferRoster,
                 selected.Count + " 人（可在其他班级“粘贴导入学生”）");
         }
 

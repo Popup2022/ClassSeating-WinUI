@@ -208,8 +208,12 @@ namespace ClassSeating.WinUI.Pages
             }
         }
 
-        /// <summary>按钮、菜单与列表快捷键共用的快照修改守卫，避免排座中/演示模式/无班级时仍打开对话框或改动预览状态。</summary>
-        private bool EnsureSnapshotsEditable()
+        /// <summary>
+        /// 按钮、菜单与列表快捷键共用的快照修改守卫，避免排座中/演示模式/无班级时仍打开对话框或改动预览状态。
+        /// <paramref name="action"/> 由调用方给出（保存/恢复/复制/重命名/删除/清空），拦截语因此点名
+        /// 用户这次真正要做的动作，不再一律说「修改快照」；动词仍只取自 <see cref="ClassActions.Name"/>。
+        /// </summary>
+        private bool EnsureSnapshotsEditable(ClassAction action)
         {
             if (!HasClass)
             {
@@ -218,12 +222,12 @@ namespace ClassSeating.WinUI.Pages
             }
             if (_state.IsPresentationMode)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.PresentationBlocked("修改快照"));
+                _state.RaiseStatus(ClassDocumentFeedback.PresentationBlocked(action));
                 return false;
             }
             if (_state.IsArranging)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("修改快照"));
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(action));
                 return false;
             }
             return true;
@@ -243,6 +247,12 @@ namespace ClassSeating.WinUI.Pages
                 return false;
             }
             return confirm.Ok;
+        }
+
+        /// <summary>确认框标题的动作名枚举版（第 61 轮）：标题与拦截语、撤销栈取同一处说法。</summary>
+        private Task<bool> ConfirmDestructiveAsync(ClassAction title, string message, string primaryText)
+        {
+            return ConfirmDestructiveAsync(ClassActions.Name(title), message, primaryText);
         }
 
         private void RefreshAll()
@@ -575,7 +585,7 @@ namespace ClassSeating.WinUI.Pages
         private string SnapshotReadOnlyNote()
         {
             return ShortcutConsistency.ReadOnlyNote(HasClass, _state.IsArranging,
-                _state.IsPresentationMode, false, "改快照");
+                _state.IsPresentationMode, false, ClassAction.EditSnapshotShort);
         }
 
         /// <summary>“保存当前布局”的悬停说明：预览态下额外说明为什么此刻不能保存。</summary>
@@ -769,8 +779,8 @@ namespace ClassSeating.WinUI.Pages
                 TxtClassName.Text = _state.Class.Name ?? "";
                 _suppressNameChange = false;
                 _state.RaiseStatus(_state.IsPresentationMode
-                    ? ClassDocumentFeedback.PresentationBlocked("修改班级名称")
-                    : ClassDocumentFeedback.ArrangingBlocked("修改班级名称"));
+                    ? ClassDocumentFeedback.PresentationBlocked(ClassAction.RenameClass)
+                    : ClassDocumentFeedback.ArrangingBlocked(ClassAction.RenameClass));
                 return;
             }
             _state.RenameClass(text);
@@ -827,17 +837,17 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnClearSeats_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "清空座位", async () =>
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.ClearSeat, async () =>
             {
                 ClassGroup group = _state.Class;
                 if (group == null || group.Classroom == null) return;
                 if (_state.Settings.ConfirmOnClear)
                 {
-                    if (!await ConfirmDestructiveAsync("清空座位",
+                    if (!await ConfirmDestructiveAsync(ClassAction.ClearSeat,
                         "确定清空所有座位上的学生吗？" + ConfirmDialogText.UndoableTail, "清空")) return;
                     if (!ReferenceEquals(_state.Class, group))
                     {
-                        _state.RaiseStatus("班级已切换，本次清空已取消");
+                        _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.ClearSeat));
                         return;
                     }
                 }
@@ -1047,7 +1057,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (_state.IsArranging)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("打开座位菜单"));
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.OpenSeatMenu));
                 return;
             }
             MenuFlyout flyout = new();
@@ -1060,7 +1070,7 @@ namespace ClassSeating.WinUI.Pages
                 };
                 assign.Click += async (_, _) =>
                 {
-                    await DialogHelper.RunGuardedAsync(this.XamlRoot, "安排学生",
+                    await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.AssignStudent,
                         () => PickAndAssignAsync(seat));
                 };
                 flyout.Items.Add(assign);
@@ -1071,7 +1081,7 @@ namespace ClassSeating.WinUI.Pages
                     Student student = seat.Student;
                     edit.Click += async (_, _) =>
                     {
-                        await DialogHelper.RunGuardedAsync(this.XamlRoot, "编辑学生", async () =>
+                        await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.EditStudent, async () =>
                         {
                             ClassGroup group = _state.Class;
                             if (group == null) return;
@@ -1080,7 +1090,7 @@ namespace ClassSeating.WinUI.Pages
                             if (edited == null) return;
                             if (!ReferenceEquals(_state.Class, group))
                             {
-                                _state.RaiseStatus("班级已切换，本次编辑已取消");
+                                _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.EditStudent));
                                 return;
                             }
                             // 撤销/重做会整体替换学生列表；按 Id 取回活学生，不能把字段写回旧引用。
@@ -1095,7 +1105,7 @@ namespace ClassSeating.WinUI.Pages
                                 _state.RaiseStatus("学生信息没有变化");
                                 return;
                             }
-                            if (!_state.PushUndo("编辑学生")) return;
+                            if (!_state.PushUndo(ClassAction.EditStudent)) return;
                             StudentEditorDialog.CopyEditableFields(edited, liveStudent);
                             _state.MarkDirty();
                             _state.RaiseSeatingChanged();
@@ -1122,7 +1132,7 @@ namespace ClassSeating.WinUI.Pages
 
                     if (fixedRule != null)
                     {
-                        MenuFlyoutItem unfix = new() { Text = "取消固定位置" };
+                        MenuFlyoutItem unfix = new() { Text = ClassActions.Name(ClassAction.UnfixSeatPosition) };
                         unfix.Click += (_, _) => { ClearSeatFixed(seat.Student); };
                         flyout.Items.Add(unfix);
                     }
@@ -1166,12 +1176,12 @@ namespace ClassSeating.WinUI.Pages
                     }
                     if (!targetActive && liveSeat.IsActive && liveSeat.Student != null)
                     {
-                        if (!await ConfirmDestructiveAsync("停用座位",
+                        if (!await ConfirmDestructiveAsync(ClassAction.DisableSeat,
                             ConfirmDialogText.SeatDisableSingle(liveSeat.Student.Name,
                                 SeatEditFeedback.FixedSeatDisableNote(group, liveSeat)), "停用")) return;
                         if (!ReferenceEquals(_state.Class, group))
                         {
-                            _state.RaiseStatus("班级已切换，本次操作已取消");
+                            _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.DisableSeat));
                             return;
                         }
                         liveSeat = _state.ResolveLiveSeat(seat);
@@ -1324,7 +1334,7 @@ namespace ClassSeating.WinUI.Pages
             }
             if (!ReferenceEquals(_state.Class, group))
             {
-                _state.RaiseStatus("班级已切换，本次安排已取消");
+                _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.AssignStudent));
                 return;
             }
             if (result == ContentDialogResult.Primary)
@@ -1391,7 +1401,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("该学生已经固定在此座位");
                 return;
             }
-            if (!_state.PushUndo("固定位置")) return;
+            if (!_state.PushUndo(ClassAction.FixSeatPosition)) return;
             if (rule != null && (rule.StudentIds == null || rule.StudentIds.Count != 1))
             {
                 // 固定位置规则只能对应一个目标座位；旧规则若含多名学生，先把当前学生拆出来。
@@ -1433,7 +1443,7 @@ namespace ClassSeating.WinUI.Pages
             student = liveStudent;
             SeatingRule rule = FindFixedRule(student);
             if (rule == null) return;
-            if (!_state.PushUndo("取消固定位置")) return;
+            if (!_state.PushUndo(ClassAction.UnfixSeatPosition)) return;
             rule.StudentIds?.Remove(student.Id);
             if (rule.StudentIds == null || rule.StudentIds.Count == 0)
             {
@@ -1665,7 +1675,7 @@ namespace ClassSeating.WinUI.Pages
                 SnapshotLifecycleFeedback.DuplicateTip, canEdit ? "" : readOnly));
             duplicate.Click += (_, _) =>
             {
-                if (!EnsureSnapshotsEditable()) return;
+                if (!EnsureSnapshotsEditable(ClassAction.DuplicateSnapshot)) return;
                 _state.DuplicateSnapshot(index);
             };
             flyout.Items.Add(duplicate);
@@ -1684,7 +1694,7 @@ namespace ClassSeating.WinUI.Pages
                 SnapshotLifecycleFeedback.RenameTip, canEdit ? "" : readOnly));
             rename.Click += (_, _) =>
             {
-                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.RenameSnapshot,
                     () => RenameSnapshotAt(index));
             };
             flyout.Items.Add(rename);
@@ -1698,7 +1708,7 @@ namespace ClassSeating.WinUI.Pages
                 SnapshotLifecycleFeedback.DeleteTip, canEdit ? "" : readOnly));
             delete.Click += (_, _) =>
             {
-                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.DeleteSnapshot,
                     () => DeleteSnapshotAt(index));
             };
             flyout.Items.Add(delete);
@@ -1784,7 +1794,11 @@ namespace ClassSeating.WinUI.Pages
             }
             if (e.Key != VirtualKey.Enter && e.Key != VirtualKey.F2 && e.Key != VirtualKey.Delete) return;
             e.Handled = true;
-            if (!EnsureSnapshotsEditable()) return;
+            // 先按按键确定这次是哪个快照动作，守卫才能说出「不能恢复/重命名/删除快照」，
+            // 而不是笼统回答「不能修改快照」。
+            ClassAction verb = e.Key == VirtualKey.Enter ? ClassAction.RestoreSnapshot
+                : (e.Key == VirtualKey.F2 ? ClassAction.RenameSnapshot : ClassAction.DeleteSnapshot);
+            if (!EnsureSnapshotsEditable(verb)) return;
             int index = SelectedSnapshotIndex;
             if (index < 0 || index >= _state.Class.Snapshots.Count) return;
             if (e.Key == VirtualKey.Enter)
@@ -1793,12 +1807,12 @@ namespace ClassSeating.WinUI.Pages
             }
             else if (e.Key == VirtualKey.F2)
             {
-                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.RenameSnapshot,
                     () => RenameSnapshotAt(index));
             }
             else if (e.Key == VirtualKey.Delete)
             {
-                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",
+                _ = DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.DeleteSnapshot,
                     () => DeleteSnapshotAt(index));
             }
         }
@@ -1874,14 +1888,14 @@ namespace ClassSeating.WinUI.Pages
         private void CopyToClipboard(string text, string snapshotName)
         {
             if (ClipboardHelper.SetText(text))
-                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus("快照信息", snapshotName));
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus(CopyObject.SnapshotInfo, snapshotName));
             else
-                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(CopyObject.SnapshotInfo));
         }
 
         private void BtnSaveSnapshot_Click(object sender, RoutedEventArgs e)
         {
-            if (!EnsureSnapshotsEditable()) return;
+            if (!EnsureSnapshotsEditable(ClassAction.SaveSnapshot)) return;
             if (_previewing)
             {
                 _state.RaiseStatus("正在预览快照，请先退出预览再保存当前布局");
@@ -1907,7 +1921,7 @@ namespace ClassSeating.WinUI.Pages
 
         private void RestoreSnapshotAt(int index)
         {
-            if (!EnsureSnapshotsEditable()) return;
+            if (!EnsureSnapshotsEditable(ClassAction.RestoreSnapshot)) return;
             SeatingSnapshot snap = _state.Class.GetSnapshot(index);
             if (snap == null)
             {
@@ -1922,13 +1936,13 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnRenameSnapshot_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "重命名快照",
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.RenameSnapshot,
                 () => RenameSnapshotAt(SelectedSnapshotIndex));
         }
 
         private async Task RenameSnapshotAt(int index)
         {
-            if (!EnsureSnapshotsEditable()) return;
+            if (!EnsureSnapshotsEditable(ClassAction.RenameSnapshot)) return;
             ClassGroup group = _state.Class;
             SeatingSnapshot snap = group.GetSnapshot(index);
             if (snap == null)
@@ -1936,7 +1950,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus("请先在右侧选择一个快照");
                 return;
             }
-            string name = await DialogHelper.InputAsync(this.XamlRoot, "重命名快照", "快照名称", snap.Name,
+            string name = await DialogHelper.InputAsync(this.XamlRoot, ClassAction.RenameSnapshot, "快照名称", snap.Name,
                 "快照名称不能为空。");
             if (name == null) return;
             if (string.IsNullOrWhiteSpace(name))
@@ -1953,7 +1967,7 @@ namespace ClassSeating.WinUI.Pages
             }
             if (!ReferenceEquals(_state.Class, group))
             {
-                _state.RaiseStatus("班级已切换，本次重命名已取消");
+                _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.RenameSnapshot));
                 return;
             }
             int current = string.IsNullOrEmpty(snap.Id)
@@ -1972,13 +1986,13 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnDeleteSnapshot_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "删除快照",
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.DeleteSnapshot,
                 () => DeleteSnapshotAt(SelectedSnapshotIndex));
         }
 
         private async Task DeleteSnapshotAt(int index)
         {
-            if (!EnsureSnapshotsEditable()) return;
+            if (!EnsureSnapshotsEditable(ClassAction.DeleteSnapshot)) return;
             ClassGroup group = _state.Class;
             SeatingSnapshot snap = group.GetSnapshot(index);
             if (snap == null)
@@ -1987,7 +2001,7 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             string shown = SnapshotLifecycleFeedback.DisplayName(snap);
-            if (!await ConfirmDestructiveAsync("删除快照",
+            if (!await ConfirmDestructiveAsync(ClassAction.DeleteSnapshot,
                 "确定删除快照“" + shown + "”吗？" + ConfirmDialogText.UndoableTail, "删除")) return;
             if (!ReferenceEquals(_state.Class, group))
             {
@@ -2010,17 +2024,17 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnClearSnapshots_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(this.XamlRoot, "清空快照", async () =>
+            await DialogHelper.RunGuardedAsync(this.XamlRoot, ClassAction.ClearSnapshots, async () =>
             {
-                if (!EnsureSnapshotsEditable()) return;
+                if (!EnsureSnapshotsEditable(ClassAction.ClearSnapshots)) return;
                 ClassGroup group = _state.Class;
                 if (group == null || group.Snapshots.Count == 0) return;
-                if (!await ConfirmDestructiveAsync("清空快照",
+                if (!await ConfirmDestructiveAsync(ClassAction.ClearSnapshots,
                     "确定清空全部 " + group.Snapshots.Count + " 条快照吗？" + ConfirmDialogText.UndoableTail,
                     "清空")) return;
                 if (!ReferenceEquals(_state.Class, group))
                 {
-                    _state.RaiseStatus("班级已切换，本次清空已取消");
+                    _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.ClearSnapshots));
                     return;
                 }
                 if (_state.ClearSnapshots())

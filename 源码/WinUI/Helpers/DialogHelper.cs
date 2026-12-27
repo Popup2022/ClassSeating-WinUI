@@ -233,6 +233,15 @@ namespace ClassSeating.WinUI.Helpers
             }
         }
 
+        /// <summary>
+        /// 异常兜底执行的动作名枚举版（第 61 轮）：错误框标题与崩溃日志标签都取
+        /// <see cref="ClassActions.Name"/>，与拦截语、撤销栈同一处说法。
+        /// </summary>
+        public static Task RunSafeAsync(XamlRoot root, ClassAction actionName, Func<Task> action)
+        {
+            return RunSafeAsync(root, ClassActions.Name(actionName), action);
+        }
+
         private static async Task ReportActionErrorAsync(XamlRoot root, string actionName, Exception ex)
         {
             try
@@ -278,6 +287,47 @@ namespace ClassSeating.WinUI.Helpers
                     ActiveActions.Remove(key);
                 }
             }
+        }
+
+        /// <summary>
+        /// 动作名枚举版（第 61 轮）：标题与重入键都取 <see cref="ClassActions.Name"/>，
+        /// 新入口不能再就地写一条只属于自己的动作名。运行时合成的名字（如「启用第 3 排座位」）
+        /// 仍走 <see cref="RunGuardedAsync(XamlRoot, string, Func{Task})"/>。
+        /// </summary>
+        public static Task RunGuardedAsync(XamlRoot root, ClassAction actionName, Func<Task> action)
+        {
+            return RunGuardedAsync(root, ClassActions.Name(actionName), action);
+        }
+
+        /// <summary>
+        /// 对话框标题/动作名的枚举转发（第 61 轮）：标题只能取 <see cref="ClassActions.Name"/>，
+        /// 与拦截语、撤销栈、菜单项同一处说法；输出的标题文字与本轮之前的字面量逐字相同。
+        /// </summary>
+        public static Task ShowMessageAsync(XamlRoot root, ClassAction title, string message,
+            string closeText = "确定")
+        {
+            return ShowMessageAsync(root, ClassActions.Name(title), message, closeText);
+        }
+
+        /// <summary>确认对话框的动作名枚举版。</summary>
+        public static Task<bool> ConfirmAsync(XamlRoot root, ClassAction title, string message,
+            string primaryText = "确定", bool destructive = false)
+        {
+            return ConfirmAsync(root, ClassActions.Name(title), message, primaryText, destructive);
+        }
+
+        /// <summary>带错误回传的确认对话框动作名枚举版。</summary>
+        public static Task<ConfirmResult> ConfirmWithErrorAsync(XamlRoot root, ClassAction title, string message,
+            string primaryText = "确定", bool destructive = false)
+        {
+            return ConfirmWithErrorAsync(root, ClassActions.Name(title), message, primaryText, destructive);
+        }
+
+        /// <summary>文本输入对话框的动作名枚举版。</summary>
+        public static Task<string> InputAsync(XamlRoot root, ClassAction title, string label, string initial,
+            string requiredError = null)
+        {
+            return InputAsync(root, ClassActions.Name(title), label, initial, requiredError);
         }
 
         /// <summary>

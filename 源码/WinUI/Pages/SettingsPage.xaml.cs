@@ -465,7 +465,7 @@ namespace ClassSeating.WinUI.Pages
                 };
                 follow.Click += (_, _) =>
                 {
-                    if (!_state.PushUndo("修改班级设置"))
+                    if (!_state.PushUndo(ClassAction.EditClassSettings))
                     {
                         LblSaved.Text = WorkflowText.SettingsClassChangeBlockedNote(false);
                         return;
@@ -723,7 +723,7 @@ namespace ClassSeating.WinUI.Pages
                 string globalValue = GetGlobalSetting(key);
                 string current = _state.Class.GetSetting(key, globalValue);
                 if (current == value) return false;
-                if (!_state.PushUndo("修改班级设置"))
+                if (!_state.PushUndo(ClassAction.EditClassSettings))
                 {
                     _classChangeBlocked = true;
                     return false;
@@ -1284,7 +1284,7 @@ namespace ClassSeating.WinUI.Pages
             }
             if (!reset.Ok) return;
 
-            if (classSettingsWillChange && !_state.PushUndo("修改班级设置"))
+            if (classSettingsWillChange && !_state.PushUndo(ClassAction.EditClassSettings))
             {
                 LblSaved.Text = WorkflowText.SettingsClassChangeBlockedNote(false);
                 return;

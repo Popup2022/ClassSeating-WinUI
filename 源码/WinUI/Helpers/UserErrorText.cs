@@ -15,6 +15,15 @@ namespace ClassSeating.WinUI.Helpers
             "程序遇到未预期的错误，操作未完成。请稍后重试；如问题持续出现，请查看错误日志。";
         public const string UnknownFailure = "程序遇到未知错误，操作未完成。请稍后重试。";
 
+        /// <summary>
+        /// 动作名枚举版（第 61 轮）：错误说明里的动作名与拦截语、撤销栈同一处取值；
+        /// 传入的字面量不变，因此用户可见文字逐字相同。
+        /// </summary>
+        public static string Describe(Exception ex, ClassAction action, string filePath = null)
+        {
+            return Describe(ex, ClassActions.Name(action), filePath);
+        }
+
         public static string Describe(Exception ex, string action = "完成操作", string filePath = null)
         {
             if (ex == null) return UnknownFailure;

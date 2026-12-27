@@ -1015,7 +1015,7 @@ namespace ClassSeating.WinUI.Pages
                 }
                 else
                 {
-                    _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                    _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(CopyObject.Path));
                 }
             };
             flyout.Items.Add(copy);

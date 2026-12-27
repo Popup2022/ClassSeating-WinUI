@@ -323,7 +323,7 @@ namespace ClassSeating.WinUI.Pages
         public async Task<bool> ConfirmDiscardDraftBeforeHistoryAsync(string actionName, XamlRoot dialogRoot = null)
         {
             if (!_editorDirty) return true;
-            string action = string.IsNullOrEmpty(actionName) ? "撤销" : actionName;
+            string action = string.IsNullOrEmpty(actionName) ? ClassActions.Name(ClassAction.Undo) : actionName;
             _dialogRootOverride = dialogRoot;
             try
             {
@@ -368,8 +368,14 @@ namespace ClassSeating.WinUI.Pages
         private bool EnsureCurrentClass(ClassGroup group, string actionName)
         {
             if (ReferenceEquals(_state.Class, group)) return true;
-            _state.RaiseStatus("班级已切换，本次" + actionName + "已取消");
+            _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(actionName));
             return false;
+        }
+
+        /// <summary>动作名枚举版（第 61 轮）：取消提示里的动作名与拦截语、撤销栈取同一处。</summary>
+        private bool EnsureCurrentClass(ClassGroup group, ClassAction actionName)
+        {
+            return EnsureCurrentClass(group, ClassActions.Name(actionName));
         }
 
         /// <summary>
@@ -401,6 +407,12 @@ namespace ClassSeating.WinUI.Pages
                 return false;
             }
             return result.Ok;
+        }
+
+        /// <summary>确认框标题的动作名枚举版（第 61 轮）：标题、取消提示与拦截语共用同一处说法。</summary>
+        private Task<bool> ConfirmDestructiveAsync(ClassAction title, string message, string primaryText)
+        {
+            return ConfirmDestructiveAsync(ClassActions.Name(title), message, primaryText);
         }
 
         public void OnPageDeactivated()
@@ -1634,7 +1646,7 @@ namespace ClassSeating.WinUI.Pages
                 _suppress = false;
                 return;
             }
-            if (!_state.PushUndo(box.IsChecked == true ? "启用规则" : "停用规则"))
+            if (!_state.PushUndo(box.IsChecked == true ? ClassAction.EnableRule : ClassAction.DisableRule))
             {
                 _suppress = true;
                 box.IsChecked = rule.IsEnabled;
@@ -2668,7 +2680,7 @@ namespace ClassSeating.WinUI.Pages
             }
             string pickedValue = BuildValue();
             if (string.IsNullOrEmpty(pickedValue)) return;
-            if (!EnsureCurrentClass(group, "选择座位范围")) return;
+            if (!EnsureCurrentClass(group, ClassAction.PickSeatRange)) return;
             TxtSeatRangeValue.Text = pickedValue;
             UpdateSeatRangeHint();
         }
@@ -2974,7 +2986,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnGoParent_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "打开所属规则组", async () =>
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.OpenOwningFolder, async () =>
             {
                 ClassGroup group = _state.Class;
                 if (_editing == null || group == null) return;
@@ -2982,7 +2994,7 @@ namespace ClassSeating.WinUI.Pages
                 if (parents.Count == 0) return;
                 SeatingRule parent = parents[0];
                 if (!await ConfirmDiscardEditorAsync()) return;
-                if (!EnsureCurrentClass(group, "打开所属规则组")) return;
+                if (!EnsureCurrentClass(group, ClassAction.OpenOwningFolder)) return;
                 SeatingRule liveParent = RuleTree.Find(group.Rules, parent.Id);
                 if (liveParent == null)
                 {
@@ -3196,7 +3208,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnApply_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "保存规则", ApplyCurrentRuleAsync);
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.SaveRule, ApplyCurrentRuleAsync);
         }
 
         private async Task ApplyCurrentRuleAsync()
@@ -3300,7 +3312,7 @@ namespace ClassSeating.WinUI.Pages
                     + "人数较多时判定计算量也会明显增加，建议手动指定。仍要保存吗？");
                 if (!ok) return;
             }
-            if (!EnsureCurrentClass(group, "保存规则")) return;
+            if (!EnsureCurrentClass(group, ClassAction.SaveRule)) return;
 
             // 自定义备注（没有可执行条件）不参与评分，也不要求座位范围。
             bool customNote = info.Type == RuleType.Custom && rule.IsCustomNote();
@@ -3336,7 +3348,7 @@ namespace ClassSeating.WinUI.Pages
                     "这条规则目前没有被任何规则组引用。选择“仅作为子规则生效”会让它不参与排座评价。仍要保存吗？");
                 if (!ok) return;
             }
-            if (!EnsureCurrentClass(group, "保存规则")) return;
+            if (!EnsureCurrentClass(group, ClassAction.SaveRule)) return;
 
             liveEditing = _editing == null ? null : RuleTree.Find(rules, _editing.Id);
             if (_editing != null && liveEditing == null)
@@ -3359,7 +3371,7 @@ namespace ClassSeating.WinUI.Pages
             }
 
             // 按 Id 查找原规则：上移/下移/增删之后下标会失效，不能直接用它定位
-            if (!_state.PushUndo(_editing == null ? "新建规则" : "保存规则")) return;
+            if (!_state.PushUndo(_editing == null ? ClassAction.NewRule : ClassAction.SaveRule)) return;
             int editIndex = liveEditing == null ? -1 : rules.FindIndex(r => r.Id == liveEditing.Id);
             if (editIndex >= 0) rules[editIndex] = rule;
             else rules.Add(rule);
@@ -3489,7 +3501,7 @@ namespace ClassSeating.WinUI.Pages
         private async void BtnNewFolder_Click(object sender, RoutedEventArgs e)
         {
             if (_state.Class == null) return;
-            await DialogHelper.RunGuardedAsync(DialogRoot, "新建规则架",
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.NewFolder,
                 () => CreateFolderAsync(GetSelectedFolder()));
         }
 
@@ -3506,17 +3518,17 @@ namespace ClassSeating.WinUI.Pages
             string label = parent == null
                 ? "规则架名称（可再嵌套子规则架）"
                 : "在“" + parent.Name + "”中新建子规则架";
-            string name = await DialogHelper.InputAsync(DialogRoot, "新建规则架", label, "新规则架",
+            string name = await DialogHelper.InputAsync(DialogRoot, ClassAction.NewFolder, label, "新规则架",
                 "规则架名称不能为空。");
             if (string.IsNullOrWhiteSpace(name)) return;
-            if (!EnsureCurrentClass(group, "新建规则架")) return;
+            if (!EnsureCurrentClass(group, ClassAction.NewFolder)) return;
             if (parent != null && (group.RuleFolders == null
                 || !group.RuleFolders.Exists(f => f != null && f.Id == parent.Id)))
             {
                 _state.RaiseStatus("目标规则架已不存在，本次新建已取消");
                 return;
             }
-            if (!_state.PushUndo("新建规则架")) return;
+            if (!_state.PushUndo(ClassAction.NewFolder)) return;
             group.RuleFolders ??= [];
             RuleFolder folder = new()
             {
@@ -3535,16 +3547,16 @@ namespace ClassSeating.WinUI.Pages
 
         private async void RenameFolderAsync(RuleFolder folder)
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "重命名规则架", async () =>
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.RenameFolder, async () =>
             {
                 ClassGroup group = _state.Class;
                 if (folder == null || group == null) return;
                 if (BlockedByReadOnly()) return;
-                string name = await DialogHelper.InputAsync(DialogRoot, "重命名规则架", "规则架名称", folder.Name,
+                string name = await DialogHelper.InputAsync(DialogRoot, ClassAction.RenameFolder, "规则架名称", folder.Name,
                     "规则架名称不能为空。");
                 if (string.IsNullOrWhiteSpace(name)) return;
                 name = name.Trim();
-                if (!EnsureCurrentClass(group, "重命名规则架")) return;
+                if (!EnsureCurrentClass(group, ClassAction.RenameFolder)) return;
                 RuleFolder liveFolder = group.RuleFolders?.Find(f => f != null && f.Id == folder.Id);
                 if (liveFolder == null)
                 {
@@ -3556,7 +3568,7 @@ namespace ClassSeating.WinUI.Pages
                     _state.RaiseStatus(ConfirmDialogText.UnchangedStatus("规则架名称"));
                     return;
                 }
-                if (!_state.PushUndo("重命名规则架")) return;
+                if (!_state.PushUndo(ClassAction.RenameFolder)) return;
                 liveFolder.Name = name;
                 _state.MarkDirty();
                 _state.RaiseSeatingChanged();
@@ -3567,7 +3579,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void DeleteFolderAsync(RuleFolder folder)
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "删除规则架", async () =>
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.DeleteFolder, async () =>
             {
                 ClassGroup group = _state.Class;
                 if (folder == null || group == null) return;
@@ -3575,9 +3587,9 @@ namespace ClassSeating.WinUI.Pages
                 int ruleCount = CountRulesInFolder(folder.Id);
                 int childCount = group.RuleFolders == null ? 0
                     : group.RuleFolders.Count(f => f.ParentId == folder.Id);
-                if (!await ConfirmDestructiveAsync("删除规则架",
+                if (!await ConfirmDestructiveAsync(ClassAction.DeleteFolder,
                     ConfirmDialogText.FolderDeleteConfirm(folder.Name, ruleCount, childCount), "删除")) return;
-                if (!EnsureCurrentClass(group, "删除规则架")) return;
+                if (!EnsureCurrentClass(group, ClassAction.DeleteFolder)) return;
                 RuleFolder liveFolder = group.RuleFolders?.Find(f => f != null && f.Id == folder.Id);
                 if (liveFolder == null)
                 {
@@ -3586,7 +3598,7 @@ namespace ClassSeating.WinUI.Pages
                     return;
                 }
 
-                if (!_state.PushUndo("删除规则架")) return;
+                if (!_state.PushUndo(ClassAction.DeleteFolder)) return;
                 string parentId = liveFolder.ParentId ?? "";
                 foreach (SeatingRule rule in group.Rules)
                     if (string.Equals(rule.FolderId, liveFolder.Id, StringComparison.Ordinal))
@@ -3692,7 +3704,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus(RuleShelfFeedback.MoveUnchangedStatus(targetName));
                 return;
             }
-            if (!_state.PushUndo("移动规则到规则架")) return;
+            if (!_state.PushUndo(ClassAction.MoveRuleToFolder)) return;
             rule.FolderId = folderId;
             if (!string.IsNullOrEmpty(folderId)) _collapsedFolders.Remove(folderId);
             _state.MarkDirty();
@@ -3719,7 +3731,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus(RuleShelfFeedback.FolderMoveCycleStatus(folder.Name));
                 return;
             }
-            if (!_state.PushUndo("移动规则架")) return;
+            if (!_state.PushUndo(ClassAction.MoveFolder)) return;
             folder.ParentId = parentId;
             if (!string.IsNullOrEmpty(parentId)) _collapsedFolders.Remove(parentId);
             _state.MarkDirty();
@@ -3785,7 +3797,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus(RuleShelfFeedback.BatchEnabledUnchangedStatus(enabled, rules.Count));
                 return;
             }
-            if (!_state.PushUndo(enabled ? "批量启用规则" : "批量停用规则")) return;
+            if (!_state.PushUndo(enabled ? ClassAction.BatchEnableRules : ClassAction.BatchDisableRules)) return;
             int changed = 0;
             foreach (SeatingRule rule in rules)
             {
@@ -3801,7 +3813,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BatchDeleteChecked()
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "批量删除规则", async () =>
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.BatchDeleteRules, async () =>
             {
                 if (BlockedByReadOnly()) return;
                 ClassGroup group = _state.Class;
@@ -3812,9 +3824,9 @@ namespace ClassSeating.WinUI.Pages
                     return;
                 }
                 if (group == null) return;
-                if (!await ConfirmDestructiveAsync("批量删除规则",
+                if (!await ConfirmDestructiveAsync(ClassAction.BatchDeleteRules,
                     RuleShelfFeedback.BatchDeleteConfirm(group, rules), "删除")) return;
-                if (!EnsureCurrentClass(group, "批量删除规则")) return;
+                if (!EnsureCurrentClass(group, ClassAction.BatchDeleteRules)) return;
 
                 // 撤销/重做会替换规则对象，只保留按 Id 仍存在于当前列表中的活规则。
                 List<SeatingRule> liveRules = [];
@@ -3832,7 +3844,7 @@ namespace ClassSeating.WinUI.Pages
                     return;
                 }
 
-                if (!_state.PushUndo("批量删除规则")) return;
+                if (!_state.PushUndo(ClassAction.BatchDeleteRules)) return;
                 foreach (SeatingRule rule in liveRules)
                 {
                     List<string> childIds = rule.ChildRuleIds == null ? [] : [.. rule.ChildRuleIds];
@@ -3989,7 +4001,7 @@ namespace ClassSeating.WinUI.Pages
                 _state.RaiseStatus(RuleShelfFeedback.BatchMoveUnchangedStatus(targetName, rules.Count));
                 return;
             }
-            if (!_state.PushUndo("批量移动规则")) return;
+            if (!_state.PushUndo(ClassAction.BatchMoveRules)) return;
             int moved = 0;
             foreach (SeatingRule rule in rules)
             {
@@ -4077,7 +4089,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnNewRule_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "新建规则", async () =>
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.NewRule, async () =>
             {
                 ClassGroup group = _state.Class;
                 if (group == null) return;
@@ -4131,7 +4143,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnDuplicateRule_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "复制规则", async () =>
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.DuplicateRule, async () =>
             {
                 if (BlockedByReadOnly()) return;
                 SeatingRule source = GetSelectedRule();
@@ -4140,7 +4152,7 @@ namespace ClassSeating.WinUI.Pages
                 if (!await ConfirmDiscardEditorAsync()) return;
                 if (!ReferenceEquals(_state.Class, group))
                 {
-                    _state.RaiseStatus("班级已切换，本次复制已取消");
+                    _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.DuplicateRule));
                     return;
                 }
                 SeatingRule liveSource = RuleTree.Find(group.Rules, source.Id);
@@ -4160,7 +4172,7 @@ namespace ClassSeating.WinUI.Pages
                 copy.Name = RuleEditorFieldPolicy.NextCopyName(RuleTree.DisplayName(liveSource), group.Rules);
                 int index = IndexOfRule(liveSource);
                 if (index < 0 || index >= group.Rules.Count) index = group.Rules.Count - 1;
-                if (!_state.PushUndo("复制规则")) return;
+                if (!_state.PushUndo(ClassAction.DuplicateRule)) return;
                 group.Rules.InsertRange(index + 1, clones);
                 _state.MarkDirty();
                 _state.RaiseSeatingChanged();
@@ -4170,9 +4182,9 @@ namespace ClassSeating.WinUI.Pages
                 QueueFocusRuleList();
                 // 列表内的深拷贝不是复制到剪贴板，点名“副本”与新名字，避免与跨班“复制规则”混成一件事。
                 _state.RaiseStatus(clones.Count > 1
-                    ? ClassDocumentFeedback.CopyStatus("规则组副本", copy.Name
+                    ? ClassDocumentFeedback.CopyStatus(CopyObject.RuleGroupCopy, copy.Name
                         + "（含 " + (clones.Count - 1) + " 条子规则）")
-                    : ClassDocumentFeedback.CopyStatus("规则副本", copy.Name));
+                    : ClassDocumentFeedback.CopyStatus(CopyObject.RuleCopy, copy.Name));
             });
         }
 
@@ -4233,10 +4245,10 @@ namespace ClassSeating.WinUI.Pages
             CollectSubtree(rule, collect);
             string json = CrossClassClipboard.BuildJson(collect, null);
             if (ClipboardHelper.SetText(json))
-                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus("跨班粘贴用规则",
+                _state.RaiseStatus(ClassDocumentFeedback.CopyStatus(CopyObject.CrossClassRules,
                     collect.Count + " 条，可在其他班级的规则页“粘贴规则”"));
             else
-                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(CopyObject.CrossClassRules));
         }
 
         private void CollectSubtree(SeatingRule rule, List<SeatingRule> list)
@@ -4273,7 +4285,7 @@ namespace ClassSeating.WinUI.Pages
             catch (Exception ex)
             {
                 CrashLog.Note("MenuPasteRules", ex.ToString());
-                _state.RaiseStatus("粘贴规则失败：" + UserErrorText.Describe(ex, "粘贴规则"));
+                _state.RaiseStatus("粘贴规则失败：" + UserErrorText.Describe(ex, ClassAction.PasteRule));
             }
             finally
             {
@@ -4299,18 +4311,18 @@ namespace ClassSeating.WinUI.Pages
             }
             if (clipboardError != null)
             {
-                await DialogHelper.ShowMessageAsync(DialogRoot, "粘贴规则",
+                await DialogHelper.ShowMessageAsync(DialogRoot, ClassAction.PasteRule,
                     "读取剪贴板失败：" + clipboardError);
                 return;
             }
             RuleTransferPackage package = CrossClassClipboard.Read(text);
             if (package == null || package.Rules.Count == 0)
             {
-                await DialogHelper.ShowMessageAsync(DialogRoot, "粘贴规则",
+                await DialogHelper.ShowMessageAsync(DialogRoot, ClassAction.PasteRule,
                     "剪贴板中没有可识别的规则数据。请先在另一班级的规则页使用“更多 → 复制规则（含子规则）”。");
                 return;
             }
-            if (!EnsureCurrentClass(group, "粘贴规则")) return;
+            if (!EnsureCurrentClass(group, ClassAction.PasteRule)) return;
 
             List<string> warnings = [];
             HashSet<string> studentIds = new(StringComparer.Ordinal);
@@ -4325,7 +4337,7 @@ namespace ClassSeating.WinUI.Pages
             List<SeatingRule> imported = CrossClassClipboard.ImportRules(package.Rules, studentIds, warnings, folderIds);
             if (imported.Count == 0)
             {
-                await DialogHelper.ShowMessageAsync(DialogRoot, "粘贴规则", "没有可导入的规则。");
+                await DialogHelper.ShowMessageAsync(DialogRoot, ClassAction.PasteRule, "没有可导入的规则。");
                 return;
             }
 
@@ -4347,15 +4359,15 @@ namespace ClassSeating.WinUI.Pages
                 sb.Append("\n\n注意：");
                 foreach (string warning in warnings) sb.Append("\n• ").Append(warning);
             }
-            bool ok = await DialogHelper.ConfirmAsync(DialogRoot, "粘贴规则", sb.ToString(), "导入");
+            bool ok = await DialogHelper.ConfirmAsync(DialogRoot, ClassAction.PasteRule, sb.ToString(), "导入");
             if (!ok) return;
-            if (!EnsureCurrentClass(group, "粘贴规则")) return;
+            if (!EnsureCurrentClass(group, ClassAction.PasteRule)) return;
             // 粘贴后列表选中新导入规则并加载到编辑器；若当前有未应用草稿，先确认放弃，
             // 避免编辑器仍停留在旧规则而列表显示新规则。
             if (!await ConfirmDiscardEditorAsync()) return;
-            if (!EnsureCurrentClass(group, "粘贴规则")) return;
+            if (!EnsureCurrentClass(group, ClassAction.PasteRule)) return;
 
-            if (!_state.PushUndo("粘贴规则")) return;
+            if (!_state.PushUndo(ClassAction.PasteRule)) return;
             group.Rules.AddRange(imported);
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
@@ -4369,13 +4381,13 @@ namespace ClassSeating.WinUI.Pages
 
         private async void ApplyPreset(RulePreset preset)
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "应用规则预设", async () =>
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.ApplyRulePreset, async () =>
             {
                 ClassGroup group = _state.Class;
                 if (group == null || preset == null) return;
                 if (BlockedByReadOnly()) return;
                 if (!await ConfirmDiscardEditorAsync()) return;
-                if (!EnsureCurrentClass(group, "应用预设")) return;
+                if (!EnsureCurrentClass(group, ClassAction.ApplyRulePreset)) return;
                 StringBuilder sb = new();
                 sb.Append(preset.Description).Append("\n\n包含 ").Append(preset.Rules.Count).Append(" 条规则：");
                 for (int i = 0; i < preset.Rules.Count; i++)
@@ -4408,7 +4420,7 @@ namespace ClassSeating.WinUI.Pages
                         _state.RaiseStatus("无法显示预设对话框：" + presetError);
                     return;
                 }
-                if (!EnsureCurrentClass(group, "应用预设")) return;
+                if (!EnsureCurrentClass(group, ClassAction.ApplyRulePreset)) return;
 
                 bool replace = result == ContentDialogResult.Secondary;
                 List<SeatingRule> toAdd = RulePresetApplicator.Instantiate(
@@ -4418,7 +4430,7 @@ namespace ClassSeating.WinUI.Pages
                     _state.RaiseStatus("预设“" + preset.Name + "”中的规则已存在，未重复添加");
                     return;
                 }
-                if (!_state.PushUndo("应用规则预设")) return;
+                if (!_state.PushUndo(ClassAction.ApplyRulePreset)) return;
                 if (replace) group.Rules.Clear();
                 group.Rules.AddRange(toAdd);
                 _editing = null;
@@ -4437,7 +4449,7 @@ namespace ClassSeating.WinUI.Pages
 
         private async void BtnDeleteRule_Click(object sender, RoutedEventArgs e)
         {
-            await DialogHelper.RunGuardedAsync(DialogRoot, "删除规则", async () =>
+            await DialogHelper.RunGuardedAsync(DialogRoot, ClassAction.DeleteRule, async () =>
             {
                 if (BlockedByReadOnly()) return;
                 ClassGroup group = _state.Class;
@@ -4450,9 +4462,9 @@ namespace ClassSeating.WinUI.Pages
                 // 删除规则组不会连带删掉子规则，删除子规则会让上级规则组减员：
                 // 过去确认框只说“可撤销”，用户在结果列表里才发现规则还在/规则组空了。
                 RuleShelfFeedback.RuleDeleteImpact impact = RuleShelfFeedback.AnalyzeRuleDelete(group, rule);
-                if (!await ConfirmDestructiveAsync("删除规则",
+                if (!await ConfirmDestructiveAsync(ClassAction.DeleteRule,
                     RuleShelfFeedback.DeleteRuleConfirm(RuleTree.DisplayName(rule), impact), "删除")) return;
-                if (!EnsureCurrentClass(group, "删除规则")) return;
+                if (!EnsureCurrentClass(group, ClassAction.DeleteRule)) return;
                 // 等待确认期间可能撤销/重做，原引用不再是当前规则列表中的对象。
                 SeatingRule liveRule = RuleTree.Find(group.Rules, rule.Id);
                 if (liveRule == null)
@@ -4465,7 +4477,7 @@ namespace ClassSeating.WinUI.Pages
                 List<string> childIds = liveRule.ChildRuleIds == null
                     ? [] : [.. liveRule.ChildRuleIds];
 
-                if (!_state.PushUndo("删除规则")) return;
+                if (!_state.PushUndo(ClassAction.DeleteRule)) return;
                 group.Rules.Remove(liveRule);
                 foreach (SeatingRule other in group.Rules)
                 {
@@ -4506,7 +4518,7 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             if (!RuleTree.CanMoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, -1)) return;
-            if (!_state.PushUndo("上移规则")) return;
+            if (!_state.PushUndo(ClassAction.MoveRuleUp)) return;
             if (!RuleTree.MoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, -1)) return;
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
@@ -4537,7 +4549,7 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             if (!RuleTree.CanMoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, 1)) return;
-            if (!_state.PushUndo("下移规则")) return;
+            if (!_state.PushUndo(ClassAction.MoveRuleDown)) return;
             if (!RuleTree.MoveSibling(_state.Class.Rules, _state.Class.RuleFolders, rule, 1)) return;
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
@@ -4561,7 +4573,7 @@ namespace ClassSeating.WinUI.Pages
                 return;
             }
             // 只改 Usage 不够：RuleEngine 仍会把它当作某个组合的子规则，必须从所有上级规则组里移除
-            if (!_state.PushUndo("设为独立规则")) return;
+            if (!_state.PushUndo(ClassAction.MakeRuleStandalone)) return;
             foreach (SeatingRule parent in RuleTree.GetParentGroups(_state.Class.Rules, rule.Id))
             {
                 parent.ChildRuleIds?.Remove(rule.Id);
@@ -4629,7 +4641,7 @@ namespace ClassSeating.WinUI.Pages
         {
             if (rule == null) return;
             if (BlockedByReadOnly()) return;
-            if (!_state.PushUndo(rule.IsEnabled ? "停用规则" : "启用规则")) return;
+            if (!_state.PushUndo(rule.IsEnabled ? ClassAction.DisableRule : ClassAction.EnableRule)) return;
             rule.IsEnabled = !rule.IsEnabled;
             _state.MarkDirty();
             _state.RaiseSeatingChanged();
@@ -4704,7 +4716,7 @@ namespace ClassSeating.WinUI.Pages
 
             MenuFlyoutItem paste = new()
             {
-                Text = "粘贴规则",
+                Text = ClassActions.Name(ClassAction.PasteRule),
                 IsEnabled = _state.Class != null && !_pasteBusy && readOnlyNote.Length == 0
             };
             // 与“更多”菜单里的粘贴项共用同一套说法（过去右键菜单只是灰着，不说明为什么）。
@@ -4713,7 +4725,7 @@ namespace ClassSeating.WinUI.Pages
             paste.Click += (_, _) => { MenuPasteRules_Click(null, null); };
             flyout.Items.Add(paste);
 
-            MenuFlyoutSubItem presets = new() { Text = "应用预设" };
+            MenuFlyoutSubItem presets = new() { Text = ClassActions.Name(ClassAction.ApplyRulePreset) };
             FillPresetMenu(presets);
             flyout.Items.Add(presets);
 
@@ -4764,7 +4776,7 @@ namespace ClassSeating.WinUI.Pages
 
             if (parents.Count > 0)
             {
-                MenuFlyoutItem goParent = new() { Text = "打开所属规则组" };
+                MenuFlyoutItem goParent = new() { Text = ClassActions.Name(ClassAction.OpenOwningFolder) };
                 goParent.Click += (_, _) => { BtnGoParent_Click(null, null); };
                 flyout.Items.Add(goParent);
             }
@@ -4869,7 +4881,7 @@ namespace ClassSeating.WinUI.Pages
             flyout.Items.Add(newGroup);
             string shelfNote = RuleShelfFeedback.GuardReason(_state.Class != null,
                 _state.IsPresentationMode, _state.IsArranging);
-            MenuFlyoutItem newFolder = new() { Text = "新建规则架", IsEnabled = shelfNote.Length == 0 };
+            MenuFlyoutItem newFolder = new() { Text = ClassActions.Name(ClassAction.NewFolder), IsEnabled = shelfNote.Length == 0 };
             ToolTipService.SetToolTip(newFolder, RuleShelfFeedback.Compose(
                 "新建一个顶层规则架，只影响列表归类，不改变规则效果", shelfNote));
             newFolder.Click += (_, _) => { BtnNewFolder_Click(null, null); };

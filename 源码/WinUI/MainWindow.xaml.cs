@@ -1094,13 +1094,13 @@ namespace ClassSeating.WinUI
 
         private async void BtnNew_Click(object sender, RoutedEventArgs e)
         {
-            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "新建班级",
-                async () => { await NewTabAsync("新建班级"); });
+            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, ClassAction.NewClass,
+                async () => { await NewTabAsync(ClassAction.NewClass); });
         }
 
         private async void BtnOpen_Click(object sender, RoutedEventArgs e)
         {
-            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "打开班级", async () =>
+            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, ClassAction.OpenClass, async () =>
             {
                 string dir = DefaultUserDialogDirectory.ResolveForCurrentUser(
                     _state.FilePath, AppSettings.GetDefaultDataDirectory());
@@ -1117,14 +1117,14 @@ namespace ClassSeating.WinUI
         private void OpenFile(string path)
         {
             _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                "打开班级", () => OpenFileAsync(path));
+                ClassAction.OpenClass, () => OpenFileAsync(path));
         }
 
         private async Task<bool> OpenFileAsync(string path)
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("打开文件"));
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote(ClassAction.OpenFile));
                 return false;
             }
             try { return await OpenFileCoreAsync(path); }
@@ -1135,7 +1135,7 @@ namespace ClassSeating.WinUI
         {
             if (_state != null && _state.IsArranging)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("打开其他班级"));
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.OpenOtherClass));
                 return false;
             }
             try
@@ -1166,7 +1166,7 @@ namespace ClassSeating.WinUI
                     verifiedLength = -1;
                 }
 
-                if (!await ConfirmRuleDraftBeforeLeaveAsync("打开班级")) return false;
+                if (!await ConfirmRuleDraftBeforeLeaveAsync(ClassAction.OpenClass)) return false;
                 if (!PersistActiveTab()) return false;
                 DocumentTab previous = _activeTab;
                 DocumentTab tab = CreateTab(fullPath, null);
@@ -1315,13 +1315,13 @@ namespace ClassSeating.WinUI
             }
             if (_state.IsArranging)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("修改班级信息"));
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.EditClassInfo));
                 return;
             }
             // 与名单/座位编辑同一入口守卫：演示模式下不收集输入，避免用户填完一整张表才被拦下。
             if (_state.IsPresentationMode)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.PresentationBlocked("修改班级信息"));
+                _state.RaiseStatus(ClassDocumentFeedback.PresentationBlocked(ClassAction.EditClassInfo));
                 return;
             }
             ClassGroup cls = _state.Class;
@@ -1384,7 +1384,7 @@ namespace ClassSeating.WinUI
 
             if (!ReferenceEquals(_state.Class, cls))
             {
-                _state.RaiseStatus("班级已切换，本次班级信息修改已取消");
+                _state.RaiseStatus(ClassDocumentFeedback.ClassSwitchedNote(ClassAction.EditClassInfo));
                 return;
             }
             string nextName = name.Text == null ? "" : name.Text.Trim();
@@ -1398,7 +1398,7 @@ namespace ClassSeating.WinUI
             // 名称从有到空要单独说明，否则标签页突然改用文件名显示像是出了错。
             bool nameCleared = nextName.Length == 0 && (cls.Name ?? "").Trim().Length > 0;
             bool hadResult = _state.LastArrangeResult != null;
-            if (!_state.PushUndo("编辑班级信息")) return;
+            if (!_state.PushUndo(ClassAction.EditClassInfo)) return;
             _state.ApplyClassInfo(nextName, nextGrade, nextNotes);
             _state.RaiseClassChanged();
             _state.RaiseStatus(RosterEditFeedback.ClassInfoSavedStatus(hadResult, nameCleared));
@@ -1717,7 +1717,7 @@ namespace ClassSeating.WinUI
         private void RequestUndoRedo(bool redo)
         {
             _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                redo ? "重做" : "撤销", () => UndoRedoAsync(redo));
+                redo ? ClassAction.Redo : ClassAction.Undo, () => UndoRedoAsync(redo));
         }
 
         private void BtnUndo_Click(object sender, RoutedEventArgs e)
@@ -1766,7 +1766,7 @@ namespace ClassSeating.WinUI
                     && page is RulesPage rules && rules.HasUnsavedDraft)
                 {
                     ClassGroup group = _state.Class;
-                    string action = redo ? "重做" : "撤销";
+                    string action = ClassActions.Name(redo ? ClassAction.Redo : ClassAction.Undo);
                     if (!await rules.ConfirmDiscardDraftBeforeHistoryAsync(action,
                         RootGrid?.XamlRoot ?? this.Content?.XamlRoot))
                         return;
@@ -1801,7 +1801,7 @@ namespace ClassSeating.WinUI
 
         private async void BtnArrange_Click(object sender, RoutedEventArgs e)
         {
-            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, "自动排座", () => RunArrangeAsync());
+            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, ClassAction.Arrange, () => RunArrangeAsync());
         }
 
         private void BtnCancelArrange_Click(object sender, RoutedEventArgs e)
@@ -1867,7 +1867,7 @@ namespace ClassSeating.WinUI
             {
                 CrashLog.Note("RunArrangeAsync", ex.ToString());
                 ArrangeProgress.Visibility = Visibility.Collapsed;
-                ShowStartupInfo("排座失败：" + UserErrorText.Describe(ex, "自动排座"));
+                ShowStartupInfo("排座失败：" + UserErrorText.Describe(ex, ClassAction.Arrange));
             }
             finally
             {
@@ -2678,8 +2678,14 @@ namespace ClassSeating.WinUI
             return true;
         }
 
+        /// <summary>草稿保护通道的动作名枚举版（第 61 轮）：提示里的动作名与拦截语、状态栏同一处取值。</summary>
+        private Task<bool> ConfirmRuleDraftBeforeLeaveAsync(ClassAction action)
+        {
+            return ConfirmRuleDraftBeforeLeaveAsync(ClassActions.Name(action));
+        }
+
         /// <summary>新建标签页（内含新建班级）。被挡下时按入口点名：工具栏与 Ctrl+N 是“新建班级”，标签页“+”与 Ctrl+T 是“新建标签页”。</summary>
-        private async Task<bool> NewTabAsync(string what = "新建标签页")
+        private async Task<bool> NewTabAsync(ClassAction what = ClassAction.NewTab)
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
@@ -2690,7 +2696,7 @@ namespace ClassSeating.WinUI
             finally { lease?.Dispose(); }
         }
 
-        private async Task<bool> NewTabCoreAsync(string what)
+        private async Task<bool> NewTabCoreAsync(ClassAction what)
         {
             if (_state != null && _state.IsArranging)
             {
@@ -2720,7 +2726,7 @@ namespace ClassSeating.WinUI
             catch (Exception ex)
             {
                 CrashLog.Note("NewTabCoreAsync", ex.ToString());
-                ShowStartupInfo("新建班级失败：" + UserErrorText.Describe(ex, "新建班级"));
+                ShowStartupInfo("新建班级失败：" + UserErrorText.Describe(ex, ClassAction.NewClass));
             }
             UpdateTabHeaders();
             UpdateStatus();
@@ -2787,7 +2793,7 @@ namespace ClassSeating.WinUI
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
                 // 另一个标签页流程未结束时拒绝并发切换，并把控件选中项恢复到当前活动文档。
-                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("切换标签页"));
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote(ClassAction.SwitchTab));
                 RestoreTabSelection(_activeTab);
                 return false;
             }
@@ -2802,11 +2808,11 @@ namespace ClassSeating.WinUI
             DocumentTab previous = _activeTab;
             if (_state?.IsArranging == true)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("切换标签页"));
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.SwitchTab));
                 RestoreTabSelection(previous);
                 return false;
             }
-            if (!await ConfirmRuleDraftBeforeLeaveAsync("切换标签页"))
+            if (!await ConfirmRuleDraftBeforeLeaveAsync(ClassAction.SwitchTab))
             {
                 RestoreTabSelection(previous);
                 return false;
@@ -2958,7 +2964,7 @@ namespace ClassSeating.WinUI
                 _activeTab = previous;
                 _state.AutoSaveTabId = previous?.Id;
                 CrashLog.Note("LoadTab.SetClass", ex.ToString());
-                ShowStartupInfo("标签页切换失败：" + UserErrorText.Describe(ex, "切换标签页"));
+                ShowStartupInfo("标签页切换失败：" + UserErrorText.Describe(ex, ClassAction.SwitchTab));
                 return false;
             }
             if (usedRecovery && wasDirty) _state.MarkDirty();
@@ -3051,7 +3057,7 @@ namespace ClassSeating.WinUI
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("关闭标签页"));
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote(ClassAction.CloseTab));
                 return false;
             }
             try { return await CloseTabCoreAsync(tab); }
@@ -3063,7 +3069,7 @@ namespace ClassSeating.WinUI
             if (tab == null || !_tabs.Contains(tab)) return false;
             if (_state.IsArranging)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("关闭标签页"));
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.CloseTab));
                 return false;
             }
             if (_tabs.Count == 1 && _state.Settings.CloseLastTabAction == CloseLastTabAction.None)
@@ -3073,7 +3079,7 @@ namespace ClassSeating.WinUI
                 return false;
             }
 
-            if (ReferenceEquals(tab, _activeTab) && !await ConfirmRuleDraftBeforeLeaveAsync("关闭标签页"))
+            if (ReferenceEquals(tab, _activeTab) && !await ConfirmRuleDraftBeforeLeaveAsync(ClassAction.CloseTab))
                 return false;
             bool dirty = ReferenceEquals(tab, _activeTab) ? _state.IsDirty : tab.IsDirty;
             // 非活动标签也必须先成功激活，保存的才一定是这份文档。
@@ -3219,14 +3225,14 @@ namespace ClassSeating.WinUI
         {
             if (tab == null) return;
             _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                "关闭标签页", async () => { await CloseTabAsync(tab); });
+                ClassAction.CloseTab, async () => { await CloseTabAsync(tab); });
         }
 
         private async Task CycleTabAsync(int delta)
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("切换标签页"));
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote(ClassAction.SwitchTab));
                 return;
             }
             try { await CycleTabCoreAsync(delta); }
@@ -3256,7 +3262,7 @@ namespace ClassSeating.WinUI
 
         private async void DocTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, "切换标签页", async () =>
+            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, ClassAction.SwitchTab, async () =>
             {
                 if (_suppressTabSelection) return;
                 TabViewItem item = DocTabs.SelectedItem as TabViewItem;
@@ -3272,13 +3278,13 @@ namespace ClassSeating.WinUI
 
         private async void DocTabs_AddTabButtonClick(TabView sender, object args)
         {
-            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, "新建标签页",
+            await Helpers.DialogHelper.RunGuardedAsync(this.Content?.XamlRoot, ClassAction.NewTab,
                 async () => { await NewTabAsync(); });
         }
 
         private async void DocTabs_TabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args)
         {
-            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, "关闭标签页", async () =>
+            await Helpers.DialogHelper.RunSafeAsync(this.Content?.XamlRoot, ClassAction.CloseTab, async () =>
             {
                 DocumentTab tab = args.Tab == null ? null : args.Tab.Tag as DocumentTab;
                 if (tab != null) await CloseTabAsync(tab);
@@ -3489,14 +3495,14 @@ namespace ClassSeating.WinUI
             duplicate.Click += async (_, _) =>
             {
                 await Helpers.DialogHelper.RunGuardedAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                    "复制标签页", () => DuplicateTabAsync(tab));
+                    ClassAction.DuplicateTab, () => DuplicateTabAsync(tab));
             };
             flyout.Items.Add(duplicate);
             MenuFlyoutItem rename = new() { Text = "重命名标签页…" };
             rename.Click += async (_, _) =>
             {
                 await Helpers.DialogHelper.RunGuardedAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                    "重命名标签页", () => RenameTabAsync(tab));
+                    ClassAction.RenameTab, () => RenameTabAsync(tab));
             };
             flyout.Items.Add(rename);
             MenuFlyoutItem resetName = new()
@@ -3576,7 +3582,7 @@ namespace ClassSeating.WinUI
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("重命名标签页"));
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote(ClassAction.RenameTab));
                 return;
             }
             try { await RenameTabCoreAsync(tab); }
@@ -3587,7 +3593,7 @@ namespace ClassSeating.WinUI
         {
             if (tab == null || DocTabs == null) return;
             string current = tab.DisplayName ?? "";
-            string name = await DialogHelper.InputAsync(DocTabs.XamlRoot, "重命名标签页",
+            string name = await DialogHelper.InputAsync(DocTabs.XamlRoot, ClassAction.RenameTab,
                 "只改变标签显示名称，不会修改班级名称或文件名。留空可恢复默认名称。", current);
             if (name == null) return;
             string next = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
@@ -3608,7 +3614,7 @@ namespace ClassSeating.WinUI
         {
             if (!_tabOperationGate.TryEnter(out IDisposable lease))
             {
-                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote("复制标签页"));
+                _state?.RaiseStatus(ShortcutConsistency.TabBusyNote(ClassAction.DuplicateTab));
                 return;
             }
             try { await DuplicateTabCoreAsync(tab); }
@@ -3620,10 +3626,10 @@ namespace ClassSeating.WinUI
             if (tab == null) return;
             if (_state.IsArranging)
             {
-                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked("复制标签页"));
+                _state.RaiseStatus(ClassDocumentFeedback.ArrangingBlocked(ClassAction.DuplicateTab));
                 return;
             }
-            if (!await ConfirmRuleDraftBeforeLeaveAsync("复制标签页")) return;
+            if (!await ConfirmRuleDraftBeforeLeaveAsync(ClassAction.DuplicateTab)) return;
             if (ReferenceEquals(tab, _activeTab) && !PersistActiveTab()) return;
             string source = !string.IsNullOrEmpty(tab.FilePath) && File.Exists(tab.FilePath)
                 ? tab.FilePath
@@ -3685,7 +3691,7 @@ namespace ClassSeating.WinUI
             catch (Exception ex)
             {
                 CrashLog.Note("DuplicateTab", ex.ToString());
-                _state.RaiseStatus("复制标签页失败：" + UserErrorText.Describe(ex, "复制标签页"));
+                _state.RaiseStatus("复制标签页失败：" + UserErrorText.Describe(ex, ClassAction.DuplicateTab));
             }
         }
 
@@ -3695,7 +3701,7 @@ namespace ClassSeating.WinUI
             if (Helpers.ClipboardHelper.SetText(text))
                 _state.RaiseStatus(ClassDocumentFeedback.CopyPathStatus(text));
             else
-                _state.RaiseStatus(WorkflowText.CopyFailedStatus);
+                _state.RaiseStatus(ClassDocumentFeedback.CopyFailed(CopyObject.Path));
         }
 
         private void RevealInExplorer(string path)
@@ -3911,18 +3917,18 @@ namespace ClassSeating.WinUI
             AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control, () =>
             {
                 _ = Helpers.DialogHelper.RunGuardedAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                    "新建标签页", async () => { await NewTabAsync(); });
+                    ClassAction.NewTab, async () => { await NewTabAsync(); });
             });
             AddAccelerator(VirtualKey.W, VirtualKeyModifiers.Control, () => { CloseActiveTab(); });
             AddAccelerator(VirtualKey.Tab, VirtualKeyModifiers.Control, () =>
             {
                 _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                    "切换标签页", async () => { await CycleTabAsync(1); });
+                    ClassAction.SwitchTab, async () => { await CycleTabAsync(1); });
             });
             AddAccelerator(VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () =>
             {
                 _ = Helpers.DialogHelper.RunSafeAsync(RootGrid?.XamlRoot ?? this.Content?.XamlRoot,
-                    "切换标签页", async () => { await CycleTabAsync(-1); });
+                    ClassAction.SwitchTab, async () => { await CycleTabAsync(-1); });
             });
         }
 
@@ -4126,7 +4132,7 @@ namespace ClassSeating.WinUI
                     bool canClose = false;
                     try
                     {
-                        canClose = await ConfirmRuleDraftBeforeLeaveAsync("退出");
+                        canClose = await ConfirmRuleDraftBeforeLeaveAsync(ClassAction.ExitApp);
                         if (canClose && HasUnsavedRuleDraft())
                         {
                             _state.RaiseStatus("规则草稿尚未保存，已取消退出");

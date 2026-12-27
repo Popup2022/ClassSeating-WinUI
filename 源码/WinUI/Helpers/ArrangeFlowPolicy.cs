@@ -11,8 +11,8 @@ namespace ClassSeating.WinUI.Helpers
     /// </summary>
     public static class ArrangeFlowPolicy
     {
-        /// <summary>演示模式守卫里排座的主语，与顶部按钮、F5、帮助里的叫法一致。</summary>
-        public const string PresentationSubject = "自动排座";
+        /// <summary>演示模式守卫里排座的主语，与顶部按钮、F5、帮助里的叫法一致（第 61 轮起取值来自 ClassActions 动作名表）。</summary>
+        public static string PresentationSubject => ClassActions.Name(ClassAction.Arrange);
 
         /// <summary>排座进行中的取消指引：状态栏提示、按钮置灰原因与快捷键拦截语共用同一句。</summary>
         public const string CancelHint = "正在排座，可按 Esc 或点击状态栏“取消排座”中止";
